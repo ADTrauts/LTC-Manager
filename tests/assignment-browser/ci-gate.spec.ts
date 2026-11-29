@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
+import { resolveCycleWindowInstants } from "../../src/lib/operational-cycles/cycle-windows";
 import { boardHref, createAndConfirmAssignment, roomHref } from "./canonical-board";
 
 type Fixtures = {
@@ -118,6 +119,35 @@ test("create, confirm, complete and reopen an exact Room Assignment @ci-gate", a
     for (const eventType of ["COMPLETED", "REOPENED"]) {
       expect(await db.operationalAssignmentEvent.count({ where: { assignmentId: assignment.id, eventType } })).toBe(1);
     }
+  } finally {
+    await context.close();
+    await db.$disconnect();
+  }
+});
+
+test("the board saves an overnight responsibility on its starting service date @ci-gate", async () => {
+  const fx = { ...loadFixtures(), serviceDateKey: "2030-03-09" };
+  const db = new PrismaClient({ datasources: { db: { url: process.env.VERIFY_DATABASE_URL } } });
+  const { context, page } = await openPersistent("overnight");
+  try {
+    const facility = await db.facility.findUniqueOrThrow({
+      where: { id: fx.facilityId }, select: { timezone: true },
+    });
+    const window = resolveCycleWindowInstants({
+      operationalDateKey: fx.serviceDateKey, startLocal: "22:00", endLocal: "06:00",
+      facilityTimezone: facility.timezone,
+    });
+    if (!window) throw new Error("Expected a bounded overnight Cycle window.");
+    await loginPassword(page, fx.supervisorEmail);
+    const assignment = await createAndConfirmAssignment(page, db, fx, { start: "22:00", end: "06:00" });
+    expect(assignment.serviceDate).toEqual(serviceDateUtc(fx.serviceDateKey));
+    expect(assignment.startsAt).toEqual(window.startsAt);
+    expect(assignment.endsAt).toEqual(window.endsAt);
+    await expect(page.getByRole("link", { name: "Next", exact: true })).toHaveAttribute("href",
+      `/staffing/assignments?department=${fx.departmentId}&date=2030-03-10`);
+    await expect(page.getByRole("link", { name: "Today", exact: true })).toHaveAttribute("href",
+      `/staffing/assignments?department=${fx.departmentId}`);
+    await expect(page.getByTestId("assignment-by-unit")).toContainText(/10:00\s*PM.*06:00\s*AM/i);
   } finally {
     await context.close();
     await db.$disconnect();

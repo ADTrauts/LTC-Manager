@@ -14,6 +14,11 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const env = { ...process.env };
 delete env.NODE_ENV;
 
+if (env.VERCEL_ENV === "preview") {
+  const { reportPreviewDatabase } = await import("./lib/preview-database.mjs");
+  await reportPreviewDatabase(env);
+}
+
 // Webpack is required here: Turbopack production builds on this host stall at
 // "Creating an optimized production build" while waiting on Google Fonts sockets.
 console.log("verify-build: running next build --webpack with NODE_ENV unset (Next sets production)");

@@ -39,8 +39,7 @@ import {
   lockEmployeeAssignmentDay,
 } from "@/lib/scheduling/operational-assignments/enforce-overlap";
 import {
-  assertValidResponsibilityWindow,
-  parseAssignmentWindowInstant,
+  resolveAssignmentWindow,
 } from "@/lib/scheduling/operational-assignments/responsibility-window";
 import {
   assertNoLocationResponsibilityOverlaps,
@@ -269,9 +268,7 @@ export async function createAssignmentAction(formData: FormData) {
     unitId: unitIdForScope, spaceIds: locationWrites.map(row => row.unitSpaceId) });
 
   const serviceDate = facilityLocalDateToServiceDate(parsed.serviceDate);
-  const startsAt = parseAssignmentWindowInstant(parsed.serviceDate, parsed.startsAt, timezone);
-  const endsAt = parseAssignmentWindowInstant(parsed.serviceDate, parsed.endsAt, timezone);
-  assertValidResponsibilityWindow(startsAt, endsAt);
+  const { startsAt, endsAt } = resolveAssignmentWindow(parsed.serviceDate, parsed.startsAt, parsed.endsAt, timezone);
   const actorUserId = sessionUserIdForFk(session);
 
   if (parsed.clientCommandId) {
@@ -312,6 +309,7 @@ export async function createAssignmentAction(formData: FormData) {
     }
 
     await assertNoOverlappingActiveAssignments(tx, {
+      timezone,
       facilityId: session.facilityId,
       employeeId: parsed.employeeId,
       serviceDate,
@@ -321,6 +319,7 @@ export async function createAssignmentAction(formData: FormData) {
 
     if (department.key === "EVS" && (locationWrites.length > 0 || unitIdForScope)) {
       await assertNoLocationResponsibilityOverlaps(tx, {
+        timezone,
         facilityId: session.facilityId,
         departmentId: parsed.departmentId,
         serviceDate,
@@ -429,6 +428,7 @@ export async function editAssignmentAction(formData: FormData) {
     where: { id: parsed.assignmentId, facilityId: session.facilityId },
     select: {
       id: true,
+      updatedAt: true,
       status: true,
       departmentId: true,
       serviceDate: true,
@@ -487,15 +487,9 @@ export async function editAssignmentAction(formData: FormData) {
 
   if (parsed.unitId !== undefined) data.unitId = parsed.unitId || null;
 
-  const nextStarts =
-    parsed.startsAt !== undefined
-      ? parseAssignmentWindowInstant(serviceDateKey, parsed.startsAt, timezone)
-      : assignment.startsAt;
-  const nextEnds =
-    parsed.endsAt !== undefined
-      ? parseAssignmentWindowInstant(serviceDateKey, parsed.endsAt, timezone)
-      : assignment.endsAt;
-  assertValidResponsibilityWindow(nextStarts, nextEnds);
+  const { startsAt: nextStarts, endsAt: nextEnds } = resolveAssignmentWindow(
+    serviceDateKey, parsed.startsAt, parsed.endsAt, timezone, assignment,
+  );
   if (parsed.startsAt !== undefined) data.startsAt = nextStarts;
   if (parsed.endsAt !== undefined) data.endsAt = nextEnds;
   if (parsed.notes !== undefined) data.notes = parsed.notes || null;
@@ -525,12 +519,19 @@ export async function editAssignmentAction(formData: FormData) {
   let attentionOutboxIds: string[] = [];
   await prisma.$transaction(async (tx) => {
     await lockEmployeeAssignmentDay(tx, assignment.employeeId, serviceDateKey);
+    const current = await tx.operationalAssignment.findUnique({
+      where: { id: assignment.id }, select: { updatedAt: true },
+    });
+    if (current?.updatedAt.getTime() !== assignment.updatedAt.getTime()) {
+      throw new Error("Assignment changed. Refresh the board before editing.");
+    }
     const coverageBefore = await loadCoverageSlotSnapshot(tx, {
       facilityId: session.facilityId,
       departmentId: assignment.departmentId,
       serviceDateKey,
     });
     await assertNoOverlappingActiveAssignments(tx, {
+      timezone,
       facilityId: session.facilityId,
       employeeId: assignment.employeeId,
       serviceDate: assignment.serviceDate,
@@ -544,6 +545,7 @@ export async function editAssignmentAction(formData: FormData) {
       assignment.locations.map((l) => l.unitSpaceId);
     if (assignment.department.key === "EVS" && (spaceIdsForOverlap.length > 0 || nextUnitId)) {
       await assertNoLocationResponsibilityOverlaps(tx, {
+        timezone,
         facilityId: session.facilityId,
         departmentId: assignment.departmentId,
         serviceDate: assignment.serviceDate,

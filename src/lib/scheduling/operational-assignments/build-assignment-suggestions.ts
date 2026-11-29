@@ -18,7 +18,8 @@ export function suggestEmployeeForPosition(input: {
   roleKey: string;
   unitId: string | null;
   scheduledEmployees: AssignmentBoardEmployee[];
-  existingAssignments: AssignmentBoardEntry[];
+  /** Active commitments whose windows conflict with this position. */
+  existingAssignments: readonly Pick<AssignmentBoardEntry, "employeeId" | "status">[];
   alreadySuggestedIds: Set<string>;
 }): SuggestionCandidate | null {
   // roleKey is part of the public suggestion input for callers that filter by role; matching

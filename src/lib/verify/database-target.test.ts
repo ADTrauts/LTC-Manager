@@ -119,3 +119,20 @@ test("empty database path is rejected", () => {
   assert.equal(decision.ok, false);
   assert.equal(decision.ok === false && decision.reason, "DATABASE_NAME_MISSING");
 });
+
+test("Git Preview verifies only the documented pooled and direct staging targets", async () => {
+  const { isStagingTarget } = await import("../../../scripts/verify/lib/preview-database.mjs");
+  const endpoint = "ep-aged-credit-b8olkuky";
+  const region = "c-14.us-east-1.aws.neon.tech";
+  const name = "vssyl_canonical_prelaunch_20261111";
+  const pooled = `postgresql://${endpoint}-pooler.${region}/${name}`;
+  const direct = `postgresql://${endpoint}.${region}/${name}`;
+  assert.ok(isStagingTarget(pooled + "?sslmode=require", true));
+  assert.ok(isStagingTarget(direct, false));
+  assert.equal(isStagingTarget(pooled, false), false);
+  for (const other of [
+    undefined, "invalid", direct, pooled.replace(name, "other"),
+    pooled.replace(region, "example.invalid"), pooled.replace(".tech/", ".tech:5433/"),
+    pooled + "?host=another", pooled + "?options=endpoint%3Danother",
+  ]) assert.equal(isStagingTarget(other, true), false);
+});

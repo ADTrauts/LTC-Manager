@@ -33,11 +33,11 @@ export function planLifecycleFromStatus(
 
 export function assignmentCoversLocation(
   assignment: CoverageAssignmentActual,
-  spaceId: string,
+  spaceId: string | null,
   unitId: string | null,
 ): boolean {
   if (assignment.coveredSpaceIds.length > 0) {
-    return assignment.coveredSpaceIds.includes(spaceId);
+    return spaceId !== null && assignment.coveredSpaceIds.includes(spaceId);
   }
   if (!assignment.unitId) return false;
   return Boolean(unitId && assignment.unitId === unitId);
@@ -56,16 +56,16 @@ export function assignmentOverlapsCycle(input: {
   );
 }
 
-export function matchingAssignmentsForSlot(input: {
-  expectation: ResolvedCoverageExpectation;
-  assignments: readonly CoverageAssignmentActual[];
-  spaceId: string;
+export function matchingAssignmentsForSlot<T extends CoverageAssignmentActual>(input: {
+  expectation: Pick<ResolvedCoverageExpectation, "roleKey">;
+  assignments: readonly T[];
+  spaceId: string | null;
   unitId: string | null;
   cycleStartsAt: Date | null;
   cycleEndsAt: Date | null;
-}): CoverageAssignmentActual[] {
+}): T[] {
   const seen = new Set<string>();
-  const matches: CoverageAssignmentActual[] = [];
+  const matches: T[] = [];
   for (const assignment of input.assignments) {
     if (seen.has(assignment.id)) continue;
     if (!ELIGIBLE_ASSIGNMENT_STATUSES.has(assignment.status)) continue;
@@ -84,6 +84,16 @@ export function matchingAssignmentsForSlot(input: {
     matches.push(assignment);
   }
   return matches;
+}
+
+export function distinctCoveragePeople<T extends CoverageAssignmentActual>(matches: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return matches.filter(row => {
+    const person = row.employeeId ?? row.id;
+    if (seen.has(person)) return false;
+    seen.add(person);
+    return true;
+  });
 }
 
 export function evaluateCoverageSlotState(input: {
@@ -111,7 +121,7 @@ export type EvaluatedCoverageSlot = {
 export function evaluateCoverageSlots(input: {
   expectations: readonly ResolvedCoverageExpectation[];
   assignments: readonly CoverageAssignmentActual[];
-  spaceId: string;
+  spaceId: string | null;
   unitId: string | null;
   plan: CoveragePlanLifecycle;
   cycleWindows: ReadonlyMap<string, { startsAt: Date | null; endsAt: Date | null }>;
@@ -128,7 +138,7 @@ export function evaluateCoverageSlots(input: {
       cycleStartsAt: window?.startsAt ?? null,
       cycleEndsAt: window?.endsAt ?? null,
     });
-    const filledCount = new Set(matches.map(row => row.employeeId ?? row.id)).size;
+    const filledCount = distinctCoveragePeople(matches).length;
     const hasCallDownRisk = matches.some((row) => row.hasCallDown === true);
     return {
       expectation,

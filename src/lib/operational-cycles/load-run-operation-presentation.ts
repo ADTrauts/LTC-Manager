@@ -1,6 +1,6 @@
 /**
  * Server loaders for new-model Run presentation.
- * Materializes missing today's Key Time rows; never deletes completed actuals.
+ * Reads the governing Rhythm and stored Key Time facts for the selected facility date.
  */
 
 import type { FacilitySession } from "@/lib/auth";
@@ -41,10 +41,11 @@ export async function loadPublishedRunModel(input: {
   facilityId: string;
   departmentId: string;
   now?: Date;
+  operationalDateKey?: string;
 }): Promise<LoadedPublishedRunModel> {
   const now = input.now ?? new Date();
   const timezone = await loadFacilityTimezone(prisma, input.facilityId);
-  const operationalDateKey = toServiceDateKey(getFacilityServiceDate(timezone, now));
+  const operationalDateKey = input.operationalDateKey ?? toServiceDateKey(getFacilityServiceDate(timezone, now));
   const nowLocalHhMm = localHhMmFromInstant(now, timezone);
 
   const [cycles, materialized] = await Promise.all([
@@ -58,6 +59,7 @@ export async function loadPublishedRunModel(input: {
       departmentId: input.departmentId,
       operationalDateKey,
       now,
+      createIfMissing: false,
     }),
   ]);
 
@@ -74,8 +76,7 @@ export async function loadPublishedRunModel(input: {
 }
 
 /**
- * Test-only same-day refresh: materialize missing Key Time rows for today's
- * newly published configuration. Does not delete existing actuals.
+ * Test-only same-day presentation refresh after an immediate publication.
  */
 export async function refreshTodayKeyTimesAfterImmediatePublish(input: {
   facilityId: string;

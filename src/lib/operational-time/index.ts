@@ -27,6 +27,7 @@ export {
 export {
   facilityLocalDateToServiceDate,
   getFacilityServiceDate,
+  resolveRequestedServiceDate,
   toServiceDateKey,
 } from "./service-date";
 export { loadFacilityTimezone } from "./load-facility-timezone";

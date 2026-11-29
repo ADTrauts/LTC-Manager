@@ -30,3 +30,16 @@ export function getFacilityServiceDate(
 export function toServiceDateKey(date: Date): string {
   return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
+
+/** An explicit civil date, or the facility's current date for a missing or invalid selection. */
+export function resolveRequestedServiceDate(
+  requested: string | string[] | undefined,
+  facilityTimezone: string,
+  now: Date = new Date(),
+): Date {
+  if (typeof requested === "string" && /^\d{4}-\d{2}-\d{2}$/.test(requested)) {
+    const date = facilityLocalDateToServiceDate(requested);
+    if (toServiceDateKey(date) === requested) return date;
+  }
+  return getFacilityServiceDate(facilityTimezone, now);
+}

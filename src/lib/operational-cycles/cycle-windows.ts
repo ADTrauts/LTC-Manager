@@ -1,82 +1,12 @@
-import {
-  facilityLocalDateToServiceDate,
-  parseFacilityLocalScheduledStartOnDate,
-  resolveFacilityTimezone,
-  toServiceDateKey,
-} from "@/lib/operational-time";
+import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 
-const HH_MM = /^(\d{1,2}):(\d{2})$/;
-
-export type ParsedLocalTime = {
-  hours: number;
-  minutes: number;
-};
-
-/** Parse facility-local `HH:mm` (or `H:mm`). Returns null when unreadable. */
-export function parseLocalTime(value: string | null | undefined): ParsedLocalTime | null {
-  if (!value?.trim()) return null;
-  const match = HH_MM.exec(value.trim());
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours > 23 || minutes > 59) return null;
-  return { hours, minutes };
-}
-
-/** Format parsed local time as zero-padded `HH:mm`. */
-export function formatLocalTime(parsed: ParsedLocalTime): string {
-  return `${String(parsed.hours).padStart(2, "0")}:${String(parsed.minutes).padStart(2, "0")}`;
-}
-
-/**
- * True when the cycle structurally spans midnight: overnight flag, or endLocal is
- * strictly before startLocal on the clock (same-day non-overnight forbids that).
- */
-export function isStructurallyOvernight(
-  startLocal: string,
-  endLocal: string,
-  overnight: boolean,
-): boolean {
-  if (overnight) return true;
-  const start = parseLocalTime(startLocal);
-  const end = parseLocalTime(endLocal);
-  if (!start || !end) return overnight;
-  const startMin = start.hours * 60 + start.minutes;
-  const endMin = end.hours * 60 + end.minutes;
-  return endMin < startMin;
-}
-
-/**
- * Resolve cycle start/end instants for an operational date in the facility timezone.
- * When overnight (or end < start structurally), end falls on the next facility-local day.
- */
-export function resolveCycleWindowInstants(input: {
-  operationalDateKey: string;
-  startLocal: string;
-  endLocal: string;
-  overnight?: boolean;
-  facilityTimezone?: string | null;
-}): { startsAt: Date; endsAt: Date } | null {
-  const timezone = resolveFacilityTimezone(input.facilityTimezone);
-  const overnight = isStructurallyOvernight(
-    input.startLocal,
-    input.endLocal,
-    input.overnight ?? false,
-  );
-
-  const serviceDate = facilityLocalDateToServiceDate(input.operationalDateKey);
-  const startsAt = parseFacilityLocalScheduledStartOnDate(input.startLocal, input.operationalDateKey, timezone);
-  if (!startsAt) return null;
-
-  const endDate = new Date(serviceDate);
-  if (overnight) {
-    endDate.setUTCDate(endDate.getUTCDate() + 1);
-  }
-  const endsAt = parseFacilityLocalScheduledStartOnDate(input.endLocal, toServiceDateKey(endDate), timezone);
-  if (!endsAt) return null;
-
-  return { startsAt, endsAt };
-}
+export {
+  formatLocalTime,
+  isStructurallyOvernight,
+  parseLocalTime,
+  resolveFacilityWindowInstants as resolveCycleWindowInstants,
+  type ParsedLocalTime,
+} from "@/lib/operational-time/local-window";
 
 /**
  * Phase 9A write-time overlap: same-day non-overnight windows only.

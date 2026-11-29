@@ -8,6 +8,7 @@ import {
   getFacilityLocalTodayWindow,
   getFacilityServiceDate,
   resolveFacilityTimezone,
+  resolveRequestedServiceDate,
   toServiceDateKey,
 } from "@/lib/operational-time";
 
@@ -72,4 +73,14 @@ test("invalid timezone falls back safely for windows", () => {
   const window = getFacilityLocalTodayWindow("Invalid/Zone", now);
   assert.ok(window.start.getTime() < now.getTime());
   assert.ok(window.end.getTime() > now.getTime());
+});
+
+test("a requested board date is a civil day and defaults to the facility's day across UTC midnight", () => {
+  const now = new Date("2026-11-30T01:00:00Z");
+  const zone = "America/New_York";
+  for (const invalid of [undefined, "", "2026-02-30", "11/29/2026", ["2026-11-30"]]) {
+    assert.equal(resolveRequestedServiceDate(invalid, zone, now).toISOString(), "2026-11-29T00:00:00.000Z");
+  }
+  assert.equal(toServiceDateKey(resolveRequestedServiceDate("2026-12-07", zone, now)), "2026-12-07");
+  assert.equal(toServiceDateKey(resolveRequestedServiceDate("2024-02-29", zone, now)), "2024-02-29");
 });

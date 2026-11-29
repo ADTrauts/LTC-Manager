@@ -7,6 +7,11 @@ import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 import { requireAssignmentEligibility, recordAssignmentEligibilityOverride } from "@/lib/employee-operational-qualifications/assignment-eligibility";
 import { replaceEmployeeOperationalQualifications } from "@/lib/employee-operational-qualifications/replace";
 import { applyAssignmentTemplate } from "./apply-assignment-template";
+import { resolveAssignmentWindow } from "./responsibility-window";
+import { loadDailyAssignmentBoard } from "./load-daily-assignment-board";
+import { buildAssignmentFulfillmentSummary } from "./build-assignment-fulfillment";
+import { loadPlanningCoverageDay } from "../coverage-expectations/load-planning-day";
+import { planningAssignmentTemplates } from "./load-templates";
 import { buildDietaryCoverageSummary } from "./build-coverage-summary";
 import { loadAssignmentTemplatePreview } from "./load-assignment-template-preview";
 import { requireAssignmentLocationScope, resolveAssignmentLocationWrites } from "./location-scope";
@@ -94,6 +99,251 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
       const preview = await loadAssignmentTemplatePreview({ templateId: template.id, facilityId: facility.id, departmentId: evs.id, serviceDate: "2026-11-10" }, [], []);
       assert.equal(preview.positions.length, 0);
     });
+    await t.test("dated Coverage, board preview and application share scoped needs and reject superseded previews atomically", async () => {
+      const monday = "2027-02-15";
+      const tuesday = "2027-02-16";
+      const common = { facilityId: facility.id, departmentId: department.id };
+      const date = new Date(`${monday}T00:00:00Z`);
+      const cycle = await prisma.departmentOperationalCycle.create({ data: { ...common,
+        stableKey: `monday-${tag}`, label: "Monday opening", cycleType: "SERVICE", status: "PUBLISHED",
+        startLocal: "07:00", endLocal: "09:00", effectiveFrom: date, applicableDaysOfWeek: [1],
+        locationMode: "EXPLICIT_UNITS", locations: { create: { spaceId: target.id } },
+      } });
+      const needs = await prisma.operationalAssignmentTemplate.create({ data: { ...common,
+        stableKey: `opening-${tag}`, name: "Opening", status: "PUBLISHED", effectiveFrom: date,
+        items: { create: [
+          { roleKey: "COOK", roleLabel: "Cook", spaceId: target.id, requiredCount: 2, applicableOperationalCycleStableKeys: [cycle.stableKey] },
+          { roleKey: "COOK", roleLabel: "Cook", spaceId: sibling.id, requiredCount: 2, applicableOperationalCycleStableKeys: [cycle.stableKey] },
+          { roleKey: "COOK", roleLabel: "Cook", spaceId: sibling.id, requiredCount: 1, applicableOperationalCycleStableKeys: [] },
+        ] },
+      }, include: { items: true } });
+      const bound = needs.items.find(item => item.spaceId === target.id)!;
+      const unbound = needs.items.find(item => !item.applicableOperationalCycleStableKeys.length)!;
+      const previewFor = (serviceDate: string) => loadAssignmentTemplatePreview({ ...common, templateId: needs.id, serviceDate }, [], []);
+      const check = async (serviceDate: string, expected: string[]) => {
+        const summary = await buildDietaryCoverageSummary(prisma, { ...common, serviceDateKey: serviceDate,
+          planStatus: null, assignments: [], scheduledEmployeeIds: [], assignedEmployeeIds: [], callOffEmployeeIds: [] });
+        const ids = new Set(needs.items.map(item => item.id));
+        const rows = summary.rows.filter(slot => slot.templateItemId && ids.has(slot.templateItemId.split(":")[0]));
+        const projected = rows.flatMap(row => Array<string>(row.requiredCount).fill(row.templateItemId!)).sort();
+        const preview = await previewFor(serviceDate);
+        const positions = preview.positions.map(p => p.cycleStableKey ? `${p.itemId}:${p.cycleStableKey}` : p.itemId).sort();
+        assert.deepEqual(positions, expected.sort());
+        assert.deepEqual(projected, positions);
+        return preview;
+      };
+      const before = await check(monday, [unbound.id, ...Array<string>(2).fill(`${bound.id}:${cycle.stableKey}`)]);
+      await check(tuesday, [unbound.id]);
+      const positions = before.positions.map(p => ({ ...p, suggestedEmployeeId: employee.id }));
+      await prisma.departmentOperationalCycle.update({ where: { id: cycle.id }, data: { applicableDaysOfWeek: [2] } });
+      const stale = await applyAssignmentTemplate({ ...common, departmentKey: "DIETARY", serviceDate: monday,
+        templateId: needs.id, expectedSelection: before.selectionRevision, positions, createdByUserId: null });
+      assert.equal(stale.created, 0);
+      assert.match(stale.warnings.join(" "), /changed|review/i);
+      const unchanged = await prisma.operationalAssignment.count({ where: { ...common, serviceDate: date } });
+      assert.equal(unchanged, 0);
+      const other = await check(tuesday, [unbound.id, ...Array<string>(2).fill(`${bound.id}:${cycle.stableKey}`)]);
+      const position = other.positions.find(p => p.itemId === bound.id)!;
+      const request = { ...common, departmentKey: "DIETARY", serviceDate: tuesday, templateId: needs.id,
+        expectedSelection: other.selectionRevision, positions: [{ ...position, suggestedEmployeeId: employee.id }], createdByUserId: null };
+      const concurrent = await Promise.all([applyAssignmentTemplate(request), applyAssignmentTemplate(request)]);
+      assert.deepEqual(concurrent.map(row => row.created).sort(), [0, 1]);
+      for (const result of concurrent) assert.deepEqual(result.warnings, []);
+      assert.equal((await applyAssignmentTemplate(request)).created, 0);
+      assert.equal(await prisma.operationalAssignment.count({ where: { ...common, templateItemId: bound.id } }), 1);
+      const placement = await prisma.operationalAssignment.findFirstOrThrow({ where: { ...common, templateItemId: bound.id } });
+      assert.equal(placement.startsAt?.toISOString(), "2027-02-16T12:00:00.000Z");
+      assert.equal(placement.endsAt?.toISOString(), "2027-02-16T14:00:00.000Z");
+
+      await prisma.scheduleEntry.create({ data: { departmentId: department.id, employeeId: employee.id,
+        date: new Date("2027-02-16T00:00:00Z"), shift: "FULL_DAY", plannedStart: "07:00", plannedEnd: "09:00", calledOffAt: date } });
+      const afterCallOff = await applyAssignmentTemplate(request);
+      assert.equal(afterCallOff.created, 0);
+      assert.match(afterCallOff.warnings.join(" "), /called off/);
+      const afterSummary = await buildDietaryCoverageSummary(prisma, { ...common, serviceDateKey: tuesday,
+        planStatus: "CONFIRMED", assignments: [{ id: placement.id, employeeId: employee.id, unitId: unit.id, unitName: unit.name,
+          roleKey: placement.roleKey, status: placement.status, coveredSpaceIds: [target.id], startsAt: placement.startsAt, endsAt: placement.endsAt }],
+        scheduledEmployeeIds: [], assignedEmployeeIds: [employee.id], callOffEmployeeIds: [employee.id] });
+      assert.equal(afterSummary.rows.find(row => row.templateItemId === `${bound.id}:${cycle.stableKey}`)?.filledCount, 0);
+    });
+
+    await t.test("Unit positions share the room-by-room Coverage count in preview, fulfillment and apply", async () => {
+      const serviceDate = "2028-03-20";
+      const date = new Date(serviceDate);
+      const scope = { facilityId: facility.id, departmentId: department.id };
+      const cycle = await prisma.departmentOperationalCycle.create({ data: { ...scope,
+        stableKey: `rooms-${tag}`, label: "Opening", nodeKind: "PERIOD", cycleType: "SERVICE", status: "PUBLISHED",
+        effectiveFrom: date, applicableDaysOfWeek: [1], startLocal: "07:00", endLocal: "09:00",
+        locationMode: "EXPLICIT_UNITS", locations: { create: { spaceId: target.id } },
+      } });
+      const need = await prisma.operationalAssignmentTemplate.create({ data: { ...scope,
+        stableKey: `unit-rooms-${tag}`, name: "Unit opening", status: "PUBLISHED", effectiveFrom: date,
+        items: { create: { unitId: unit.id, roleKey: "COOK", roleLabel: "Cook", requiredCount: 1,
+          applicableOperationalCycleStableKeys: [cycle.stableKey] } },
+      }, include: { items: true } });
+      const params = { ...scope, departmentKey: "DIETARY" as const, serviceDate, templateId: need.id };
+      await prisma.scheduleEntry.create({ data: { employeeId: employee.id, departmentId: department.id,
+        date, shift: "FULL_DAY", plannedStart: "07:00", plannedEnd: "09:00" } });
+
+      async function readBoard() {
+        const board = await loadDailyAssignmentBoard(params);
+        const day = await loadPlanningCoverageDay(prisma, { ...scope, serviceDateKey: serviceDate });
+        const summary = await buildDietaryCoverageSummary(prisma, { ...scope, day, serviceDateKey: serviceDate,
+          planStatus: "CONFIRMED", assignments: board.assignments.map(a => ({ ...a, coveredSpaceIds: a.spaceIds })),
+          scheduledEmployeeIds: [], assignedEmployeeIds: [], callOffEmployeeIds: [] });
+        const counts = summary.rows.filter(row => row.templateItemId === `${need.items[0].id}:${cycle.stableKey}`)
+          .map(row => row.filledCount).sort((a, b) => a - b);
+        const templates = planningAssignmentTemplates(day).filter(t => t.id === need.id);
+        const fulfillment = buildAssignmentFulfillmentSummary({ templates, assignments: board.assignments,
+          scheduledEmployeeCount: board.employees.length, serviceDate });
+        assert(fulfillment.available);
+        const preview = await loadAssignmentTemplatePreview(params, board.employees, board.assignments);
+        assert.equal(preview.totalRequired, 1);
+        assert.equal(fulfillment.requiredPositions, 1);
+        const filled = Math.min(1, ...counts);
+        assert.equal(preview.alreadyFilled, filled);
+        assert.equal(fulfillment.filledPositions, filled);
+        assert.equal(preview.positions[0].suggestedEmployeeId, filled ? null : employee.id);
+        return { counts, preview };
+      }
+
+      const submit = (preview: Awaited<ReturnType<typeof readBoard>>["preview"]) =>
+        applyAssignmentTemplate({ ...params, expectedSelection: preview.selectionRevision,
+          positions: preview.positions, createdByUserId: null });
+      async function staffRoom(spaceId: string) {
+        const worker = await prisma.employee.create({ data: { facilityId: facility.id, primaryDepartmentId: department.id,
+          roleType: "STAFF", firstName: "Room cook", lastName: tag } });
+        return prisma.operationalAssignment.create({ data: { ...scope, employeeId: worker.id,
+          serviceDate: date, unitId: unit.id, roleKey: "COOK", roleLabel: "Cook",
+          locations: { create: { unitSpaceId: spaceId, unitId: unit.id } } } });
+      }
+
+      const empty = await readBoard();
+      assert.deepEqual(empty.counts, [0]);
+      await staffRoom(target.id);
+      const singleRoom = await readBoard();
+      assert.deepEqual(singleRoom.counts, [1]);
+      assert.equal((await submit(empty.preview)).created, 0);
+
+      await prisma.departmentOperationalCycle.update({ where: { id: cycle.id },
+        data: { locations: { create: { spaceId: sibling.id } } } });
+      const partial = await readBoard();
+      assert.deepEqual(partial.counts, [0, 1]);
+      const coverageForSibling = await staffRoom(sibling.id);
+      const bothRooms = await readBoard();
+      assert.deepEqual(bothRooms.counts, [1, 1]);
+      assert.equal(bothRooms.preview.positions[0].assignedEmployeeId, null);
+      assert.equal((await submit(partial.preview)).created, 0);
+      assert.equal(await prisma.operationalAssignment.count({ where: { templateItemId: need.items[0].id } }), 0);
+
+      await prisma.operationalAssignment.update({ where: { id: coverageForSibling.id }, data: { status: "CANCELLED" } });
+      assert.equal((await submit(partial.preview)).created, 1);
+      const placement = await prisma.operationalAssignment.findFirstOrThrow({ where: { templateItemId: need.items[0].id },
+        include: { locations: true } });
+      assert.equal(placement.unitId, unit.id);
+      assert.deepEqual(placement.locations, []);
+      assert.deepEqual((await readBoard()).counts, [1, 2]);
+    });
+
+    await t.test("Coverage suggests and applies the available cook across adjacent-date overlaps and exact handoffs", async () => {
+      const scope = { facilityId: facility.id, departmentId: department.id };
+      const relief = await prisma.employee.create({ data: {
+        facilityId: facility.id, primaryDepartmentId: department.id, roleType: "STAFF", firstName: "Relief", lastName: tag,
+      } });
+      await replaceEmployeeOperationalQualifications(prisma, { ...scope, employeeId: relief.id, roleKeys: ["COOK"] });
+
+      const cases = [
+        { date: "2030-01-05", dutyDate: "2030-01-04", dutyStart: "22:00", dutyEnd: "06:00", start: "05:00", end: "07:00", expected: relief.id },
+        { date: "2030-01-12", dutyDate: "2030-01-11", dutyStart: "22:00", dutyEnd: "06:00", start: "06:00", end: "07:00", expected: employee.id },
+        { date: "2030-01-19", dutyDate: "2030-01-20", dutyStart: "05:00", dutyEnd: "07:00", start: "22:00", end: "06:00", expected: relief.id },
+        { date: "2030-01-26", dutyDate: "2030-01-26", dutyStart: "03:00", dutyEnd: "05:00", start: "05:00", end: "07:00", expected: employee.id },
+      ];
+      for (const row of cases) {
+        const serviceDate = new Date(row.date);
+        const need = await prisma.operationalAssignmentTemplate.create({ data: {
+          ...scope, stableKey: `handoff-${tag}-${row.date}`, name: "Opening cook", status: "PUBLISHED",
+          effectiveFrom: serviceDate, effectiveTo: serviceDate,
+          items: { create: { roleKey: "COOK", roleLabel: "Cook", requiredCount: 1, spaceId: target.id,
+            startsAtLocal: row.start, endsAtLocal: row.end } },
+        } });
+        for (const cook of [employee, relief]) {
+          await prisma.scheduleEntry.create({ data: { departmentId: department.id, employeeId: cook.id,
+            date: serviceDate, shift: "FULL_DAY", plannedStart: row.start, plannedEnd: row.end } });
+        }
+        // The candidate's next-day commitment in another Department is still a facility-wide conflict.
+        const otherDepartment = row.dutyDate > row.date;
+        const duty = resolveAssignmentWindow(row.dutyDate, row.dutyStart, row.dutyEnd, "America/New_York");
+        await prisma.operationalAssignment.create({ data: { facilityId: facility.id,
+          departmentId: otherDepartment ? evs.id : department.id, employeeId: employee.id, unitId: unit.id,
+          serviceDate: new Date(row.dutyDate), roleKey: otherDepartment ? "CLEANING_ROUND" : "SERVER",
+          roleLabel: otherDepartment ? "Cleaning Round" : "Server", ...duty } });
+        const params = { ...scope, departmentKey: "DIETARY" as const, serviceDate: row.date, templateId: need.id };
+        const board = await loadDailyAssignmentBoard(params);
+        // Deliberately offer the cook with the existing duty before the relief cook.
+        const candidates = board.employees.sort((a, b) => a.firstName.localeCompare(b.firstName));
+        assert.deepEqual(candidates.map(cook => cook.id), [employee.id, relief.id]);
+        const preview = await loadAssignmentTemplatePreview(params, candidates, board.assignments);
+        assert.equal(preview.positions.length, 1);
+        assert.equal(preview.positions[0].suggestedEmployeeId, row.expected, row.date);
+        const applied = await applyAssignmentTemplate({ ...params, expectedSelection: preview.selectionRevision,
+          positions: preview.positions, createdByUserId: null });
+        assert.equal(applied.created, 1, applied.warnings.join(" "));
+        const placements = await prisma.operationalAssignment.findMany({
+          where: { ...scope, serviceDate, source: "COVERAGE" }, select: { employeeId: true },
+        });
+        assert.deepEqual(placements, [{ employeeId: row.expected }], row.date);
+      }
+    });
+
+    await t.test("a directly responsible Unit without child Spaces retains its published Unit need", async () => {
+      const serviceDate = "2028-01-10";
+      const direct = await prisma.unit.create({ data: { facilityId: facility.id, name: "Direct Unit", unitType: "SERVERY",
+        departmentResponsibilities: { create: { departmentId: department.id } } } });
+      const need = await prisma.operationalAssignmentTemplate.create({ data: { facilityId: facility.id, departmentId: department.id,
+        stableKey: `direct-${tag}`, name: "Direct Unit need", status: "PUBLISHED", effectiveFrom: new Date(serviceDate),
+        items: { create: { roleKey: "COOK", roleLabel: "Cook", requiredCount: 1, unitId: direct.id } } } });
+      const params = { facilityId: facility.id, departmentId: department.id, templateId: need.id, serviceDate };
+      const preview = await loadAssignmentTemplatePreview(params, [], []);
+      assert.equal(preview.totalRequired, 1);
+      assert.equal(preview.positions[0].unitId, direct.id);
+      const applied = await applyAssignmentTemplate({ ...params, departmentKey: "DIETARY", expectedSelection: preview.selectionRevision,
+        positions: [{ ...preview.positions[0], suggestedEmployeeId: employee.id }], createdByUserId: null });
+      assert.equal(applied.created, 1, applied.warnings.join(" "));
+      const saved = await prisma.operationalAssignment.findFirstOrThrow({ where: { templateItemId: preview.positions[0].itemId } });
+      assert.equal(saved.unitId, direct.id);
+      assert.equal(saved.startsAt, null);
+    });
+    await t.test("unusable published hours leave the preview available for review and create no plan or Assignment", async () => {
+      const serviceDate = "2026-03-08";
+      const date = new Date(serviceDate);
+      const common = { facilityId: facility.id, departmentId: department.id };
+      const period = await prisma.departmentOperationalCycle.create({ data: {
+        ...common, stableKey: `gap-${tag}`, label: "Early service", cycleType: "SERVICE", status: "PUBLISHED",
+        effectiveFrom: date, applicableDaysOfWeek: [0], startLocal: "01:30", endLocal: "04:00",
+        locationMode: "EXPLICIT_UNITS", locations: { create: { spaceId: target.id } },
+      } });
+      const need = await prisma.operationalAssignmentTemplate.create({ data: {
+        ...common, stableKey: `gap-need-${tag}`, name: "Early Sunday", status: "PUBLISHED", effectiveFrom: date,
+        items: { create: { roleKey: "COOK", roleLabel: "Cook", requiredCount: 1, spaceId: target.id,
+          applicableOperationalCycleStableKeys: [period.stableKey] } },
+      } });
+      const params = { ...common, templateId: need.id, serviceDate };
+      const first = await loadAssignmentTemplatePreview(params, [], []);
+      assert.equal(first.totalRequired, 1);
+      const position = { ...first.positions[0], suggestedEmployeeId: employee.id };
+      // In New York the missing 02:30 resolves after 03:00 on this date.
+      await prisma.departmentOperationalCycle.update({ where: { id: period.id }, data: { startLocal: "02:30", endLocal: "03:00" } });
+      const changed = await loadAssignmentTemplatePreview(params, [], []);
+      assert.deepEqual(changed.positions, []);
+      assert.equal(changed.selectionRevision, undefined);
+      assert.match(changed.warnings.join(" "), /published hours for Cook in Early Sunday/);
+      const result = await applyAssignmentTemplate({ ...params, departmentKey: "DIETARY", createdByUserId: null, positions: [position] });
+      assert.equal(result.created, 0);
+      assert.match(result.warnings.join(" "), /valid start time before its end/);
+      assert.equal(await prisma.operationalAssignment.count({ where: { ...common, serviceDate: date } }), 0);
+      assert.equal(await prisma.operationalAssignmentPlan.count({ where: { ...common, serviceDate: date } }), 0);
+    });
+
     await t.test("real RLS counts a person once when multiple persisted Assignment rows match", async () => {
       await prisma.departmentOperationalCycle.create({ data: { facilityId: facility.id, departmentId: department.id,
         stableKey: `assignment-count-${tag}`, label: "Explicit active Cycle", nodeKind: "PERIOD", cycleType: "SERVICE", status: "PUBLISHED",
