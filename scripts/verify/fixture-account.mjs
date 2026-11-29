@@ -11,6 +11,13 @@ export async function activateFixtureAccount(db, user, { facilityId, roleKey }) 
   await db.$transaction(async (tx) => {
     await tx.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
     await ensureUserFacilityAccessGrant(tx, { userId: user.id, facilityId, roleKey });
+    // Incomplete Facility Administrators stay on /setup. Synthetic operational fixtures are past that.
+    if (roleKey === "FACILITY_ADMINISTRATOR") {
+      await tx.facility.updateMany({
+        where: { id: facilityId, onboardingCompletedAt: null },
+        data: { onboardingCompletedAt: new Date(), onboardingCurrentStep: "complete" },
+      });
+    }
   });
   return user;
 }
