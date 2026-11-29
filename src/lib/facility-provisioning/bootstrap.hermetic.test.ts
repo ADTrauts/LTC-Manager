@@ -510,8 +510,7 @@ test("signup and Harbor share bootstrap and do not install products or claims", 
   assert.match(partnerPanel, /from \"@\/lib\/organization-membership\/types\"/);
   assert.doesNotMatch(partnerPanel, /from \"@\/lib\/organization-membership\"/);
   assert.doesNotMatch(partnerPanel, /from \"@\/lib\/partner-user-access\"/);
-  // Setup is explicit authorized navigation, not a blanket journey redirect.
-  assert.doesNotMatch(proxy, /onboardingCompletedAt|ONBOARDING_ENTRY_PATH/);
+  assert.match(proxy, /incompleteFacilityAdministratorSetupDestination/);
   assert.match(proxy, /authorizeRoute/);
   assert.match(proxy, /validateSessionAuthority/);
 });

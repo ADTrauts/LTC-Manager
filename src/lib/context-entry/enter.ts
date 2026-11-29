@@ -11,6 +11,7 @@ import {
   resolveCurrentInternalFacilityRole,
 } from "@/lib/facility-access/internal-facility-role";
 import { resolveDefaultHomePath } from "@/lib/nav-zones";
+import { facilityAdministratorLandingPath } from "@/lib/onboarding/facility-administrator-setup";
 import { getCurrentOrganizationRole } from "@/lib/organization-membership";
 import { resolveFacilityAuthorization } from "@/lib/partner-user-access";
 
@@ -115,7 +116,7 @@ async function enterInternalFacilityContext(
 
   const facility = await db.facility.findUnique({
     where: { id: input.facilityId },
-    select: { id: true, organization: { select: { isActive: true } } },
+    select: { id: true, onboardingCompletedAt: true, organization: { select: { isActive: true } } },
   });
   if (!facility?.organization.isActive) {
     throw new ContextEntryError("CONTEXT_NOT_AVAILABLE", "That workspace is not available.");
@@ -134,7 +135,11 @@ async function enterInternalFacilityContext(
 
   return {
     token,
-    redirectPath: resolveDefaultHomePath({ authKind: "user", role }),
+    redirectPath: facilityAdministratorLandingPath(
+      role,
+      facility.onboardingCompletedAt,
+      resolveDefaultHomePath({ authKind: "user", role }),
+    ),
     kind: "facility_internal",
     facilityId: facility.id,
     role,

@@ -251,13 +251,13 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
         </button>
         <button type="button" disabled={busy} className="rounded border border-zinc-200 bg-white p-4 text-left hover:border-zinc-900" onClick={() => void chooseApproach("vssyl")}>
           <span className="block font-semibold text-zinc-950">Vssyl setup</span>
-          <span className="mt-1 block text-sm text-zinc-600">Open the facility now. Prepare the lists and request help with setup. Choosing this path does not send a request.</span>
+          <span className="mt-1 block text-sm text-zinc-600">Stay in guided setup until you acknowledge it. Prepare the lists and request help with setup. Choosing this path does not send a request.</span>
         </button>
       </div>
     </article> : null}
     {showHandoff ? <article className="app-card space-y-4">
       <h2 className="text-lg font-semibold">Start the lists</h2>
-      <p className="text-sm">Download these files and begin filling them out. To start assisted setup, submit a request and follow its status on the implementation page. You can open the facility now.</p>
+      <p className="text-sm">Download these files and begin filling them out. To start assisted setup, submit a request and follow its status on the implementation page. Guided setup stays required on every device until you acknowledge it.</p>
       <ul className="divide-y divide-zinc-200 rounded border border-zinc-200">
         {([
           ["Facility Builder", "facility-builder.csv", files.facility, "Buildings, floors, and rooms."],
@@ -275,7 +275,6 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
       </ul>
       <Link href="/admin/billing/implementation" className="app-button inline-block">Request help with setup</Link>
       <p className="text-sm text-zinc-600">Choosing Vssyl setup does not send a request or authorize a charge. Review and approve the separate scope and quote before any service payment.</p>
-      <Link href="/dashboard" className="app-button app-accent-button inline-block text-white">Open the facility</Link>
       <button type="button" className="app-button" disabled={busy} onClick={() => void chooseApproach("self")}>I&apos;ll set it up myself</button>
     </article> : null}
     {showChoice || showHandoff ? null : <article className="app-card space-y-4">
@@ -348,7 +347,7 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
         <h2 className="text-lg font-semibold">Acknowledge setup</h2>
         <p className="text-sm">Acknowledging setup does not license a Product, install a Department, or mark the facility ready.</p>
         {state.facility.onboardingCompletedAt ? <p>Guided setup acknowledged. You can return here anytime. Each Department still owns its configuration and publication.</p> : <button type="button" className="app-button app-accent-button text-white" disabled={busy} onClick={() => void acknowledge()}>{busy ? "Saving…" : "Acknowledge guided setup"}</button>}
-        <Link href="/dashboard" className="block underline">Go to the Dashboard</Link>
+        {state.facility.onboardingCompletedAt ? <Link href="/dashboard" className="block underline">Go to the Dashboard</Link> : null}
       </div> : null}
     </article>}
     {showChoice || showHandoff ? null : <footer>

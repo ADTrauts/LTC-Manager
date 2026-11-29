@@ -3,6 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { AppRole } from "@/lib/access";
 import type { AuthKind } from "@/lib/auth";
 import { resolveDefaultHomePath } from "@/lib/nav-zones";
+import { facilityAdministratorLandingPath } from "@/lib/onboarding/facility-administrator-setup";
 import { prisma } from "@/lib/prisma";
 import { trackEvent } from "@/lib/telemetry";
 
@@ -121,6 +122,7 @@ export async function switchActiveFacility(
         id: true,
         displayName: true,
         organizationId: true,
+        onboardingCompletedAt: true,
       },
     });
     if (!facility) throw new Error("Facility not found.");
@@ -135,10 +137,14 @@ export async function switchActiveFacility(
       role,
       primaryDepartmentId: input.sourceDepartmentId ?? null,
       departmentCookieValue: input.sourceDepartmentId ?? null,
-      redirectPath: resolveDefaultHomePath({
-        authKind: "user",
+      redirectPath: facilityAdministratorLandingPath(
         role,
-      }),
+        facility.onboardingCompletedAt,
+        resolveDefaultHomePath({
+          authKind: "user",
+          role,
+        }),
+      ),
     };
   }
 
@@ -150,6 +156,7 @@ export async function switchActiveFacility(
       id: true,
       displayName: true,
       organizationId: true,
+      onboardingCompletedAt: true,
       organization: { select: { id: true } },
     },
   });
@@ -193,9 +200,13 @@ export async function switchActiveFacility(
     role,
     primaryDepartmentId: carry.primaryDepartmentId,
     departmentCookieValue: carry.departmentCookieValue,
-    redirectPath: resolveDefaultHomePath({
-      authKind: "user",
+    redirectPath: facilityAdministratorLandingPath(
       role,
-    }),
+      destination.onboardingCompletedAt,
+      resolveDefaultHomePath({
+        authKind: "user",
+        role,
+      }),
+    ),
   };
 }
