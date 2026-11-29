@@ -3,7 +3,6 @@ import { PrismaClient } from "@prisma/client";
 import { expect, test } from "@playwright/test";
 
 import { issueAccountInviteToken } from "../../src/lib/account-invite/tokens";
-import { savePersonalDashboardLayout } from "../../src/lib/dashboard/layouts/store";
 import { bootstrapFacilityCustomer } from "../../src/lib/facility-provisioning/bootstrap";
 import { assertDisposableDatabaseUrl } from "../../src/lib/verify/database-target";
 
@@ -37,22 +36,9 @@ test("Facility Administrator account invitation opens and resumes guided setup",
 
   const login = await context.request.post("/api/auth/login", { data: { email: pending.user.email, password } });
   expect(login.ok()).toBe(true);
-  expect((await login.json()).redirectPath).toBe("/dashboard");
+  expect((await login.json()).redirectPath).toBe("/setup");
   await page.goto("/dashboard");
-  const dashboard = page.getByTestId("dashboard-v2");
-  const resume = dashboard.getByRole("link", { name: "Continue guided setup", exact: true });
-  await expect(dashboard.getByTestId("dashboard-card-facility_setup").locator('a[href="/setup"]')).toBeVisible();
-  await expect(resume).toHaveCount(0);
-
-  await savePersonalDashboardLayout(db, {
-    facilityId: pending.facility.id,
-    owner: { kind: "USER", userId: pending.user.id },
-    scopeKind: "FACILITY",
-    items: [],
-  });
-  await page.reload();
-  await expect(resume).toBeVisible();
-  await resume.click();
+  await page.waitForURL((url) => url.pathname === "/setup");
   await expect(page.getByRole("heading", { name: "Set up your Vssyl" })).toBeVisible();
   await page.getByRole("button", { name: /Self setup/ }).click();
   await page.getByRole("checkbox", { name: /I confirm this is the timezone/ }).check();
@@ -63,8 +49,9 @@ test("Facility Administrator account invitation opens and resumes guided setup",
   }
   await page.getByRole("button", { name: "Acknowledge guided setup", exact: true }).click();
   await page.waitForURL((url) => url.pathname === "/dashboard");
+  const dashboard = page.getByTestId("dashboard-v2");
   await expect(dashboard).toBeVisible();
-  await expect(resume).toHaveCount(0);
+  await expect(dashboard.getByRole("link", { name: "Continue guided setup", exact: true })).toHaveCount(0);
   expect((await db.facility.findUniqueOrThrow({ where: { id: pending.facility.id } })).onboardingCompletedAt).not.toBeNull();
   expect(await db.facilityBilling.findUnique({
     where: { facilityId: pending.facility.id },

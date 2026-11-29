@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { canContinueFacilityAdministratorSetup } from "@/lib/onboarding/facility-administrator-setup";
+import {
+  canContinueFacilityAdministratorSetup,
+  facilityAdministratorLandingPath,
+  incompleteFacilityAdministratorSetupDestination,
+  isGuidedSetupWorkspacePath,
+} from "@/lib/onboarding/facility-administrator-setup";
+import { ONBOARDING_ENTRY_PATH } from "@/lib/onboarding";
 
 const DIRECT_MINTS = [
   "createSessionToken",
@@ -75,6 +81,21 @@ test("setup status failure leaves the existing invitation destination available"
   assert.equal(await canContinueFacilityAdministratorSetup(db as never, {
     role: "FACILITY_ADMINISTRATOR", facilityId: "synthetic-facility",
   }), false);
+  assert.equal(await incompleteFacilityAdministratorSetupDestination(db as never, {
+    role: "FACILITY_ADMINISTRATOR", facilityId: "synthetic-facility",
+  }, "/dashboard"), null);
+});
+
+test("incomplete Facility Administrator pages outside the workspace return setup", async () => {
+  const db = {
+    facility: {
+      findFirst: async () => ({ onboardingCompletedAt: null }),
+    },
+  };
+  const context = { role: "FACILITY_ADMINISTRATOR" as const, facilityId: "synthetic-facility" };
+  assert.equal(await incompleteFacilityAdministratorSetupDestination(db as never, context, "/dashboard"), ONBOARDING_ENTRY_PATH);
+  assert.equal(await incompleteFacilityAdministratorSetupDestination(db as never, context, "/setup"), null);
+  assert.equal(await incompleteFacilityAdministratorSetupDestination(db as never, context, "/admin/billing"), null);
 });
 
 test("Organization invite and claim enter the accepted Organization", () => {
@@ -104,6 +125,29 @@ test("Employee link acceptance preserves the current session", () => {
   assert.equal(text.includes("cookies.set"), false);
   assert.equal(text.includes("SESSION_COOKIE"), false);
   assertNoDirectMints("src/app/api/auth/employee-link/accept/route.ts");
+});
+
+test("incomplete Facility Administrators land on setup from context entry and stay there across pages", () => {
+  assert.equal(
+    facilityAdministratorLandingPath("FACILITY_ADMINISTRATOR", null, "/dashboard"),
+    ONBOARDING_ENTRY_PATH,
+  );
+  assert.equal(
+    facilityAdministratorLandingPath("FACILITY_ADMINISTRATOR", new Date("2026-11-29T00:00:00.000Z"), "/dashboard"),
+    "/dashboard",
+  );
+  assert.equal(facilityAdministratorLandingPath("MANAGER", null, "/dashboard"), "/dashboard");
+  assert.equal(isGuidedSetupWorkspacePath("/setup"), true);
+  assert.equal(isGuidedSetupWorkspacePath("/admin/billing/implementation"), true);
+  assert.equal(isGuidedSetupWorkspacePath("/admin/facility/builder"), true);
+  assert.equal(isGuidedSetupWorkspacePath("/dashboard"), false);
+  assert.equal(isGuidedSetupWorkspacePath("/assets"), false);
+  const enter = source("src/lib/context-entry/enter.ts");
+  assert.ok(enter.includes("facilityAdministratorLandingPath"));
+  const proxy = source("src/proxy.ts");
+  assert.ok(proxy.includes("incompleteFacilityAdministratorSetupDestination"));
+  const wizard = source("src/components/setup-wizard.tsx");
+  assert.equal(wizard.includes("Open the facility"), false);
 });
 
 test("password login, PIN, and Harbor stay on their certified planes", () => {
