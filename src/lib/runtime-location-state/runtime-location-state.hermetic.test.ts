@@ -1238,3 +1238,37 @@ test("coverage uses the published room template", () => {
   assert.equal(state.coverage.slots[0]?.roleKey, "SERVER");
   assert.equal(state.coverage.slots[0]?.state, "COVERED");
 });
+
+test("off-date Key Points use the requested day for status and next event", () => {
+  const model = runModel({ cycles: [], timings: [
+    timing({ spaceId: "room", cycleStableKey: "early", configuredDueLocal: "00:00" }),
+    { ...timing({ spaceId: "room", cycleStableKey: "optional", configuredDueLocal: "23:59" }), occurrenceTracking: "OPTIONAL" },
+  ] });
+  const stateFor = (operationalDateKey: string) => composeRuntimeLocationStates(composeInput({
+    spaces: [space({ spaceId: "room", departmentId: "dept-1" })],
+    operationalDateKey,
+    runModelsByDepartmentId: new Map([["dept-1", { ...model, operationalDateKey }]]),
+  }))[0]!;
+  const future = stateFor("2026-08-18");
+  assert.equal(future.milestones.items[0]?.statusKey, "upcoming");
+  assert.equal(future.next?.kind, "key_time");
+  assert.equal(future.next.at.toISOString(), "2026-08-18T00:00:00.000Z");
+  const past = stateFor("2026-08-16");
+  assert.equal(past.milestones.items[0]?.statusKey, "overdue");
+  assert.equal(past.milestones.items[1]?.statusKey, "upcoming");
+  assert.equal(past.next, null);
+});
+
+test("next event retains the overnight evidence window's actual end instant", () => {
+  const state = composeRuntimeLocationStates(composeInput({
+    spaces: [space({ spaceId: "room", departmentId: "dept-1" })],
+    now: at("23:30"),
+    evidenceBySpaceId: new Map([["room", [requirement({
+      requirementKey: "night", catalogName: "Night check", productState: "DUE",
+      windowStartLocal: "22:00", windowEndLocal: "02:00",
+      windowStartsAt: at("22:00"), windowEndsAt: new Date("2026-08-18T02:00:00Z"),
+    })]]]),
+  }))[0]!;
+  assert.equal(state.next?.kind, "evidence_window");
+  assert.equal(state.next.at.toISOString(), "2026-08-18T02:00:00.000Z");
+});

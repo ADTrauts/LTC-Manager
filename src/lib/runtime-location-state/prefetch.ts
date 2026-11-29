@@ -207,6 +207,7 @@ export async function prefetchRuntimeLocationInputs(
       const model = await loadPublishedRunModel({
         facilityId: input.facilityId,
         departmentId,
+        operationalDateKey,
         now,
       });
       return { departmentId, model };
@@ -555,6 +556,8 @@ export async function prefetchRuntimeLocationInputs(
 
   const programsBySpaceId = await loadLocationProgramsForRuntimeSpaces({
     facilityId: input.facilityId,
+    operationalDateKey,
+    runModelsByDepartmentId,
     spaces: spaceRows.map((space) => ({
       spaceId: space.spaceId,
       name: space.name,

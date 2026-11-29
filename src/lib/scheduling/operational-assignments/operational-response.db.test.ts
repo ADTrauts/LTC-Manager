@@ -12,6 +12,8 @@ import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import { RECIPIENT_UNRESOLVED_CAUSE, resolveNotificationRecipients } from "@/lib/notifications/recipient-resolver";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 
+import { assertNoOverlappingActiveAssignments } from "./enforce-overlap";
+import { resolveAssignmentWindow } from "./responsibility-window";
 import { resolveOnDutySupervisorResponsibility } from "./resolve-on-duty-supervisor";
 import { resolveOperationalResponseResponsibility } from "./resolve-operational-response";
 
@@ -190,8 +192,7 @@ test("on-call coverage names the responder, not the supervisor or the department
       roleKey: "DIETARY_ON_CALL_COVERAGE",
       roleLabel: "On-Call Coverage",
       serviceDate: new Date("2026-10-30T00:00:00.000Z"),
-      startsAt: parseFacilityLocalScheduledStartOnDate("19:00", "2026-10-30", zone),
-      endsAt: parseFacilityLocalScheduledStartOnDate("07:00", "2026-10-31", zone),
+      ...resolveAssignmentWindow("2026-10-30", "19:00", "07:00", zone),
     });
     await cover({
       employeeId: decoy.id,
@@ -244,6 +245,11 @@ test("on-call coverage names the responder, not the supervisor or the department
         plannedEnd: "21:00",
       },
     });
+
+    // A call-off in another Department cannot mask this Employee's Dietary responsibility.
+    await db.scheduleEntry.create({ data: {
+      employeeId: primary.id, departmentId: evs.id, date: serviceDate, shift: "FULL_DAY", calledOffAt: at,
+    } });
 
     const query = {
       facilityId: facility.id,
@@ -319,6 +325,20 @@ test("on-call coverage names the responder, not the supervisor or the department
       assert.deepEqual(overnight.assignments.map((row) => row.employeeId), [night.id]);
     }
 
+    const followingDay = "2026-10-31";
+    const followingBoard = { facilityId: facility.id, employeeId: night.id, serviceDate: new Date(followingDay), timezone: zone };
+    await assert.rejects(assertNoOverlappingActiveAssignments(db, {
+      ...followingBoard, ...resolveAssignmentWindow(followingDay, "06:59", "09:00", zone),
+    }), /adjacent service date/);
+    await assertNoOverlappingActiveAssignments(db, {
+      ...followingBoard, ...resolveAssignmentWindow(followingDay, "07:00", "09:00", zone),
+    });
+    const handoff = await resolveOperationalResponseResponsibility(db, {
+      ...query,
+      at: parseFacilityLocalScheduledStartOnDate("07:00", "2026-10-31", zone)!,
+    });
+    assert.equal(handoff.status, "uncovered");
+
     const empty = await resolveOperationalResponseResponsibility(db, {
       ...query,
       at: parseFacilityLocalScheduledStartOnDate("11:30", "2026-11-02", zone)!,
@@ -337,6 +357,24 @@ test("on-call coverage names the responder, not the supervisor or the department
       assert.equal(dutyIds.includes(primary.id), true);
       assert.equal(dutyIds.includes(rounding.id), true);
       assert.equal(dutyIds.includes(second.id), false);
+    }
+
+    // The Shift's owner date may precede the supervisor Assignment's board.
+    await db.scheduleEntry.create({ data: {
+      employeeId: rounding.id, departmentId: dietary.id, date: new Date("2026-10-28"),
+      plannedStart: "22:00", plannedEnd: "08:00", shift: "FULL_DAY", calledOffAt: at,
+    } });
+    const supervisorAt = async (clock: string) => resolveOnDutySupervisorResponsibility(db, {
+      facilityId: facility.id, departmentId: dietary.id, serviceDate: day,
+      at: parseFacilityLocalScheduledStartOnDate(clock, day, zone)!,
+    });
+    const earlyDuty = await supervisorAt("07:59");
+    const restoredDuty = await supervisorAt("08:00");
+    assert.equal(earlyDuty.status, "resolved");
+    assert.equal(restoredDuty.status, "resolved");
+    if (earlyDuty.status === "resolved" && restoredDuty.status === "resolved") {
+      assert.deepEqual(earlyDuty.assignments.map(row => row.employeeId), [primary.id]);
+      assert.ok(restoredDuty.assignments.some(row => row.employeeId === rounding.id));
     }
 
     const delivered = await resolveNotificationRecipients(db, {

@@ -1,9 +1,11 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
-import { calledOffShiftCoversInstant } from "@/lib/scheduling/call-off-window";
+import { calledOffShiftCoversInstant, previousServiceDateKey } from "@/lib/scheduling/call-off-window";
 import {
   facilityLocalDateToServiceDate,
+  getFacilityServiceDate,
   loadFacilityTimezone,
+  toServiceDateKey,
 } from "@/lib/operational-time";
 
 import {
@@ -51,6 +53,8 @@ export async function resolveOnDutySupervisorResponsibility(
   if (!day) return { status: "not_applicable", reason: "invalid_service_date" };
 
   const serviceDate = facilityLocalDateToServiceDate(input.serviceDate);
+  const instantDay = getFacilityServiceDate(timeZone, input.at);
+  const priorDay = facilityLocalDateToServiceDate(previousServiceDateKey(toServiceDateKey(instantDay)));
   const [assignments, units, callOffs] = await Promise.all([
     db.operationalAssignment.findMany({
       where: {
@@ -78,11 +82,13 @@ export async function resolveOnDutySupervisorResponsibility(
     db.scheduleEntry.findMany({
       where: {
         calledOffAt: { not: null },
-        date: serviceDate,
+        departmentId: department.id,
+        date: { in: [priorDay, instantDay] },
         employee: { facilityId: input.facilityId },
       },
       select: {
         employeeId: true,
+        date: true,
         plannedStart: true,
         plannedEnd: true,
       },
@@ -122,7 +128,7 @@ export async function resolveOnDutySupervisorResponsibility(
         calledOffShiftCoversInstant({
           plannedStart: entry.plannedStart,
           plannedEnd: entry.plannedEnd,
-          serviceDateKey: input.serviceDate,
+          serviceDateKey: toServiceDateKey(entry.date),
           at: input.at,
           timeZone,
         }),

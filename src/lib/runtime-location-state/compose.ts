@@ -3,6 +3,7 @@
  * Orchestrates domain services. Does not query Prisma.
  */
 
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { normalizeAssetStatus } from "@/lib/asset-operations/types";
 import { hasDietaryDomainCapabilities } from "@/lib/department-admission";
 import { selectDietaryMealTimingModel } from "@/lib/dietary/meal-timing";
@@ -118,7 +119,7 @@ function emptyCoverage(availability: RuntimeCoverageState["availability"]): Runt
 
 function periodCycleRefs(cycles: readonly OperationalCycleDefinition[]): CoverageCycleRef[] {
   return cycles
-    .filter((cycle) => cycle.nodeKind === "PERIOD" && cycle.status === "PUBLISHED")
+    .filter((cycle) => cycle.nodeKind === "PERIOD" && (cycle.status === "PUBLISHED" || cycle.status === "RETIRED"))
     .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
 }
 
@@ -243,7 +244,7 @@ function composeOperation(
       hierarchyLabel: formatCycleHierarchyLabel(primary),
       cycleLabel,
       phaseLabel,
-      window: { start: primary.startLocal, end: primary.endLocal },
+      window: { start: primary.startLocal, end: primary.endLocal, endsAt: primary.endsAt },
       timing: {
         configured: primary.startLocal,
         adjusted: null,
@@ -366,7 +367,8 @@ function composeMilestones(input: {
   model: RuntimePublishedRunModel | undefined;
   spaceId: string;
   includeServeryMilestones: boolean;
-    unitId: string | null;
+  todayKey: string;
+  unitId: string | null;
   serveryEvents: readonly RuntimeServeryEventRow[];
 }): RuntimeMilestoneItem[] {
   const items: RuntimeMilestoneItem[] = [];
@@ -374,12 +376,20 @@ function composeMilestones(input: {
   const nowLocal = input.model?.nowLocalHhMm ?? "00:00";
 
   for (const timing of timings) {
-    const status = describeKeyTimeStatus({
+    const occurrenceTracking = timing.occurrenceTracking ??
+      input.model?.cycles.find((cycle) => cycle.id === timing.cycleId)?.occurrenceTracking;
+    const expected = expectedKeyTimeToday(timing);
+    let statusKey = describeKeyTimeStatus({
+      occurrenceTracking,
       configuredDueLocal: timing.configuredDueLocal,
       adjustedDueLocal: timing.adjustedDueLocal,
       actualDueLocal: timing.actualDueLocal,
       nowLocalHhMm: nowLocal,
-    });
+    }).key;
+    if (input.model && expected && !timing.actualDueLocal && (occurrenceTracking ?? "REQUIRED") === "REQUIRED") {
+      if (input.model.operationalDateKey < input.todayKey) statusKey = "overdue";
+      if (input.model.operationalDateKey > input.todayKey) statusKey = timing.adjustedDueLocal ? "adjusted" : "upcoming";
+    }
     items.push({
       kind: "KEY_TIME",
       label: timing.cycleLabel,
@@ -387,11 +397,11 @@ function composeMilestones(input: {
       timing: {
         configured: timing.configuredDueLocal,
         adjusted: timing.adjustedDueLocal,
-        expectedToday: expectedKeyTimeToday(timing),
+        expectedToday: expected,
         actual: timing.actualDueLocal,
         recordedAt: timing.completedAt,
       },
-      statusKey: status.key,
+      statusKey,
       canonical: true,
     });
   }
@@ -542,7 +552,7 @@ function programRefs(input: {
 }): RuntimeEffectiveProgramRef {
   const publishedCycleRefs =
     input.model?.cycles
-      .filter((cycle) => cycle.status === "PUBLISHED")
+      .filter((cycle) => (cycle.status === "PUBLISHED" || cycle.status === "RETIRED"))
       .map((cycle) => ({
         stableKey: cycle.stableKey,
         version: cycle.version,
@@ -610,6 +620,7 @@ function affectingIssues(
 export function composeRuntimeLocationStates(
   input: RuntimeLocationComposeInput,
 ): RuntimeLocationState[] {
+  const todayKey = toServiceDateKey(getFacilityServiceDate(input.timezone, input.now));
   return input.spaces.map((space) => {
     const model = input.runModelsByDepartmentId.get(space.departmentId);
     const program =
@@ -654,6 +665,7 @@ export function composeRuntimeLocationStates(
     const milestones = {
       items: composeMilestones({
         model,
+        todayKey,
         spaceId: space.spaceId,
         includeServeryMilestones: includeDietaryMealMilestones(space),
         unitId: space.unitId,

@@ -9,6 +9,7 @@ import {
 } from "@/lib/canonical-logs";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import {
+  facilityLocalDateToServiceDate,
   getFacilityServiceDate,
   loadFacilityTimezone,
   toServiceDateKey,
@@ -54,14 +55,22 @@ async function loadProgramsForDepartmentRooms(input: {
   facilityId: string;
   department: { id: string; name: string };
   rooms: readonly ProgramRoomInput[];
+  runtime?: { operationalDateKey: string; cycleIds: string[] };
 }): Promise<Record<string, LocationProgram>> {
   const spaceIds = input.rooms.map((room) => room.spaceId);
   const logsEnabled = isCanonicalLogsEnabled();
   const departmentNotes = await loadDepartmentSpaceNotes(prisma, { facilityId: input.facilityId, departmentId: input.department.id, spaceIds });
 
-  const serviceDateKey = toServiceDateKey(
+  const serviceDateKey = input.runtime?.operationalDateKey ?? toServiceDateKey(
     getFacilityServiceDate(await loadFacilityTimezone(prisma, input.facilityId)),
   );
+  const serviceDate = facilityLocalDateToServiceDate(serviceDateKey);
+  const periodWhere = {
+    facilityId: input.facilityId,
+    departmentId: input.department.id,
+    nodeKind: "PERIOD" as const,
+    ...(input.runtime ? { id: { in: input.runtime.cycleIds } } : { status: "PUBLISHED" as const }),
+  };
   const [spaces, attachments, assets, coverageTemplates, periodCycles, menus] = await Promise.all([
     spaceIds.length
       ? prisma.unitSpace.findMany({
@@ -78,7 +87,12 @@ async function loadProgramsForDepartmentRooms(input: {
           where: {
             facilityId: input.facilityId,
             departmentId: input.department.id,
-            status: "ACTIVE",
+            ...(input.runtime
+              ? {
+                  effectiveFrom: { lte: serviceDate },
+                  AND: [{ OR: [{ effectiveTo: null }, { effectiveTo: { gte: serviceDate } }] }],
+                }
+              : { status: "ACTIVE" as const }),
             OR: [
               { targetKind: "SPACE", spaceId: { in: spaceIds } },
               { targetKind: "ASSET", asset: { spaceId: { in: spaceIds } } },
@@ -133,12 +147,7 @@ async function loadProgramsForDepartmentRooms(input: {
       },
     }),
     prisma.departmentOperationalCycle.findMany({
-      where: {
-        facilityId: input.facilityId,
-        departmentId: input.department.id,
-        nodeKind: "PERIOD",
-        status: "PUBLISHED",
-      },
+      where: periodWhere,
       select: { stableKey: true, label: true },
     }),
     spaceIds.length
@@ -163,12 +172,7 @@ async function loadProgramsForDepartmentRooms(input: {
       ? await prisma.departmentOperationalCycleLocation.findMany({
           where: {
             spaceId: { in: spaceIds },
-            cycle: {
-              facilityId: input.facilityId,
-              departmentId: input.department.id,
-              status: "PUBLISHED",
-              nodeKind: "PERIOD",
-            },
+            cycle: periodWhere,
           },
           select: {
             spaceId: true,
@@ -197,7 +201,9 @@ async function loadProgramsForDepartmentRooms(input: {
     for (const item of template.items) {
       if (!item.spaceId) continue;
       const labels = item.applicableOperationalCycleStableKeys.length
-        ? item.applicableOperationalCycleStableKeys.map((key) => cycleLabelByKey.get(key) ?? key)
+        ? item.applicableOperationalCycleStableKeys
+            .filter((key) => !input.runtime || cycleLabelByKey.has(key))
+            .map((key) => cycleLabelByKey.get(key) ?? key)
         : [null];
       const list = coverageBySpace.get(item.spaceId) ?? [];
       for (const cycleLabel of labels) {
@@ -325,6 +331,8 @@ export async function loadLocationPrograms(input: {
 export async function loadLocationProgramsForRuntimeSpaces(input: {
   facilityId: string;
   spaces: readonly RuntimeProgramSpaceRow[];
+  operationalDateKey: string;
+  runModelsByDepartmentId: ReadonlyMap<string, { cycles: readonly { id: string }[] }>;
 }): Promise<Map<string, LocationProgram>> {
   const programs = new Map<string, LocationProgram>();
   const byDepartment = new Map<string, RuntimeProgramSpaceRow[]>();
@@ -368,6 +376,10 @@ export async function loadLocationProgramsForRuntimeSpaces(input: {
         department: {
           id: departmentId,
           name: departmentName.get(departmentId) ?? rooms[0]?.departmentLabel ?? "Department",
+        },
+        runtime: {
+          operationalDateKey: input.operationalDateKey,
+          cycleIds: (input.runModelsByDepartmentId.get(departmentId)?.cycles ?? []).map((cycle) => cycle.id),
         },
         rooms: rooms.map((space) => ({
           spaceId: space.spaceId,

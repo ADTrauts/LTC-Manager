@@ -8,7 +8,8 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { formatRoomDisplayName } from "@/lib/facility-builder/load-facility-hierarchy";
-import { responsibilityWindowsOverlap } from "@/lib/scheduling/operational-assignments/responsibility-window";
+import { loadFacilityTimezone } from "@/lib/operational-time";
+import { adjacentAssignmentDates, datedResponsibilityWindowsOverlap } from "@/lib/scheduling/operational-assignments/responsibility-window";
 
 export type AssignmentScopeKind = "UNIT" | "SPACES";
 
@@ -236,6 +237,7 @@ export async function detectLocationResponsibilityOverlaps(
     facilityId: string;
     departmentId: string;
     serviceDate: Date;
+    timezone?: string;
     employeeId: string;
     unitId?: string | null;
     unitSpaceIds: string[];
@@ -258,12 +260,13 @@ export async function detectLocationResponsibilityOverlaps(
     where: {
       facilityId: input.facilityId,
       departmentId: input.departmentId,
-      serviceDate: input.serviceDate,
+      serviceDate: { in: adjacentAssignmentDates(input.serviceDate) },
       status: { in: ["PLANNED", "ACTIVE"] },
       ...(input.excludeAssignmentId ? { id: { not: input.excludeAssignmentId } } : {}),
     },
     select: {
       id: true,
+      serviceDate: true,
       employeeId: true,
       unitId: true,
       startsAt: true,
@@ -280,8 +283,10 @@ export async function detectLocationResponsibilityOverlaps(
 
   const hits: LocationOverlapHit[] = [];
 
+  if (others.length === 0) return hits;
+  const timezone = input.timezone ?? await loadFacilityTimezone(client, input.facilityId);
   for (const other of others) {
-    if (!responsibilityWindowsOverlap(input.startsAt, input.endsAt, other.startsAt, other.endsAt)) {
+    if (!datedResponsibilityWindowsOverlap(input, other, timezone)) {
       continue;
     }
 

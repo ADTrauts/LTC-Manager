@@ -8,6 +8,8 @@ import { DepartmentViewNotice } from "@/components/department-view-notice";
 import { hasAtLeastRole } from "@/lib/access";
 import { departmentViewOnlyNotice } from "@/lib/department-authority/view-notice";
 import { getSession } from "@/lib/auth";
+import { loadFacilityTimezone, resolveRequestedServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import { shiftScheduleIsoDate } from "@/lib/scheduling/schedule-week-range";
 import { isAnyStaffingOperationalFeatureEnabled } from "@/lib/department-operations";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import {
@@ -23,7 +25,8 @@ import {
 } from "@/lib/scheduling/operational-assignments/assignment-plan";
 import { buildDietaryCoverageSummary } from "@/lib/scheduling/operational-assignments/build-coverage-summary";
 import { prisma } from "@/lib/prisma";
-import { loadTemplatesForDepartment } from "@/lib/scheduling/operational-assignments/load-templates";
+import { loadPlanningCoverageDay } from "@/lib/scheduling/coverage-expectations/load-planning-day";
+import { planningAssignmentTemplates } from "@/lib/scheduling/operational-assignments/load-templates";
 import { assignmentStatusLabel } from "@/lib/scheduling/operational-assignments/assignment-status";
 import type { TemplateView } from "@/lib/scheduling/operational-assignments/template-types";
 
@@ -42,36 +45,6 @@ import { isCoverageTemplateEffectiveOnDate } from "@/lib/scheduling/coverage-exp
 import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
 import { AssignmentSpaceScopePicker } from "@/components/assignments/assignment-space-scope-picker";
 
-function getToday() {
-  const date = new Date();
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
-
-function toIsoDate(date: Date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function parseIsoDateOrToday(raw: string | string[] | undefined) {
-  const value = typeof raw === "string" ? raw : "";
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return getToday();
-  const parsed = new Date(
-    Number.parseInt(match[1]!, 10),
-    Number.parseInt(match[2]!, 10) - 1,
-    Number.parseInt(match[3]!, 10),
-    0, 0, 0, 0,
-  );
-  return Number.isNaN(parsed.getTime()) ? getToday() : parsed;
-}
-
-function dateHref(date: Date) {
-  return `/staffing/assignments?date=${toIsoDate(date)}`;
-}
-
 type AssignmentPageProps = {
   searchParams?: Promise<{ date?: string | string[] | undefined; department?: string | string[] | undefined; notice?: string }>;
 };
@@ -87,8 +60,6 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
   const cookieStore = await cookies();
   const deptNav = await resolveActiveDepartmentForShell(session, cookieStore);
   const query = searchParams ? await searchParams : undefined;
-  const selectedDate = parseIsoDateOrToday(query?.date);
-  const selectedDateIso = toIsoDate(selectedDate);
   const visibility = await loadDepartmentVisibility(prisma, session, session.facilityId);
   const requestedDepartmentId = typeof query?.department === "string" ? query.department.trim() : "";
   let boardDepartmentId = deptNav.activeDepartmentId;
@@ -119,6 +90,19 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
     return <main className="mx-auto max-w-4xl p-6"><p>Department Assignment access is unavailable.</p><Link href="/dashboard">Open your Dashboard</Link></main>;
   }
 
+  const facilityTimezone = await loadFacilityTimezone(prisma, session.facilityId);
+  const selectedDate = resolveRequestedServiceDate(query?.date, facilityTimezone);
+  const selectedDateIso = toServiceDateKey(selectedDate);
+  function boardDateHref(date?: string) {
+    const params = new URLSearchParams();
+    if (boardDepartmentId) params.set("department", boardDepartmentId);
+    if (date) params.set("date", date);
+    const query = params.toString();
+    return query ? `/staffing/assignments?${query}` : "/staffing/assignments";
+  }
+  const assignmentTime = new Intl.DateTimeFormat(undefined, {
+    timeZone: facilityTimezone, hour: "2-digit", minute: "2-digit",
+  });
   const board = await loadDailyAssignmentBoard({
     facilityId: session.facilityId,
     serviceDate: selectedDateIso,
@@ -135,8 +119,12 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
           })
       : null;
 
-  const coverage = boardDepartmentId
+  const coverageDay = boardDepartmentId ? await loadPlanningCoverageDay(prisma, {
+    facilityId: session.facilityId, departmentId: boardDepartmentId, serviceDateKey: selectedDateIso, facilityTimezone,
+  }) : null;
+  const coverage = boardDepartmentId && coverageDay
     ? await buildDietaryCoverageSummary(prisma, {
+        day: coverageDay,
         facilityId: session.facilityId,
         departmentId: boardDepartmentId,
         serviceDateKey: selectedDateIso,
@@ -165,27 +153,20 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
     : null;
 
 
-  const [formOptions, templates] = await Promise.all([
-    canEdit && boardDepartmentId && deptKey
-      ? loadAssignmentFormOptions({
+  const formOptions = canEdit && boardDepartmentId && deptKey
+      ? await loadAssignmentFormOptions({
           facilityId: session.facilityId,
           departmentId: boardDepartmentId,
           departmentKey: deptKey,
         })
-      : null,
-    canEdit && boardDepartmentId && deptKey
-      ? loadTemplatesForDepartment({
-          facilityId: session.facilityId,
-          departmentId: boardDepartmentId,
-          departmentKey: deptKey,
-        })
-      : [],
-  ]);
+      : null;
+  const templates = canEdit && coverageDay ? planningAssignmentTemplates(coverageDay) : [];
 
   const fulfillment = templates.length > 0
     ? buildAssignmentFulfillmentSummary({
         templates,
-        assignments: board.assignments,
+        assignments: board.assignments.filter(row => !coverageDay!.isCalledOff(row.employeeId,
+          row.startsAt ? new Date(row.startsAt) : null, row.endsAt ? new Date(row.endsAt) : null)),
         scheduledEmployeeCount: board.employees.filter((e) => !e.hasCallDown).length,
         serviceDate: selectedDateIso,
       })
@@ -197,11 +178,8 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
       ? await loadAssignmentEvents(allAssignmentIds, session.facilityId, planView?.id ?? null)
       : [];
 
-  const prevDate = new Date(selectedDate);
-  prevDate.setDate(prevDate.getDate() - 1);
-  const nextDate = new Date(selectedDate);
-  nextDate.setDate(nextDate.getDate() + 1);
   const selectedDateLabel = selectedDate.toLocaleDateString(undefined, {
+    timeZone: "UTC",
     weekday: "long",
     month: "short",
     day: "numeric",
@@ -245,12 +223,12 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
                 <span>
                   Confirmed by {planView.confirmedByName}
                   {planView.confirmedAt
-                    ? ` · ${new Date(planView.confirmedAt).toLocaleString()}`
+                    ? ` · ${new Date(planView.confirmedAt).toLocaleString(undefined, { timeZone: facilityTimezone })}`
                     : ""}
                 </span>
               ) : null}
               {planView.lastChangedAt ? (
-                <span>Last changed {new Date(planView.lastChangedAt).toLocaleString()}</span>
+                <span>Last changed {new Date(planView.lastChangedAt).toLocaleString(undefined, { timeZone: facilityTimezone })}</span>
               ) : null}
             </div>
           ) : null}
@@ -318,13 +296,13 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
             <span className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-900">
               {selectedDateLabel}
             </span>
-            <Link href={dateHref(prevDate)} className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
+            <Link href={boardDateHref(shiftScheduleIsoDate(selectedDateIso, -1))} className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
               Previous
             </Link>
-            <Link href={dateHref(nextDate)} className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
+            <Link href={boardDateHref(shiftScheduleIsoDate(selectedDateIso, 1))} className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
               Next
             </Link>
-            <Link href="/staffing/assignments" className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
+            <Link href={boardDateHref()} className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50">
               Today
             </Link>
             <Link href={`/staffing?date=${selectedDateIso}`} className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-900 hover:bg-emerald-100">
@@ -520,7 +498,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
             {coverage.rows.map((row) => (
               <li key={`${row.templateItemId ?? row.roleKey}-${row.spaceId ?? row.unitId ?? "any"}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                 <span className="text-zinc-800">
-                  {row.spaceName ?? row.unitName} · {row.roleLabel}
+                  {row.spaceName ?? row.unitName} · {row.roleLabel}{row.cycleLabel && ` · ${row.cycleLabel}`}
                   <span className="ml-2 text-xs text-zinc-500">
                     {row.filledCount}/{row.requiredCount}
                   </span>
@@ -575,7 +553,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
                         <li key={a.id} className="text-sm text-zinc-700">
                           {emp ? `${emp.lastName}, ${emp.firstName}` : "Employee"} · {a.roleLabel}
                           {a.startsAt && a.endsAt
-                            ? ` · ${new Date(a.startsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}–${new Date(a.endsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                            ? ` · ${assignmentTime.format(new Date(a.startsAt))}–${assignmentTime.format(new Date(a.endsAt))}`
                             : ""}
                         </li>
                       );
@@ -663,7 +641,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
                             {a.unitName ?? "No unit"}
                             {a.operationLabel ? ` · ${a.operationLabel}` : ""}
                             {a.startsAt && a.endsAt
-                              ? ` · ${new Date(a.startsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}–${new Date(a.endsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                              ? ` · ${assignmentTime.format(new Date(a.startsAt))}–${assignmentTime.format(new Date(a.endsAt))}`
                               : ""}
                           </p>
                           {a.scopeKind === "SPACES" ? (
@@ -721,13 +699,13 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
       )}
       {/* Assignment History */}
       {events.length > 0 && (
-        <AssignmentHistory events={events} />
+        <AssignmentHistory events={events} facilityTimezone={facilityTimezone} />
       )}
     </section>
   );
 }
 
-function AssignmentHistory({ events }: { events: AssignmentEventView[] }) {
+function AssignmentHistory({ events, facilityTimezone }: { events: AssignmentEventView[]; facilityTimezone: string }) {
   return (
     <details className="rounded-xl border border-zinc-200 bg-white shadow-sm">
       <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-zinc-700">
@@ -740,6 +718,7 @@ function AssignmentHistory({ events }: { events: AssignmentEventView[] }) {
               <span className="font-medium text-zinc-800">{e.summary}</span>
               <span className="whitespace-nowrap text-xs text-zinc-400">
                 {new Date(e.createdAt).toLocaleString(undefined, {
+                  timeZone: facilityTimezone,
                   month: "short",
                   day: "numeric",
                   hour: "2-digit",
@@ -800,6 +779,7 @@ function TemplateManagementSection({
         <form action={applyTemplateAction} className="mt-3 flex flex-wrap items-end gap-2">
           <input type="hidden" name="departmentId" value={departmentId} />
           <input type="hidden" name="serviceDate" value={serviceDate} />
+          {applicable.map(template => <input key={template.id} type="hidden" name={`selection:${template.id}`} value={template.selectionRevision} />)}
           <select name="templateId" required className="rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm">
             <option value="">Select published Coverage…</option>
             {applicable.map((template) => (

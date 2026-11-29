@@ -10,6 +10,7 @@ import {
   toServiceDateKey,
   facilityLocalDateToServiceDate,
 } from "@/lib/operational-time";
+import { resolveFacilityWindowInstants } from "@/lib/operational-time/local-window";
 import { serviceDateWindow } from "@/lib/scheduling/operational-assignments/on-duty-supervisor";
 
 export type CalledOffShift = {
@@ -32,15 +33,29 @@ export function calledOffShiftInterval(
 ): { start: Date; end: Date } | null {
   const day = serviceDateWindow(shift.serviceDateKey, timeZone);
   if (!day) return null;
+  if (shift.plannedStart && shift.plannedEnd) {
+    const desired = {
+      operationalDateKey: shift.serviceDateKey,
+      startLocal: shift.plannedStart,
+      endLocal: shift.plannedEnd,
+      facilityTimezone: timeZone,
+      // A Shift with equal endpoint clocks spans the following civil day.
+      overnight: shift.plannedStart.trim().padStart(5, "0") === shift.plannedEnd.trim().padStart(5, "0"),
+    };
+    let window = resolveFacilityWindowInstants(desired);
+    if (window && window.endsAt <= window.startsAt) {
+      // A spring gap may map different requested clocks to reversed or equal instants.
+      // Shift's existing end-at-or-before-start rule also applies to that case.
+      window = resolveFacilityWindowInstants({ ...desired, overnight: true });
+    }
+    if (window) return { start: window.startsAt, end: window.endsAt };
+  }
   const start = shift.plannedStart
     ? parseFacilityLocalScheduledStartOnDate(shift.plannedStart, shift.serviceDateKey, timeZone)
     : null;
   const end = shift.plannedEnd
     ? parseFacilityLocalScheduledStartOnDate(shift.plannedEnd, shift.serviceDateKey, timeZone)
     : null;
-  if (start && end && end.getTime() <= start.getTime()) {
-    return { start, end: new Date(end.getTime() + 24 * 60 * 60 * 1000) };
-  }
   return { start: start ?? day.start, end: end ?? day.end };
 }
 

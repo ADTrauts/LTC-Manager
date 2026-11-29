@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
-import { calledOffShiftCoversInstant } from "@/lib/scheduling/call-off-window";
+import { calledOffShiftCoversInstant, previousServiceDateKey } from "@/lib/scheduling/call-off-window";
 import {
   facilityLocalDateToServiceDate,
   getFacilityServiceDate,
@@ -80,6 +80,7 @@ export async function resolveOperationalResponseResponsibility(
     db.scheduleEntry.findMany({
       where: {
         calledOffAt: { not: null },
+        departmentId: department.id,
         date: { in: serviceDates },
         employee: { facilityId: input.facilityId },
       },
@@ -156,4 +157,3 @@ function previousServiceDateKey(serviceDate: string): string {
   date.setUTCDate(date.getUTCDate() - 1);
   return toServiceDateKey(date);
 }
-

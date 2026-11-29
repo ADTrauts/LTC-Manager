@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
-import { responsibilityWindowsOverlap } from "./responsibility-window";
+import { loadFacilityTimezone, facilityLocalDateToServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import { adjacentAssignmentDates, datedResponsibilityWindowsOverlap } from "./responsibility-window";
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 
@@ -12,7 +13,7 @@ export type OverlapCandidate = {
 };
 
 /**
- * Write-time overlap check for the same employee on the same operational date.
+ * Write-time overlap check for the same employee on the same or adjacent operational dates.
  * Excludes CANCELLED/COMPLETED and optionally an assignment being edited.
  */
 export async function assertNoOverlappingActiveAssignments(
@@ -21,6 +22,7 @@ export async function assertNoOverlappingActiveAssignments(
     facilityId: string;
     employeeId: string;
     serviceDate: Date;
+    timezone?: string;
     startsAt: Date | null;
     endsAt: Date | null;
     excludeAssignmentId?: string;
@@ -30,22 +32,20 @@ export async function assertNoOverlappingActiveAssignments(
     where: {
       facilityId: input.facilityId,
       employeeId: input.employeeId,
-      serviceDate: input.serviceDate,
+      serviceDate: { in: adjacentAssignmentDates(input.serviceDate) },
       status: { in: ["PLANNED", "ACTIVE"] },
       ...(input.excludeAssignmentId ? { id: { not: input.excludeAssignmentId } } : {}),
     },
-    select: { id: true, startsAt: true, endsAt: true, status: true, roleLabel: true },
+    select: { id: true, serviceDate: true, startsAt: true, endsAt: true, roleLabel: true },
   });
 
+  if (existing.length === 0) return;
+  const timezone = input.timezone ?? await loadFacilityTimezone(client, input.facilityId);
   for (const row of existing) {
-    if (
-      responsibilityWindowsOverlap(
-        input.startsAt,
-        input.endsAt,
-        row.startsAt,
-        row.endsAt,
-      )
-    ) {
+    if (datedResponsibilityWindowsOverlap(input, row, timezone)) {
+      if (row.serviceDate.getTime() !== input.serviceDate.getTime()) {
+        throw new Error("Overlapping Assignment on an adjacent service date is not allowed.");
+      }
       throw new Error(
         `Overlapping Assignment is not allowed. Conflicts with "${row.roleLabel}" (${row.id}).`,
       );
@@ -62,6 +62,10 @@ export async function lockEmployeeAssignmentDay(
   employeeId: string,
   serviceDateKey: string,
 ): Promise<void> {
-  const key = `oa:${employeeId}:${serviceDateKey}`;
-  await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  // Lock in civil-date order. Tomorrow’s authors must observe today’s overnight writes.
+  const [, today, tomorrow] = adjacentAssignmentDates(facilityLocalDateToServiceDate(serviceDateKey));
+  for (const date of [today, tomorrow]) {
+    const key = `oa:${employeeId}:${toServiceDateKey(date)}`;
+    await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  }
 }

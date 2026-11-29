@@ -142,6 +142,62 @@ test("PF-2D-001: persisted Space Coverage reaches RLS and Dashboard", {
       return loadCoverage({ viewer, facts: createDashboardFactPack(viewer, { now: () => now }), size: "M" });
     }
 
+    await t.test("an explicit date selects its Rhythm, room placement, Coverage and stored Key Points", async () => {
+      const requestedDate = "2026-12-07"; // Monday. At the evaluation instant New York is still Sunday.
+      const requestedDay = new Date("2026-12-07T00:00:00Z");
+      const instant = new Date("2026-11-30T01:00:00Z");
+      const scope = { facilityId: facility.id, departmentId: department.id };
+      const stableKey = `dated-period-${tag}`;
+      const period = await prisma.departmentOperationalCycle.create({ data: {
+        ...scope, stableKey, label: "Monday period", cycleType: "SERVICE", status: "RETIRED",
+        version: 2, effectiveFrom: requestedDay, effectiveTo: requestedDay, applicableDaysOfWeek: [1],
+        startLocal: "08:00", endLocal: "09:00", locationMode: "EXPLICIT_UNITS",
+        locations: { create: { spaceId: target.id } },
+      } });
+      await prisma.departmentOperationalCycle.create({ data: {
+        ...scope, stableKey, label: "Subsequent period", cycleType: "SERVICE", status: "PUBLISHED",
+        version: 3, effectiveFrom: new Date("2026-12-08T00:00:00Z"), applicableDaysOfWeek: [1],
+        startLocal: "08:00", endLocal: "09:00", locationMode: "EXPLICIT_UNITS",
+        locations: { create: { spaceId: unconfigured.id } },
+      } });
+      await prisma.operationalAssignmentTemplate.create({ data: {
+        ...scope, stableKey: `dated-template-${tag}`, name: "Monday coverage", status: "PUBLISHED",
+        effectiveFrom: requestedDay, effectiveTo: requestedDay,
+        items: { create: { roleKey: "SERVER", roleLabel: "Monday lead", requiredCount: 1,
+          spaceId: target.id, applicableOperationalCycleStableKeys: [stableKey] } },
+      } });
+      const point = await prisma.departmentOperationalCycle.create({ data: {
+        ...scope, stableKey: `dated-point-${tag}`, label: "Monday checkpoint", cycleType: "CUSTOM",
+        nodeKind: "KEY_TIME", status: "PUBLISHED", effectiveFrom: requestedDay,
+        applicableDaysOfWeek: [1], locationMode: "EXPLICIT_UNITS",
+        keyTimeGroups: { create: { dueLocal: "08:15" } },
+      }, include: { keyTimeGroups: true } });
+      const group = point.keyTimeGroups[0]!;
+      await prisma.departmentOperationalCycleKeyTimeGroupRoom.createMany({ data:
+        [target, unconfigured].map((space) => ({ keyTimeGroupId: group.id, cycleId: point.id, spaceId: space.id })),
+      });
+      const fact = await prisma.operationalCycleKeyTimeDayExpectation.create({ data: {
+        ...scope, serviceDate: requestedDay, cycleId: point.id, cycleStableKey: point.stableKey,
+        cycleVersion: point.version, cycleLabel: point.label, displayPath: point.label, keyTimeGroupId: group.id,
+        spaceId: target.id, configuredDueLocal: "08:15", adjustedDueLocal: "08:30",
+      } });
+      const input = { facilityId: facility.id, now: instant,
+        spaceRefs: [target, unconfigured].map((space) => ({ departmentId: department.id, spaceId: space.id })) };
+      const live = await prefetchRuntimeLocationInputs(input);
+      assert.equal(live.operationalDateKey, "2026-11-29");
+      assert(!live.runModelsByDepartmentId.get(department.id)?.cycles.some((cycle) => cycle.stableKey === stableKey));
+      const selected = await prefetchRuntimeLocationInputs({ ...input, operationalDateKey: requestedDate });
+      const model = selected.runModelsByDepartmentId.get(department.id)!;
+      assert.equal(model.operationalDateKey, requestedDate);
+      assert.equal(model.now.getTime(), instant.getTime());
+      assert.deepEqual(model.cycles.filter((cycle) => cycle.stableKey === stableKey).map((cycle) => cycle.id), [period.id]);
+      assert.equal(model.timings.find((row) => row.expectationId === fact.id)?.adjustedDueLocal, "08:30");
+      assert(selected.programsBySpaceId.get(target.id)?.cycles.some((cycle) => cycle.label === period.label));
+      assert(!selected.programsBySpaceId.get(unconfigured.id)?.cycles.some((cycle) => cycle.cycleStableKey === stableKey));
+      assert(selected.programsBySpaceId.get(target.id)?.coverage.some((row) => row.roleLabel === "Monday lead"));
+      assert.equal(await prisma.operationalCycleKeyTimeDayExpectation.count({ where: { cycleId: point.id } }), 1);
+    });
+
     await t.test("persisted explicit target survives actual Prisma prefetch", async () => {
       const persisted = await prisma.operationalAssignmentTemplateItem.findUniqueOrThrow({ where: { id: precise.items[0].id } });
       assert.equal(persisted.spaceId, target.id);

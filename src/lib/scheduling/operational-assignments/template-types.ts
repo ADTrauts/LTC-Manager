@@ -1,4 +1,10 @@
 export type TemplateItemView = {
+  /** Distinguishes the same published need in multiple applicable Periods. */
+  cycleStableKey?: string | null;
+  cycleStartsAt?: string | null;
+  cycleEndsAt?: string | null;
+  /** Responsible Spaces where this published need applies for this Period. */
+  applicableSpaceIds?: readonly string[];
   id: string;
   roleKey: string;
   roleLabel: string;
@@ -15,6 +21,7 @@ export type TemplateItemView = {
 };
 
 export type TemplateView = {
+  selectionRevision?: string;
   id: string;
   name: string;
   description: string | null;
@@ -33,6 +40,9 @@ export type TemplateView = {
 };
 
 export type TemplatePreviewPosition = {
+  /** Multiple room placements can fill a Unit position without one Unit-wide assignee. */
+  isFilled?: boolean;
+  cycleStableKey?: string | null;
   itemId: string;
   roleKey: string;
   roleLabel: string;
@@ -54,6 +64,7 @@ export type TemplatePreviewPosition = {
 };
 
 export type TemplatePreview = {
+  selectionRevision?: string;
   templateId: string;
   templateName: string;
   serviceDate: string;

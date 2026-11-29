@@ -93,7 +93,7 @@ export async function transitionAssignment(db: Db, input: AssignmentLifecycleInp
         departmentId: assignment.departmentId, employeeId: assignment.employeeId, roleKey: assignment.roleKey,
         canOverride: authority.canOverride, exceptionReason: reason });
       await assertNoOverlappingActiveAssignments(tx, { facilityId: session.facilityId, employeeId: assignment.employeeId,
-        serviceDate: assignment.serviceDate, startsAt: assignment.startsAt, endsAt: assignment.endsAt, excludeAssignmentId: assignment.id });
+        serviceDate: assignment.serviceDate, timezone: assignment.facility.timezone ?? undefined, startsAt: assignment.startsAt, endsAt: assignment.endsAt, excludeAssignmentId: assignment.id });
       await recordAssignmentEligibilityOverride(tx, { facilityId: session.facilityId, departmentId: assignment.departmentId,
         employeeId: assignment.employeeId, roleKey: assignment.roleKey, assignmentId: assignment.id,
         actorUserId: sessionUserIdForFk(session), actorRole: session.role, authMethod: session.authMethod, reason: eligibilityReason });

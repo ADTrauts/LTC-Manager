@@ -3,7 +3,7 @@
  * Earliest at >= now. Not a workflow scheduler.
  */
 
-import { parseFacilityLocalScheduledStart } from "@/lib/operational-time";
+import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 
 import type {
   RuntimeLocationState,
@@ -22,11 +22,11 @@ function candidate(
 
 function localToDate(
   local: string | null | undefined,
-  now: Date,
+  serviceDateKey: string,
   timezone: string,
 ): Date | null {
   if (!local) return null;
-  return parseFacilityLocalScheduledStart(local, now, timezone);
+  return parseFacilityLocalScheduledStartOnDate(local, serviceDateKey, timezone);
 }
 
 export function deriveRuntimeNextEvent(
@@ -38,8 +38,7 @@ export function deriveRuntimeNextEvent(
     assignmentTransitions?: Array<{ at: Date; label: string; sourceId: string }>;
   },
 ): RuntimeNextEvent | null {
-  const now = state.asOf.now;
-  const timezone = state.asOf.timezone;
+  const { now, timezone, operationalDateKey } = state.asOf;
   const candidates: RuntimeNextEvent[] = [];
 
   const upcoming = state.operation.upcoming;
@@ -55,8 +54,8 @@ export function deriveRuntimeNextEvent(
   }
 
   if (state.operation.state === "ACTIVE" && state.operation.current) {
-    const endLocal = state.operation.current.window.end;
-    const at = localToDate(endLocal, now, timezone);
+    const window = state.operation.current.window;
+    const at = window.endsAt ?? localToDate(window.end, operationalDateKey, timezone);
     const next = candidate(
       "cycle_end",
       at,
@@ -75,7 +74,7 @@ export function deriveRuntimeNextEvent(
       milestone.timing.expectedToday ??
       milestone.timing.adjusted ??
       milestone.timing.configured;
-    const at = localToDate(local, now, timezone);
+    const at = localToDate(local, operationalDateKey, timezone);
     const next = candidate("key_time", at, milestone.label, milestone.label);
     if (next) candidates.push(next);
   }
@@ -87,12 +86,8 @@ export function deriveRuntimeNextEvent(
     if (item.productState === "NOT_APPLICABLE" || item.productState === "NEEDS_SETUP") {
       continue;
     }
-    const start = item.window.start
-      ? parseFacilityLocalScheduledStart(item.window.start, now, timezone)
-      : null;
-    const end = item.window.end
-      ? parseFacilityLocalScheduledStart(item.window.end, now, timezone)
-      : null;
+    const start = item.window.startsAt ?? localToDate(item.window.start, operationalDateKey, timezone);
+    const end = item.window.endsAt ?? localToDate(item.window.end, operationalDateKey, timezone);
     const at =
       start && start.getTime() >= now.getTime()
         ? start
