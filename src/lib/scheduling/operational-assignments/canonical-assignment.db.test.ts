@@ -148,9 +148,7 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
         expectedSelection: other.selectionRevision, positions: [{ ...position, suggestedEmployeeId: employee.id }], createdByUserId: null };
       const concurrent = await Promise.all([applyAssignmentTemplate(request), applyAssignmentTemplate(request)]);
       assert.deepEqual(concurrent.map(row => row.created).sort(), [0, 1]);
-      for (const result of concurrent) {
-        for (const warning of result.warnings) assert.match(warning, /refresh the Assignment board/i);
-      }
+      for (const result of concurrent) assert.deepEqual(result.warnings, []);
       assert.equal((await applyAssignmentTemplate(request)).created, 0);
       assert.equal(await prisma.operationalAssignment.count({ where: { ...common, templateItemId: bound.id } }), 1);
       const placement = await prisma.operationalAssignment.findFirstOrThrow({ where: { ...common, templateItemId: bound.id } });

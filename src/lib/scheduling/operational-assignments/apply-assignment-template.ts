@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runSerializableTransaction } from "@/lib/setup-imports/transaction";
 import { facilityLocalDateToServiceDate, loadFacilityTimezone } from "@/lib/operational-time";
 import { getRoleDefinition, isRoleValidForDepartment } from "@/lib/scheduling/assignment-roles";
 import { loadPlanningCoverageDay } from "../coverage-expectations/load-planning-day";
@@ -32,7 +33,7 @@ export async function applyAssignmentTemplate(input: ApplyTemplateInput): Promis
 
   let committed: { created: number; outboxIds: Array<string | null> };
   try {
-    committed = await prisma.$transaction(async tx => {
+    committed = await runSerializableTransaction(prisma, async tx => {
       // Lock competing applications before counting open positions. Acquire employee locks in consistent order.
       const board = `coverage:${input.facilityId}:${input.departmentId}:${input.serviceDate}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${board}))`;
@@ -94,7 +95,7 @@ export async function applyAssignmentTemplate(input: ApplyTemplateInput): Promis
         created++;
       }
       return { created, outboxIds };
-    }, { isolationLevel: "Serializable", maxWait: 10_000, timeout: 30_000 });
+    }, { maxWait: 10_000, timeout: 30_000, retryEvent: "assignment.coverage.transaction_retry" });
   } catch (error) {
     // Database and connection errors can include internal query text. Ask the
     // manager to refresh before retrying, including after an uncertain commit.
