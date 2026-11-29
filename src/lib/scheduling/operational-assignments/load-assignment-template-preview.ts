@@ -1,8 +1,10 @@
+import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { loadPlanningCoverageDay } from "../coverage-expectations/load-planning-day";
 import { planningAssignmentTemplates } from "./load-templates";
 
-import { resolveCoverageAssignmentWindow } from "./responsibility-window";
+import { activeAssignmentWindowScope } from "./enforce-overlap";
+import { datedResponsibilityWindowsOverlap, resolveCoverageAssignmentWindow } from "./responsibility-window";
 import { suggestEmployeeForPosition } from "./build-assignment-suggestions";
 import { coverageActualFromBoard, coverageItemFulfillment } from "./build-assignment-fulfillment";
 import type { AssignmentBoardEmployee, AssignmentBoardEntry } from "./types";
@@ -50,10 +52,18 @@ export async function loadAssignmentTemplatePreview(
   );
 
   const actuals = activeAssignments.map(coverageActualFromBoard);
-  const qualifications = await prisma.employeeOperationalRoleQualification.findMany({
-    where: { facilityId: input.facilityId, departmentId: input.departmentId, status: "ACTIVE",
-      employeeId: { in: boardEmployees.map(employee => employee.id) } }, select: { employeeId: true, roleKey: true },
-  });
+  const serviceDate = facilityLocalDateToServiceDate(input.serviceDate);
+  const employeeIds = boardEmployees.map(employee => employee.id);
+  const [qualifications, commitments] = await Promise.all([
+    prisma.employeeOperationalRoleQualification.findMany({
+      where: { facilityId: input.facilityId, departmentId: input.departmentId, status: "ACTIVE", employeeId: { in: employeeIds } },
+      select: { employeeId: true, roleKey: true },
+    }),
+    prisma.operationalAssignment.findMany({
+      where: { ...activeAssignmentWindowScope(input.facilityId, serviceDate), employeeId: { in: employeeIds } },
+      select: { employeeId: true, serviceDate: true, startsAt: true, endsAt: true, status: true },
+    }),
+  ]);
   const qualified = new Set(qualifications.map(row => `${row.employeeId}:${row.roleKey}`));
 
   const positions: TemplatePreviewPosition[] = [];
@@ -70,8 +80,11 @@ export async function loadAssignmentTemplatePreview(
       const reason = error instanceof Error ? error.message : "Review the selected Cycle and Assignment hours.";
       return unavailable(template.name, `Review the published hours for ${item.roleLabel} in ${template.name}. ${reason}`);
     }
+    const proposed = { serviceDate, ...window };
+    const overlapping = commitments.filter(row => datedResponsibilityWindowsOverlap(proposed, row, day.timezone));
     const eligible = boardEmployees.filter(employee =>
-      qualified.has(`${employee.id}:${item.roleKey}`) && !day.isCalledOff(employee.id, window.startsAt, window.endsAt));
+      qualified.has(`${employee.id}:${item.roleKey}`) && !fill.matchingEmployees.has(employee.id) &&
+      !day.isCalledOff(employee.id, window.startsAt, window.endsAt));
     for (let i = 0; i < item.requiredCount; i++) {
       const isFilled = i < fill.filledCount;
       const existing = fill.commonAssignments[i];
@@ -82,7 +95,7 @@ export async function loadAssignmentTemplatePreview(
             roleKey: item.roleKey,
             unitId: item.unitId,
             scheduledEmployees: eligible.map(employee => ({ ...employee, hasCallDown: false })),
-            existingAssignments: activeAssignments,
+            existingAssignments: overlapping,
             alreadySuggestedIds,
           });
 

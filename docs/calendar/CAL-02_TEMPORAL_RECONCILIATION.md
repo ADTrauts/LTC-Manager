@@ -24,6 +24,14 @@ The starting service date owns the Assignment. Adjacent boards detect a 05:59 ov
 
 **Frontline limit.** Employee Job Flow loads the current facility day. Frontline completion also requires the Assignment’s owning date to equal that day. An on-call responder may therefore resolve after midnight while self-completion of the previous day’s Assignment remains unavailable. Extending completion requires a separate decision on visibility, authorization and plan lifecycle. [Job Flow](../../src/lib/employee-runtime-flow/load-flow.ts) · [Completion guard](../../src/lib/scheduling/operational-assignments/lifecycle.ts)
 
+## Overnight review follow-up
+
+A Sunday 2 a.m. notification previously missed a supervisor whose Saturday Assignment continued until 6 a.m. Current-day notification routing now considers a bounded Assignment from the previous board when its actual window includes the event. The regression follows the real recipient resolver at 2 a.m., 5:59 a.m. and exactly 6 a.m. and checks Department call-offs, location, Assignment status and delayed events tied to an older board. [Supervisor routing regression](../../src/lib/scheduling/operational-assignments/operational-response.db.test.ts)
+
+The Coverage preview previously suggested a cook already working until 6 a.m. for a 5–7 a.m. opening. It now uses the same facility-wide interval rule as the write transaction. The regression follows a real board through preview and application, verifying the relief cook at 5 a.m., the first cook at the 6 a.m. handoff, and a conflicting commitment in another Department on the following day. [Suggestion and application regression](../../src/lib/scheduling/operational-assignments/canonical-assignment.db.test.ts)
+
+The Git Preview build checks both Prisma targets against the documented staging endpoint before connecting. Each accepted connection runs a read-only database identity query. The deployment log records each result without connection strings or credentials. The PR links verification evidence for the reviewed commit. [Preview check](../../scripts/verify/lib/preview-database.mjs) · [Release environment](../engineering/LOCAL_DEVELOPMENT_AND_RELEASE.md#routine-releases)
+
 ## Evidence and remaining gates
 
 The independent six-file unit suite passed 149/149. The eight-file local database and unit group passed 86/86 with zero skips, including two concurrent applications of the same position. Only one placement was persisted. Separate date and runtime tests passed 28/28 with the server in Pacific/Kiritimati. These groups overlap. The PR checks record the full repository and browser results for the submitted revision. [Concurrency fixture](../../src/lib/scheduling/operational-assignments/canonical-assignment.db.test.ts) · [Facility date tests](../../src/lib/operational-time/operational-time.test.ts)

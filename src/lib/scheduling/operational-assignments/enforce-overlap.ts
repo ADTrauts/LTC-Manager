@@ -12,6 +12,15 @@ export type OverlapCandidate = {
   status: string;
 };
 
+/** Commitments follow the employee across all Departments in the facility. */
+export function activeAssignmentWindowScope(facilityId: string, serviceDate: Date): Prisma.OperationalAssignmentWhereInput {
+  return {
+    facilityId,
+    serviceDate: { in: adjacentAssignmentDates(serviceDate) },
+    status: { in: ["PLANNED", "ACTIVE"] },
+  };
+}
+
 /**
  * Write-time overlap check for the same employee on the same or adjacent operational dates.
  * Excludes CANCELLED/COMPLETED and optionally an assignment being edited.
@@ -30,10 +39,8 @@ export async function assertNoOverlappingActiveAssignments(
 ): Promise<void> {
   const existing = await client.operationalAssignment.findMany({
     where: {
-      facilityId: input.facilityId,
+      ...activeAssignmentWindowScope(input.facilityId, input.serviceDate),
       employeeId: input.employeeId,
-      serviceDate: { in: adjacentAssignmentDates(input.serviceDate) },
-      status: { in: ["PLANNED", "ACTIVE"] },
       ...(input.excludeAssignmentId ? { id: { not: input.excludeAssignmentId } } : {}),
     },
     select: { id: true, serviceDate: true, startsAt: true, endsAt: true, roleLabel: true },

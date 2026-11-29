@@ -55,12 +55,20 @@ export async function resolveOnDutySupervisorResponsibility(
   const serviceDate = facilityLocalDateToServiceDate(input.serviceDate);
   const instantDay = getFacilityServiceDate(timeZone, input.at);
   const priorDay = facilityLocalDateToServiceDate(previousServiceDateKey(toServiceDateKey(instantDay)));
+  // An event on its own facility day can be covered by yesterday's bounded
+  // Assignment. A delayed or future-dated event retains its explicit source board.
+  const assignmentDates: Prisma.OperationalAssignmentWhereInput = serviceDate.getTime() === instantDay.getTime()
+    ? { OR: [
+        { serviceDate },
+        { serviceDate: priorDay, startsAt: { lte: input.at }, endsAt: { gt: input.at } },
+      ] }
+    : { serviceDate };
   const [assignments, units, callOffs] = await Promise.all([
     db.operationalAssignment.findMany({
       where: {
         facilityId: input.facilityId,
         departmentId: department.id,
-        serviceDate,
+        ...assignmentDates,
         roleKey,
         status: { in: ["PLANNED", "ACTIVE"] },
       },

@@ -25,7 +25,7 @@ function tag() {
   return randomBytes(4).toString("hex");
 }
 
-test("on-call coverage names the responder, not the supervisor or the department head", { skip }, async () => {
+test("on-call coverage names the responder, not the supervisor or the department head", { skip }, async t => {
   assert.ok(databaseUrl);
   const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   const suffix = tag();
@@ -376,6 +376,46 @@ test("on-call coverage names the responder, not the supervisor or the department
       assert.deepEqual(earlyDuty.assignments.map(row => row.employeeId), [primary.id]);
       assert.ok(restoredDuty.assignments.some(row => row.employeeId === rounding.id));
     }
+
+    await t.test("Sunday notifications reach the overnight supervisor until the 06:00 handoff", async () => {
+      const saturday = "2026-11-28";
+      const sunday = "2026-11-29";
+      const role = { departmentId: dietary.id, roleKey: "DIETARY_SUPERVISOR_ROUNDING", roleLabel: "Supervisor Rounding" };
+      const saturdaySlot = { ...role, serviceDate: new Date(saturday), ...resolveAssignmentWindow(saturday, "22:00", "06:00", zone) };
+      await cover({ ...saturdaySlot, employeeId: rounding.id });
+      await cover({ ...role, employeeId: manager.id, serviceDate: new Date(sunday), ...resolveAssignmentWindow(sunday, "06:00", "14:00", zone) });
+      // Previous-day rows need both bounds. Location, status and Department still constrain the recipient.
+      await cover({ ...saturdaySlot, employeeId: primary.id, startsAt: null });
+      await cover({ ...saturdaySlot, employeeId: second.id, endsAt: null });
+      await cover({ ...saturdaySlot, employeeId: decoy.id, startsAt: null, endsAt: null });
+      await cover({ ...saturdaySlot, employeeId: located.id, unitId: floor.id });
+      await cover({ ...saturdaySlot, employeeId: cancelled.id, status: "CANCELLED" });
+      // The overnight supervisor's call-off for another Department must not affect Dietary routing.
+      await db.scheduleEntry.create({ data: { employeeId: rounding.id, departmentId: evs.id, date: new Date(saturday),
+        shift: "FULL_DAY", plannedStart: "22:00", plannedEnd: "06:00", calledOffAt: at } });
+
+      const recipientsAt = (serviceDate: string, localTime: string) => resolveNotificationRecipients(db, {
+        facilityId: facility.id, departmentId: dietary.id, audience: "floor", reasons: ["ON_DUTY_SUPERVISOR"],
+        onDuty: { serviceDate, at: parseFacilityLocalScheduledStartOnDate(localTime, sunday, zone)! },
+      });
+      for (const [clock, expected] of [["02:00", rounding.userId], ["05:59", rounding.userId], ["06:00", manager.userId]] as const) {
+        const recipients = await recipientsAt(sunday, clock);
+        assert.deepEqual(recipients.resolved.map(row => row.userId), [expected], clock);
+        assert.deepEqual(recipients.unresolved, []);
+      }
+      // A prior service-date event processed on Sunday keeps its source board.
+      const historical = await recipientsAt("2026-11-26", "02:00");
+      assert.deepEqual(historical.resolved, []);
+      assert.equal(historical.unresolved[0]?.cause, RECIPIENT_UNRESOLVED_CAUSE.onDutyResponsibilityUncovered);
+
+      await db.scheduleEntry.create({ data: { employeeId: rounding.id, departmentId: dietary.id, date: new Date(sunday),
+        shift: "FULL_DAY", plannedStart: "01:00", plannedEnd: "03:00", calledOffAt: at } });
+      const absentDuringShift = await recipientsAt(sunday, "02:00");
+      assert.deepEqual(absentDuringShift.resolved, []);
+      assert.equal(absentDuringShift.unresolved[0]?.cause, RECIPIENT_UNRESOLVED_CAUSE.onDutyResponsibilityUncovered);
+      const restored = await recipientsAt(sunday, "03:00");
+      assert.deepEqual(restored.resolved.map(row => row.userId), [rounding.userId]);
+    });
 
     const delivered = await resolveNotificationRecipients(db, {
       facilityId: facility.id,
