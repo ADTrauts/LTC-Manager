@@ -151,9 +151,3 @@ export async function resolveOperationalResponseResponsibility(
     graph,
   });
 }
-
-function previousServiceDateKey(serviceDate: string): string {
-  const date = facilityLocalDateToServiceDate(serviceDate);
-  date.setUTCDate(date.getUTCDate() - 1);
-  return toServiceDateKey(date);
-}
