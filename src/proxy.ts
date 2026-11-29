@@ -22,6 +22,7 @@ import {
 } from "@/lib/facility-access/internal-facility-role";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { resolveDefaultHomePath } from "@/lib/nav-zones";
+import { incompleteFacilityAdministratorSetupDestination } from "@/lib/onboarding/facility-administrator-setup";
 import { prisma } from "@/lib/prisma";
 import { FACILITY_OPERATIONS_PAUSED_MESSAGE, facilityOperationsAreSuspended, facilityPauseAllowsMutation } from "@/lib/facility-operations-suspension";
 import { authorizeHarborRequest, rejectRetiredHarborWorkRequest } from "@/lib/harbor-console/proxy-gate";
@@ -221,6 +222,13 @@ async function continueFacilityRequest(
   const role = session.role as AppRole;
   const deviceUnitId = request.cookies.get(DEVICE_UNIT_COOKIE)?.value;
   const lockedUnitId = resolveLockedUnitId(session, deviceUnitId);
+
+  if (!isApiPathname(pathname)) {
+    const setupDestination = await incompleteFacilityAdministratorSetupDestination(prisma, session, pathname);
+    if (setupDestination) {
+      return NextResponse.redirect(new URL(setupDestination, request.url));
+    }
+  }
 
   const decision = authorizeRoute({
     pathname,

@@ -167,6 +167,10 @@ On October 27, 2026 the product owner kept Department building out of this guide
 
 On October 27, 2026 the product owner accepted this guide as complete. The questions are Vssyl, Products, the building, equipment, who runs each ready Department, people, and acknowledgement. A partner runs a Department only when that switch is on. This acceptance does not complete ONB-07, authorize a pilot, or authorize a live charge.
 
+## Guided setup lock — November 29, 2026
+
+The product owner required guided setup to stay in effect after email verification on every device until acknowledgement. An incomplete Facility Administrator lands on `/setup` after password sign-in, context entry, and Facility switch. Page navigation outside the setup workspace, billing recovery, and the builders/people surfaces the guide itself opens returns them to `/setup`. Acknowledgement still grants no license, installation, or publication. Completed administrators may return to `/setup`. This supersedes ONB-D10's removal of the incomplete-administrator redirect.
+
 
 ## ONB-D11 — ONB-04 canonical imports, credentials and recovery — implemented design
 

@@ -42,7 +42,7 @@ test("customer request survives a lost response and reload; separate same-scope 
   await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page).toHaveURL(/\/dashboard/);
+  await expect(page).toHaveURL(/\/setup/);
   await page.goto("/admin/billing/implementation");
   await fillScope(page);
   loseNextResponse = true;
