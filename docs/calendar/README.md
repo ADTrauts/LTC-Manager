@@ -2,7 +2,7 @@
 
 **Program direction · November 25, 2026.** CAL-00 established a need to name a facility service date once and let each installed Department decide how that date affects its operation. The product owner accepted Option C, shared Operational Date Context first. Option D, an integrated calendar for awareness and approved operational changes, remains a possible destination.
 
-The first proposed use case is a holiday on which resident meal service continues, retail stations change their hours, and some staffing requirements change. A manager should be able to compare the ordinary and alternative expectations for a place and explain which obligations continue. A date classification alone has no operational effect.
+Healthcare operations continue through holidays. A facility may observe a holiday while one Department shortens retail hours and another keeps its ordinary service. U.S. federal holidays should be visible as reference dates. The first usable Calendar should also let an authorized organizer schedule an employee meeting or gathering and choose who sees it in their workday. Each Department controls changes to its own operating expectations. [November 29 direction](DECISIONS.md#product-owner-direction--november-29-2026)
 
 ## Program records
 
@@ -15,7 +15,7 @@ The first proposed use case is a holiday on which resident meal service continue
 
 ## Authority and vocabulary
 
-Operational Time supplies facility timezone, civil date and local window conversions. A **Facility Date Context** would record the facility's published classification for a named date. **Domain applicability** determines what the date means to Rhythm or Coverage in an installed Department. A **Unified Temporal Projection** is the approved future read model for authorized domain facts. A **Calendar Experience** could display those projections and, in a later phase, events created for coordination. [01B temporal foundation](../product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md#amendment-g--temporal-foundation)
+Operational Time supplies facility timezone, civil date and local window conversions. A **Facility Date Context** would record the facility's published classification for a named date. **Domain applicability** determines what the date means to Rhythm or Coverage in an installed Department. A **Unified Temporal Projection** is the approved future read model for authorized domain facts. The first usable **Calendar Experience** should show relevant one-off events and holidays. It may later incorporate the broader authorized projections. [01B temporal foundation](../product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md#amendment-g--temporal-foundation)
 
 The [Product Constitution](../product/01_PRODUCT_CONSTITUTION.md), [canonical amendment](../product/01C_PRELAUNCH_CANONICAL_RESET_AMENDMENT_2026-11-10.md), [registry](../product/15_PLATFORM_PRIMITIVES_AND_ENGINES_REGISTRY.md), [Department Builder contract](../product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md) and [Contracted Department Authority](../contracted-departments/ARCHITECTURE.md) continue to govern their respective subjects. Calendar-specific design choices remain under review. Implementation status requires evidence from the owning code and tests.
 

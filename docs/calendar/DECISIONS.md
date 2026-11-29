@@ -9,7 +9,17 @@ November 25, 2026. “Accepted” below records an explicit product-owner decisi
 | CAL-D00 | Accept CAL-00 discovery with its stated prerequisites. Pursue Option C first. Preserve Option D as a possible long-term direction. Authorize CAL-01 documentation and reconciliation only. | Product-owner CAL-01 authorization, November 25, 2026. [Discovery verdict and evidence](CAL-00_TEMPORAL_ARCHITECTURE_AUDIT.md) |
 | Existing contracts | Operational Time, domain recurrence, the common evaluation clock, and a future projected timeline have assigned responsibilities. Progressive configuration, domain-owned evidence, workforce responsibility, and Department authority continue to apply. | [01B](../product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md), [01C](../product/01C_PRELAUNCH_CANONICAL_RESET_AMENDMENT_2026-11-10.md), [CDA](../contracted-departments/ARCHITECTURE.md). |
 
-## Calendar-specific decisions submitted for review
+## Product-owner direction · November 29, 2026
+
+| Decisions | Direction recorded | Details still open |
+| --- | --- | --- |
+| D01–03 · Facility and Department | For U.S. facilities, show federal holidays with actual and federal observed dates where they differ. The facility may observe its own dates and publish local holidays. Each installed Department decides whether and where service continues, changes hours, or uses different Coverage. A holiday or event alone leaves ordinary operations in effect. | Exact facility publication and draft permissions, and the form of a dated Department response. |
+| D10 · Access and delegation | The Facility Administrator manages facility-wide entries. Department heads and authorized Department management have access within their scope. A head can delegate Department calendar access, for example to a catering manager. Employees see holidays and events relevant to them in their existing daily operations. Contracted Department boundaries still apply. | Event-specific view, publish, edit and cancel permissions and audience defaults. Operational changes continue to require their own existing authority. |
+| D11 · First usable Calendar | Include one-off timed and all-day events, employee meetings and facility or Department gatherings. An organizer can select an audience. A meeting can appear on the employee’s day while service hours and staffing remain ordinary. General recurrence, external synchronization and automatic cross-Department changes are later decisions. | Detailed event lifecycle, broader invitations and first-release delivery phase. |
+
+D04–09 remain proposals. The product owner authorized tests and targeted fixes to existing date, Coverage and overnight workflows under CAL-02, followed by a separate PR for review before merge. This authorization covers temporal reconciliation. [Phase tracker](PHASE_TRACKER.md)
+
+## Calendar-specific decisions and remaining review
 
 | ID | Proposed decision and refinement | Owner decision required |
 | --- | --- | --- |
@@ -23,7 +33,7 @@ November 25, 2026. “Accepted” below records an explicit product-owner decisi
 | CAL-D08 | The source owns occurrence revisions. Each participating operational owner retains the date context, scope, configuration versions and subsequent changes needed to explain its decisions. Missing historical basis is disclosed. | Accept minimum provenance and historical timezone policy, including pre-existing dates. |
 | CAL-D09 | Records, inspections, PM, Work Order closeout and other independent obligations continue under their owner. An effect that would orphan a required Cycle-bound slot needs resolution before publication. | Confirm the blocking behavior and the affected owner's review of exceptions. |
 | CAL-D10 | Determine source visibility, affected locations, acting principal and each receiving Department’s authority independently. Current viewer permissions and the historical operator period serve different purposes. | Confirm the first release audience, contracted-Department detail limits and later shareable notice policy. |
-| CAL-D11 | Defer general event recurrence, external synchronization, comprehensive calendar UI and automated cross-Department impact management. Explicit actual and observed occurrences are sufficient for initial evaluation. | Confirm deferrals and the evidence needed to consider Option D. |
+| CAL-D11 | Include single-date meetings and events in the first usable Calendar. Defer general recurrence, synchronization, a comprehensive calendar UI and automated cross-Department impact management. | Review the detailed event workflow and evidence for a broader integrated experience. |
 
 ## Questions to settle before operational influence
 

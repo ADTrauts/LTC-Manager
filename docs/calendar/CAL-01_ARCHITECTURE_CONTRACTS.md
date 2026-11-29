@@ -2,7 +2,7 @@
 
 **Submitted for product-owner review · November 25, 2026.** The accepted direction is Option C, shared Operational Date Context first. This document proposes a **Facility Date Context** as the smallest reusable addition. An installed Department would use its own published rules to explain how a named facility service date affects its Rhythm and Coverage. Option D, an integrated calendar, remains a possible later destination. [Accepted direction and pending decisions](DECISIONS.md) · [Source audit at `9f3388ac`](CAL-00_TEMPORAL_ARCHITECTURE_AUDIT.md)
 
-The first proof is a **read-only comparison for one authorized manager, one facility, one installed Department and one service date**. It must identify what changes at each affected Unit or Space, why it changes, which obligations continue and which choices require review. Publication of a facility fact and approval of a Department response are separate acts. The comparison supplies evidence for a future decision to activate a response.
+The first proof of operational influence is a **read-only comparison for one authorized manager, one facility, one installed Department and one service date**. It must identify what changes at each affected Unit or Space, why it changes, which obligations continue and which choices require review. Publication of a facility fact and approval of a Department response are separate acts. The comparison supplies evidence for a future decision to activate a response.
 
 ## Ownership and dependency direction
 
@@ -12,7 +12,7 @@ The first proof is a **read-only comparison for one authorized manager, one faci
 | Facility Date Context | New primitive proposed under registry Rule 10 | One facility publishes a classification occurrence and its revisions. Its scope ends at the named service date and its meaning to that facility. See the proposal below. |
 | Domain-owned applicability | Existing owners, proposed extension | Department Builder authors published Cycles and explicit Coverage needs. Each owner would resolve its own rules against published context. Assignment consumes the need and owns daily placement. Facility Builder supplies responsible places. [Department Builder](../product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md) · [Cycle selection](../../src/lib/operational-cycles/load-published-cycles.ts#L105) · [Coverage matching](../../src/lib/scheduling/coverage-expectations/match-expectation.ts#L44) |
 | Unified Temporal Projection | Approved architectural target in 01B | A bounded, permission-filtered read combines owner projections. Each item identifies its source, date or interval, status, audience, canonical reference and distinction between forecast and established fact. Source revision and identity support deduplication. [01B](../product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md#amendment-g--temporal-foundation) |
-| Calendar Experience | Deferred | A future Calendar may display projected items alongside separately authored coordination events. Edits follow the source's authority. Authored events, audiences, invitations, recurrence and synchronization need a later decision. Dashboards, Job Flow and Review retain their own purposes. [Original scenario and options analysis](CAL-00_TEMPORAL_ARCHITECTURE_AUDIT.md) |
+| Calendar Experience | Product direction accepted, delivery pending | Show U.S. federal holidays, facility observances and one-off timed or all-day meetings and employee events. The Facility Administrator, Department heads and authorized management work within their scope. A head may delegate access to an organizer. Employees receive the relevant event in their daily operations. Recurrence, external sync and automated operational effects are deferred. [Product-owner direction](DECISIONS.md#product-owner-direction--november-29-2026) |
 
 The arrows show the direction in which facts flow. The ordinary selection path remains available without date classification. Preview reads both owners for the same authorized scope.
 
@@ -72,6 +72,10 @@ These are facts a reader must be able to distinguish. Storage layout and API nam
 | Established domain decision | The source retains the service date and governing timezone or effective zone reference, evaluation/publication instants, occurrence and rule revisions, selected configuration and place, operator period, accountable actor/action and successor or correction reference. Persist evidence at the owning domain’s establishment boundary. Preview needs no durable operational decision. |
 
 The requested service date is a civil date in the facility timezone. Publication instants and occurrence dates answer different questions. Related actual and observed dates have separate identities. A holiday name, a UTC date, a Product key or a display label is insufficient as the sole lookup key. An ordinary forecast uses the published configuration effective on that date. Review of a prepared or executed day uses its established basis.
+
+## Calendar event acceptance example
+
+A Department head gives a catering manager permission to manage events for the Department. The organizer schedules a 2 p.m. meeting, chooses an audience, and publishes its time, place and instructions. Included employees see the entry in their normal workday. An authorized update or cancellation reaches the same audience. The event leaves the ordinary service and staffing plan in effect. A change to that plan follows the separate Department approval workflow. Federal holiday reference dates and facility observances are labeled separately. [U.S. federal holiday schedule](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/)
 
 ## Publication, authorization and lifecycle
 
@@ -198,4 +202,4 @@ Severity estimates the consequence if a Calendar decision relies on the present 
 
 **Recommended with prerequisites.** Approve or amend CAL-D01–11 before operational influence. The principal open questions are who can publish and revise, how actual/observed dates and overnight windows are distinguished, which requirements a response can replace, who resolves conflicts and endangered independent obligations, when each domain freezes its original basis, and which details may cross an operator boundary. [Decision register](DECISIONS.md)
 
-The next scope proposed for separate authorization is **CAL-02 temporal reconciliation**, starting with reproducible TEMP-01–03 comparisons on existing date, Cycle, Coverage and Assignment readers. Record the named owners, supported inputs, regression evidence and remaining preview/activation gates for TEMP-04–07. Product-owner approval of a specific scope is the entry condition. [Phase tracker](PHASE_TRACKER.md)
+On November 29 the product owner authorized **CAL-02 temporal reconciliation** for TEMP-01–03. The fixes and regression evidence go to a separate PR for review before merge. Record the remaining preview and activation gates for TEMP-04–07. [Phase tracker](PHASE_TRACKER.md)
