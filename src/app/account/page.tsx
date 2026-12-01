@@ -2,8 +2,6 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { ProfileForm } from "@/app/account/profile-form";
-import { getSession } from "@/lib/auth";
-import { getDateContextAccess } from "@/lib/facility-date-context/service";
 import { FOCUS_RING_CLASS } from "@/lib/design-system/focus";
 import { typeClasses } from "@/lib/design-system";
 import { listFacilityAdministratorInvitationsForInvitee } from "@/lib/facility-administrator";
@@ -28,11 +26,6 @@ export default async function AccountPage() {
     userId: session.uid,
   });
 
-  const facilitySession = session.scopeKind === "facility_internal" ? await getSession() : null;
-  const observanceAccess = facilitySession?.authKind === "user" && facilitySession.authMethod !== "QUICK_PIN"
-    ? await getDateContextAccess(prisma, { facilityId: facilitySession.facilityId, actorUserId: session.uid })
-    : null;
-
   return (
     <main className="mx-auto max-w-3xl px-4 py-10">
       <h1 className={typeClasses.pageTitle}>My Account</h1>
@@ -56,15 +49,6 @@ export default async function AccountPage() {
           </Link>
         </section>
       ) : null}
-
-      {(observanceAccess === "ADMIN" || observanceAccess === "DRAFTER") && (
-        <section className="mt-6 space-y-2 rounded-lg border border-zinc-200 bg-white p-4">
-          <h2 className="text-lg font-semibold text-zinc-900">Facility observances</h2>
-          <Link href="/facility/observances" className="text-sm font-medium underline underline-offset-2">
-            {observanceAccess === "ADMIN" ? "Manage dates for this facility" : "Prepare a private facility draft"}
-          </Link>
-        </section>
-      )}
 
       <section className="mt-8 space-y-4 rounded-lg border border-zinc-200 bg-white p-4">
         <h2 className="text-lg font-semibold text-zinc-900">Profile</h2>

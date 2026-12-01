@@ -20,6 +20,7 @@ type ResponsiveShellNavProps = {
   lockedUnitId?: string;
   department?: ReactNode;
   modeNav?: ReactNode;
+  facilityNavigation?: ReactNode;
   compatibility?: ReactNode;
 };
 
@@ -36,6 +37,7 @@ export function ResponsiveShellNav({
   lockedUnitId,
   department,
   modeNav,
+  facilityNavigation,
   compatibility,
 }: ResponsiveShellNavProps) {
   const [open, setOpen] = useState(false);
@@ -78,6 +80,7 @@ export function ResponsiveShellNav({
             lockedUnitId={lockedUnitId}
             onNavigate={close}
           />
+          {facilityNavigation}
           {modeNav ? <div data-testid="compact-mode-nav">{modeNav}</div> : null}
           {compatibility ? (
             <div data-testid="compact-compatibility-switcher">{compatibility}</div>

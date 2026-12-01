@@ -20,7 +20,7 @@ test("observances @ci-gate: a designated colleague drafts and the administrator 
       expect((await context.request.post("/api/auth/login", { data: { email, password } })).ok()).toBe(true);
     }
     await a.goto("/admin/organization");
-    await a.locator('a[href="/facility/observances"]').click();
+    await a.getByRole("link", { name: /manage facility dates and draft access/i }).click();
     await expect(a.getByRole("heading", { name: "Facility observances", exact: true })).toBeVisible();
     // A Playwright retry can reuse the synthetic account from an interrupted run.
     if (await a.getByLabel("Current drafters").locator("option", { hasText: /Observance Drafter/ }).count()) {
@@ -31,8 +31,14 @@ test("observances @ci-gate: a designated colleague drafts and the administrator 
     await a.getByRole("button", { name: "Grant draft access" }).click();
     await expect(a.getByLabel("Current drafters").locator("option", { hasText: /Observance Drafter/ })).toHaveCount(1);
 
-    await d.goto("/account");
-    await d.locator('a[href="/facility/observances"]').click();
+    await d.goto("/help");
+    const facilityLink = d.getByTestId("workspace-shell-rail").getByRole("link", { name: "Facility observances", exact: true });
+    await expect(facilityLink).toBeVisible();
+    await d.setViewportSize({ width: 390, height: 844 });
+    await d.getByRole("button", { name: "Open navigation" }).click();
+    await d.getByTestId("shell-run-nav-drawer").getByRole("link", { name: "Facility observances", exact: true }).click();
+    await expect(d.getByRole("heading", { name: "Facility observances", exact: true })).toBeVisible();
+    await d.setViewportSize({ width: 1366, height: 768 });
     await d.getByLabel("Year", { exact: true }).fill("2027");
     await d.getByRole("button", { name: "Show year" }).click();
     const create = d.locator("section").filter({ has: d.getByRole("heading", { name: "New private draft" }) });
@@ -68,8 +74,8 @@ test("observances @ci-gate: a designated colleague drafts and the administrator 
     await a.getByLabel("Current drafters").selectOption(observanceDrafter.userId);
     await a.getByRole("button", { name: "Remove draft access" }).click();
     await expect(a.getByLabel("Designate a drafter").locator("option", { hasText: /Observance Drafter/ })).toHaveCount(1);
-    await d.goto("/account");
-    await expect(d.locator('a[href="/facility/observances"]')).toHaveCount(0);
+    await d.goto("/help");
+    await expect(facilityLink).toHaveCount(0);
   } finally {
     await Promise.all([admin.close(), drafter.close()]);
   }

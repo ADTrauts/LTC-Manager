@@ -63,8 +63,7 @@ export async function setObservanceDrafterAction(_previous: Result, form: FormDa
       userId: String(form.get("userId") ?? ""),
       enabled: permission === "grant",
     });
-    revalidatePath("/facility/observances");
-    revalidatePath("/account");
+    revalidatePath("/(protected)", "layout");
     return { ok: true, message: permission === "grant" ? "Draft access granted." : "Draft access removed." };
   } catch (error) {
     return actionError(error);

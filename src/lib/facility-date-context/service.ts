@@ -43,16 +43,24 @@ function sameFacilityGrant(row: { accessGrantedAt: Date | null; access: { grante
   return row.accessGrantedAt?.getTime() === row.access.grantedAt.getTime();
 }
 
+/** Only the designation. The caller must independently establish the active internal role. */
+export async function hasCurrentDateDraftDesignation(db: Db, actor: Actor): Promise<boolean> {
+  const delegate = await db.facilityDateDrafter.findFirst({
+    where: {
+      facilityId: actor.facilityId, userId: actor.actorUserId,
+      access: { isActive: true, revokedAt: null, user: activatedAccount },
+    },
+    select: grantSnapshot,
+  });
+  return delegate !== null && sameFacilityGrant(delegate);
+}
+
 export async function getDateContextAccess(db: Db, actor: Actor): Promise<Access | null> {
   const { facilityId, actorUserId: userId } = actor;
   const role = await resolveCurrentInternalFacilityRole(db, { facilityId, userId });
   if (!role) return null;
   if (role.roleKey === "FACILITY_ADMINISTRATOR") return "ADMIN";
-  const delegate = await db.facilityDateDrafter.findFirst({
-    where: { facilityId, userId, access: { user: activatedAccount } },
-    select: grantSnapshot,
-  });
-  return delegate && sameFacilityGrant(delegate) ? "DRAFTER" : "MEMBER";
+  return await hasCurrentDateDraftDesignation(db, actor) ? "DRAFTER" : "MEMBER";
 }
 
 // The administrator transfer takes the same facility lock. Keep each affected live
