@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { PrismaClient, RoleKey } from "@prisma/client";
+import bcrypt from "bcryptjs";
+
+import { FACILITY_OPERATIONS_PAUSED_MESSAGE, facilityPauseAllowsMutation } from "@/lib/facility-operations-suspension";
+import { changeFacilityOperationsSuspension } from "@/lib/harbor-console/facility-suspension";
+import { createHarborSessionToken, verifyHarborSessionToken } from "@/lib/harbor-console/session";
 
 import { grantUserFacilityAccess, restoreUserFacilityAccess, revokeUserFacilityAccess } from "@/lib/facility-access";
 import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
@@ -258,4 +263,43 @@ test("multiple facility occurrences may share a civil day; cancelling one keeps 
       query: { facilityDateOccurrence: { async findMany() { throw new Error("simulated storage outage"); } } },
     }) as unknown as PrismaClient;
     await assert.rejects(readDateContext(unavailable, reader), error => error instanceof DateContextError && error.code === "UNAVAILABLE");
+  }));
+
+test("a facility suspension freezes observance and drafting changes while its published dates remain readable", { skip }, () =>
+  run(async (db, f) => {
+    assert.equal(facilityPauseAllowsMutation("/facility/observances"), false);
+    const published = { ...f.admin.actor, ...observance(), action: "PUBLISH" as const };
+    await changeObservance(db, published);
+
+    const password = randomUUID();
+    const owner = await db.platformStaff.create({ data: {
+      displayName: "Calendar test owner", role: "OWNER", email: `cal-pause-${randomUUID()}@example.test`,
+      passwordHash: await bcrypt.hash(password, 4),
+    } });
+    process.env.AUTH_SECRET ??= "disposable-calendar-test-only";
+    const session = await verifyHarborSessionToken(await createHarborSessionToken({
+      uid: owner.id, name: owner.displayName, email: owner.email, sessionVersion: owner.sessionVersion, staffRole: owner.role,
+    }, { mfaVerified: true }));
+    const row = await db.facility.findUniqueOrThrow({ where: { id: f.facilityId }, select: { displayName: true } });
+    const transition = { facilityId: f.facilityId, password, confirmationName: row.displayName, reason: "Calendar pause regression" };
+    const pause = await changeFacilityOperationsSuspension(db, session, {
+      ...transition, operation: "suspend", requestKey: randomUUID(), expectedRevision: 0,
+    });
+    assert.equal(pause.ok, true);
+    const grant = { ...f.admin.actor, userId: f.manager.userId, enabled: true };
+    const correction = { ...published, action: "CORRECT" as const, expectedRevision: 1, label: "Revised observance", reason: "Correct label" };
+    const paused = (error: unknown) => error instanceof DateContextError &&
+      error.code === "FORBIDDEN" && error.message === FACILITY_OPERATIONS_PAUSED_MESSAGE;
+    await assert.rejects(setDateDrafter(db, grant), paused);
+    await assert.rejects(changeObservance(db, correction), paused);
+    const read = await readDateContext(db, { ...f.manager.actor, serviceDate: published.serviceDate });
+    assert.deepEqual(read.observances.map(item => [item.label, item.number]), [[published.label, 1]]);
+    assert.equal(await getDateContextAccess(db, f.manager.actor), "MEMBER");
+
+    const resume = await changeFacilityOperationsSuspension(db, session, {
+      ...transition, operation: "reactivate", requestKey: randomUUID(), expectedRevision: 1,
+    });
+    assert.equal(resume.ok, true);
+    await setDateDrafter(db, grant);
+    assert.equal((await changeObservance(db, correction)).number, 2);
   }));

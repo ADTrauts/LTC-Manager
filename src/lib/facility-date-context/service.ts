@@ -1,6 +1,7 @@
 import { Prisma, type FacilityDateAction, type FacilityDateStatus, type PrismaClient } from "@prisma/client";
 
 import { lockFacilityForAdministratorChange, resolveCurrentInternalFacilityRole } from "@/lib/facility-access";
+import { FACILITY_OPERATIONS_PAUSED_MESSAGE, facilityOperationsAreSuspended } from "@/lib/facility-operations-suspension";
 import { resolveFacilityTimezone } from "@/lib/operational-time/resolve-facility-timezone";
 import { facilityLocalDateToServiceDate, toServiceDateKey } from "@/lib/operational-time/service-date";
 import { federalHolidayReferenceById } from "./federal-holidays";
@@ -56,20 +57,26 @@ export async function getDateContextAccess(db: Db, actor: Actor): Promise<Access
 
 // The administrator transfer takes the same facility lock. Keep each affected live
 // membership and user stable until the operation commits, including a simultaneous revocation.
-async function lockAuthority(tx: Prisma.TransactionClient, facilityId: string, userIds: string[]) {
+async function authoringAccess(tx: Prisma.TransactionClient, actor: Actor, userIds: string[]) {
+  const { facilityId } = actor;
   await lockFacilityForAdministratorChange(tx, facilityId);
   await tx.$queryRaw(Prisma.sql`
     SELECT a."id" FROM "UserFacilityAccess" a JOIN "User" u ON u."id" = a."userId"
     WHERE a."facilityId" = ${facilityId} AND a."userId" IN (${Prisma.join(userIds)})
     ORDER BY a."id" FOR SHARE OF a, u
   `);
+  const access = await getDateContextAccess(tx, actor);
+  if (access !== "ADMIN" && access !== "DRAFTER") throw forbidden();
+  if (await facilityOperationsAreSuspended(tx, facilityId)) {
+    throw new DateContextError("FORBIDDEN", FACILITY_OPERATIONS_PAUSED_MESSAGE);
+  }
+  return access;
 }
 
 export async function setDateDrafter(db: PrismaClient, input: Actor & { userId: string; enabled: boolean }) {
   return db.$transaction(async (tx) => {
     const { facilityId, actorUserId, userId, enabled } = input;
-    await lockAuthority(tx, facilityId, [actorUserId, userId]);
-    if (await getDateContextAccess(tx, input) !== "ADMIN") throw forbidden();
+    if (await authoringAccess(tx, input, [actorUserId, userId]) !== "ADMIN") throw forbidden();
     if (typeof enabled !== "boolean" || !userId) {
       throw new DateContextError("INVALID", "Choose a facility account and its draft permission.");
     }
@@ -159,9 +166,8 @@ function nextStatus(action: FacilityDateAction, previous?: StoredRevision): Faci
 export async function changeObservance(db: PrismaClient, input: Change) {
   const { occurrenceId, facilityId, actorUserId, expectedRevision, action } = input;
   return db.$transaction(async (tx) => {
-    await lockAuthority(tx, facilityId, [actorUserId]);
-    const access = await getDateContextAccess(tx, input);
-    if (access !== "ADMIN" && !(access === "DRAFTER" && action === "DRAFT")) throw forbidden();
+    const access = await authoringAccess(tx, input, [actorUserId]);
+    if (access === "DRAFTER" && action !== "DRAFT") throw forbidden();
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(occurrenceId) ||
         !Number.isInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= 2_147_483_647) {
       throw new DateContextError("INVALID", "Reload the observance before saving.");
