@@ -19,11 +19,24 @@ November 25, 2026. “Accepted” below records an explicit product-owner decisi
 
 D04–09 remain proposals. The product owner authorized tests and targeted fixes to existing date, Coverage and overnight workflows under CAL-02, followed by a separate PR for review before merge. This authorization covers temporal reconciliation. [Phase tracker](PHASE_TRACKER.md)
 
+## CAL-03 authorization · November 30, 2026
+
+The product owner approved the following four rules for Facility Date Context and authorized a separate implementation PR for review before merge.
+
+| Decision | Approved scope |
+| --- | --- |
+| Facility ownership (D01–03) | Each facility owns its observances. Each installed Department keeps authority over service, hours and staffing. Publication has no operational effect. |
+| Publication and delegation (D01, D10) | Only the current Facility Administrator publishes, corrects or cancels a facility-wide observance. An administrator may designate colleagues to prepare private drafts. Department delegation remains scoped to that Department. |
+| Occurrence identity (D01, D08) | A named occurrence has a stable identity and one facility-local civil date per revision. The federal actual and observed dates are separately identifiable and linked when they differ. A facility's adoption and chosen date are explicit and distinct from that reference. |
+| Revision and cancellation (D04, D07–08) | Preserve published revisions, actor, recorded time and reason. Future lookups reflect corrections and cancellations. An ordinary date retains normal behavior. Previously established boards and assignments retain their basis. |
+
+These approvals cover the facility date record. The questions below concerning Department responses, operational conflict resolution, historical reconstruction, employee events and offline activity continue to govern their respective later phases.
+
 ## Calendar-specific decisions and remaining review
 
 | ID | Proposed decision and refinement | Owner decision required |
 | --- | --- | --- |
-| CAL-D01 | The current Facility Administrator publishes or cancels shared date classifications under facility governance. A published classification declares a facility fact; it grants no control of vendor or self-operated Department plans. | Confirm exclusive publisher for the first release and whether anyone may draft on its behalf. |
+| CAL-D01 | The current Facility Administrator publishes or cancels shared date classifications under facility governance. A published classification declares a facility fact; it grants no control of vendor or self-operated Department plans. | Approved for CAL-03 on November 30. The current Facility Administrator publishes and can designate private drafters. |
 | CAL-D02 | The authorized owner of each affected installed Department publishes its Rhythm and Coverage responses within existing module, role, installation and operator boundaries. A Product default requires local adoption. | Confirm which existing owner actions can approve each response, including a vendor-run Department. |
 | CAL-D03 | A published classification is informational until an applicable, published domain rule references it. Each owner can explain the exact link that changed an expectation. | Approve the explicit opt-in and evidence required for that link. |
 | CAL-D04 | An authorized, successful lookup with no classification or matching alternative preserves ordinary weekday and effective-date behavior. Missing optional setup stays visible as unconfigured. Unavailable, unauthorized and conflicting reads never establish a baseline decision. | Approve these distinct result states. |

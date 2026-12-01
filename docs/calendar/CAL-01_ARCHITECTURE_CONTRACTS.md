@@ -203,3 +203,5 @@ Severity estimates the consequence if a Calendar decision relies on the present 
 **Recommended with prerequisites.** Approve or amend CAL-D01–11 before operational influence. The principal open questions are who can publish and revise, how actual/observed dates and overnight windows are distinguished, which requirements a response can replace, who resolves conflicts and endangered independent obligations, when each domain freezes its original basis, and which details may cross an operator boundary. [Decision register](DECISIONS.md)
 
 On November 29 the product owner authorized **CAL-02 temporal reconciliation** for TEMP-01–03. The fixes and regression evidence go to a separate PR for review before merge. Record the remaining preview and activation gates for TEMP-04–07. [Phase tracker](PHASE_TRACKER.md)
+
+On November 30 the product owner accepted the four [CAL-03 rules](DECISIONS.md#cal-03-authorization--november-30-2026) and closed CAL-02. The November 25 proposal above is the original review record. The dated decisions and [phase tracker](PHASE_TRACKER.md) govern current authorization.
