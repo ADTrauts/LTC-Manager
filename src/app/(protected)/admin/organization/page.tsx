@@ -99,6 +99,12 @@ export default async function AdminOrganizationPage() {
               </Link>
             </div>
             <div className="mt-4 border-t border-zinc-100 pt-3">
+              <p className="text-sm font-medium text-zinc-900">Facility observances</p>
+              <Link href="/facility/observances" className="mt-1 inline-flex text-sm font-semibold underline-offset-2 hover:underline">
+                Manage facility dates and draft access →
+              </Link>
+            </div>
+            <div className="mt-4 border-t border-zinc-100 pt-3">
               <p className="text-sm font-medium text-zinc-900">External Partners</p>
               <p className="mt-0.5 text-sm text-zinc-600">
                 Attach a company that already exists in Vssyl Console, then authorize

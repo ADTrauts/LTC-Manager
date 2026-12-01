@@ -40,6 +40,7 @@ const PROTECTED = `${APP}/(protected)`;
 const DEPARTMENT_ADMIN = `${PROTECTED}/admin/departments/[departmentId]`;
 
 export const WRITE_MANIFEST: WriteManifest = {
+  [`${PROTECTED}/facility/observances/actions.ts`]: each(GOVERNANCE, ["saveObservanceAction", "setObservanceDrafterAction"]),
   [`${PROTECTED}/admin/offboarding/actions.ts`]: each(GOVERNANCE, ["requestCustomerOffboardingAction", "respondCustomerOffboardingAction"]),
   [`${APP}/console/(staff)/offboarding/actions.ts`]: each(GOVERNANCE, ["reviewCustomerOffboardingAction"]),
   [`${PROTECTED}/admin/exports/actions.ts`]: each(GOVERNANCE, ["requestRecordExportAction", "cancelRecordExportAction"]),

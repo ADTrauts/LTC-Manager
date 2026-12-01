@@ -714,6 +714,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
     notes: "Resumable Facility setup workspace; authorized independently of journey completion.",
   },
   {
+    pattern: "/facility/observances",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "ROLE_RESTRICTED", allowedRoles: rolesAtLeast("STAFF") },
+    module: "administration",
+    requiresDownstreamAuthorization: true,
+    notes: "Current internal Facility Administrator or a designated private drafter in the active facility.",
+  },
+  {
     pattern: "/notifications",
     match: "EXACT",
     surface: "PAGE",
