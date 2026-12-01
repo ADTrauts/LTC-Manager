@@ -41,16 +41,21 @@ async function main() {
     },
   });
 
+  const seedOnboardingCompletedAt = new Date("2020-01-01T00:00:00.000Z");
   const facility = await prisma.facility.upsert({
     where: { id: SEED_FACILITY_ID },
     update: {
       displayName: "Terrace View Long Term Care",
       organizationId: organization.id,
+      onboardingCompletedAt: seedOnboardingCompletedAt,
+      onboardingCurrentStep: "complete",
     },
     create: {
       id: SEED_FACILITY_ID,
       displayName: "Terrace View Long Term Care",
       organizationId: organization.id,
+      onboardingCompletedAt: seedOnboardingCompletedAt,
+      onboardingCurrentStep: "complete",
     },
   });
 

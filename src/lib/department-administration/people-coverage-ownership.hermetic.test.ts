@@ -38,7 +38,7 @@ test("the assignment board cannot author a Coverage requirement", () => {
   const preview = source(
     "src/lib/scheduling/operational-assignments/load-assignment-template-preview.ts",
   );
-  const previewGate = preview.indexOf("isCoverageTemplateEffectiveOnDate");
+  const previewGate = preview.indexOf("planningAssignmentTemplates(day)");
   const emptyPositions = preview.indexOf("positions: []");
   assert.ok(previewGate > 0);
   assert.ok(emptyPositions > previewGate);

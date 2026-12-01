@@ -1,77 +1,46 @@
-import { prisma } from "@/lib/prisma";
-
+import { createHash } from "node:crypto";
+import type { PlanningCoverageDay } from "../coverage-expectations/load-planning-day";
 import type { TemplateView } from "./template-types";
 
-export async function loadTemplatesForDepartment(input: {
-  facilityId: string;
-  departmentId: string;
-  departmentKey: string;
-}): Promise<TemplateView[]> {
-  const templates = await prisma.operationalAssignmentTemplate.findMany({
-    where: {
-      facilityId: input.facilityId,
-      departmentId: input.departmentId,
-    },
-    orderBy: { name: "asc" },
-    select: {
-      id: true,
-      name: true,
-      description: true,
-      isActive: true,
-      status: true,
-      effectiveFrom: true,
-      effectiveTo: true,
-      departmentId: true,
-      department: { select: { key: true } },
-      workShiftId: true,
-      workShift: { select: { name: true } },
-      items: {
-        orderBy: { sortOrder: "asc" },
-        select: {
-          id: true,
-          roleKey: true,
-          roleLabel: true,
-          spaceId: true,
-          space: { select: { name: true, unitId: true } },
-          unitId: true,
-          unit: { select: { name: true } },
-          startsAtLocal: true,
-          endsAtLocal: true,
-          requiredCount: true,
-          sortOrder: true,
-          notes: true,
-        },
-      },
-    },
+/** Room projections of one Unit need represent one placement per applicable Period. */
+export function planningAssignmentTemplates(day: PlanningCoverageDay): TemplateView[] {
+  const roomsByItem = new Map<string, Map<string | null, string[]>>();
+  for (const { space, expectations } of day.locations) {
+    for (const slot of expectations) {
+      const sourceId = slot.sourceItemId!;
+      const periods = roomsByItem.get(sourceId) ?? new Map<string | null, string[]>();
+      const rooms = periods.get(slot.cycleStableKey) ?? [];
+      if (space.id !== null) rooms.push(space.id);
+      periods.set(slot.cycleStableKey, rooms);
+      roomsByItem.set(sourceId, periods);
+    }
+  }
+  return day.templates.flatMap(template => {
+    const revision = createHash("sha256");
+    revision.update(JSON.stringify([template.id, template.version, day.facilityId, day.departmentId, day.serviceDateKey, day.timezone]));
+    const items = template.items.flatMap(item => Array.from(roomsByItem.get(item.id) ?? [], ([key, spaces]) => {
+      const cycle = key === null ? undefined : day.cycles.get(key);
+      const window = key === null ? undefined : day.windows.get(key);
+      revision.update(JSON.stringify([item.id, item.requiredCount, item.roleKey, item.unitId, item.spaceId, item.startsAtLocal,
+        item.endsAtLocal, cycle?.id, cycle?.version, window?.startsAt, window?.endsAt, spaces]));
+      return {
+        id: item.id, roleKey: item.roleKey, roleLabel: item.roleLabel, requiredCount: item.requiredCount,
+        unitId: item.unitId, unitName: item.unit?.name ?? null,
+        spaceId: item.spaceId, spaceName: item.space?.name ?? null, spaceUnitId: item.space?.unitId ?? null,
+        startsAtLocal: item.startsAtLocal, endsAtLocal: item.endsAtLocal, sortOrder: item.sortOrder, notes: item.notes,
+        applicableSpaceIds: spaces, cycleStableKey: key, cycleStartsAt: window?.startsAt?.toISOString() ?? null,
+        cycleEndsAt: window?.endsAt?.toISOString() ?? null,
+      };
+    }));
+    if (!items.length) return [];
+    return [{
+      id: template.id, name: template.name, description: template.description, isActive: template.isActive,
+      departmentId: template.departmentId, departmentKey: template.department.key, operationDefinitionId: null,
+      operationLabel: null, workShiftId: template.workShiftId, workShiftName: template.workShift?.name ?? null,
+      status: template.status, effectiveFrom: template.effectiveFrom?.toISOString().slice(0, 10) ?? null,
+      effectiveTo: template.effectiveTo?.toISOString().slice(0, 10) ?? null, items,
+      totalPositions: items.reduce((count, item) => count + item.requiredCount, 0),
+      selectionRevision: revision.digest("hex"),
+    }];
   });
-
-  return templates.map((t) => ({
-    id: t.id,
-    name: t.name,
-    description: t.description,
-    isActive: t.isActive,
-    status: t.status,
-    effectiveFrom: t.effectiveFrom ? t.effectiveFrom.toISOString().slice(0, 10) : null,
-    effectiveTo: t.effectiveTo ? t.effectiveTo.toISOString().slice(0, 10) : null,
-    departmentId: t.departmentId,
-    departmentKey: t.department.key,
-    operationDefinitionId: null,
-    operationLabel: null,
-    workShiftId: t.workShiftId,
-    workShiftName: t.workShift?.name ?? null,
-    items: t.items.map((item) => ({
-      id: item.id,
-      roleKey: item.roleKey,
-      roleLabel: item.roleLabel,
-      unitId: item.unitId,
-      unitName: item.unit?.name ?? null,
-      spaceId: item.spaceId, spaceName: item.space?.name ?? null, spaceUnitId: item.space?.unitId ?? null,
-      startsAtLocal: item.startsAtLocal,
-      endsAtLocal: item.endsAtLocal,
-      requiredCount: item.requiredCount,
-      sortOrder: item.sortOrder,
-      notes: item.notes,
-    })),
-    totalPositions: t.items.reduce((sum, item) => sum + item.requiredCount, 0),
-  }));
 }

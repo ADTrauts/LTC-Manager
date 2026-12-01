@@ -28,7 +28,7 @@ test("assisted setup resumes across browsers and starts only with an explicit Im
     await target.getByLabel("Email", { exact: true }).fill(email);
     await target.getByLabel("Password", { exact: true }).fill(password);
     await target.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(target).toHaveURL(/\/dashboard/);
+    await expect(target).toHaveURL(/\/setup/);
   }
   await signIn(page);
   await page.goto("/setup?review=choice");
@@ -38,7 +38,7 @@ test("assisted setup resumes across browsers and starts only with an explicit Im
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download CSV", exact: true }).first().click();
   expect((await downloadPromise).suggestedFilename()).toBe("facility-builder.csv");
-  await expect(page.getByRole("link", { name: "Open the facility", exact: true })).toHaveAttribute("href", "/dashboard");
+  await expect(page.getByRole("link", { name: "Open the facility", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "I'll set it up myself", exact: true })).toBeVisible();
   expect(await db.implementationEngagement.count({ where: { facilityId: f.facility.id } })).toBe(0);
   expect(await db.supportTicket.count({ where: { facilityId: f.facility.id } })).toBe(0);

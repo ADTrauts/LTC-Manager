@@ -35,7 +35,7 @@ export type CoverageExpectationItemInput = {
 
 export type CoverageLocationContext = {
   departmentId: string;
-  spaceId: string;
+  spaceId: string | null;
   unitId: string | null;
 };
 
@@ -46,6 +46,7 @@ export type CoverageCycleRef = {
 
 export type ResolvedCoverageExpectation = {
   id: string;
+  sourceItemId?: string;
   templateId: string;
   templateStableKey: string;
   templateVersion: number;

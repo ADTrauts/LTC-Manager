@@ -1,3 +1,5 @@
+import { distinctCoveragePeople, matchingAssignmentsForSlot } from "../coverage-expectations/evaluate-coverage";
+import type { CoverageAssignmentActual } from "../coverage-expectations/types";
 import type { TemplateItemView, TemplateView } from "./template-types";
 import type { AssignmentBoardEntry } from "./types";
 import { isCoverageTemplateEffectiveOnDate } from "../coverage-expectations/publication";
@@ -11,6 +13,7 @@ export type FulfillmentPosition = {
   spaceId: string | null;
   spaceName: string | null;
   positionIndex: number;
+  isFilled: boolean;
   filledByAssignmentId: string | null;
   filledByEmployeeId: string | null;
 };
@@ -51,18 +54,14 @@ export function buildAssignmentFulfillmentSummary(input: {
     (a) => a.status === "PLANNED" || a.status === "ACTIVE",
   );
 
-  const usedAssignmentIds = new Set<string>();
+  const actuals = activeAssignments.map(coverageActualFromBoard);
   const positions: FulfillmentPosition[] = [];
 
   for (const template of activeTemplates) {
     for (const item of template.items) {
-      const usedEmployeeIds = new Set<string>();
+      const fill = coverageItemFulfillment(item, actuals);
       for (let i = 0; i < item.requiredCount; i++) {
-        const match = findFulfillingAssignment(activeAssignments, item, usedAssignmentIds, usedEmployeeIds);
-        if (match) {
-          usedAssignmentIds.add(match.id);
-          usedEmployeeIds.add(match.employeeId);
-        }
+        const match = fill.commonAssignments[i];
         positions.push({
           itemId: item.id,
           roleKey: item.roleKey,
@@ -72,6 +71,7 @@ export function buildAssignmentFulfillmentSummary(input: {
           spaceId: item.spaceId ?? null,
           spaceName: item.spaceName ?? null,
           positionIndex: i,
+          isFilled: i < fill.filledCount,
           filledByAssignmentId: match?.id ?? null,
           filledByEmployeeId: match?.employeeId ?? null,
         });
@@ -79,7 +79,7 @@ export function buildAssignmentFulfillmentSummary(input: {
     }
   }
 
-  const filledPositions = positions.filter((p) => p.filledByAssignmentId).length;
+  const filledPositions = positions.filter((p) => p.isFilled).length;
   const unfilledPositions = positions.length - filledPositions;
 
   const assignedEmployeeIds = new Set(
@@ -109,26 +109,45 @@ export function buildAssignmentFulfillmentSummary(input: {
   };
 }
 
-function findFulfillingAssignment(
-  assignments: AssignmentBoardEntry[],
-  item: TemplateItemView,
-  usedIds: Set<string>,
-  usedEmployeeIds: Set<string>,
-): AssignmentBoardEntry | null {
-  return assignments.find(
-    (a) =>
-      assignmentMatchesCoverageItem(a, item) &&
-      !usedIds.has(a.id) && !usedEmployeeIds.has(a.employeeId),
-  ) ?? null;
+type EmployeePlacement = CoverageAssignmentActual & { employeeId: string };
+
+export function coverageActualFromBoard(row: AssignmentBoardEntry): EmployeePlacement {
+  return {
+    id: row.id, employeeId: row.employeeId, roleKey: row.roleKey, status: row.status,
+    unitId: row.scopeKind === "SPACES" && !row.spaceIds?.length ? null : row.unitId,
+    coveredSpaceIds: row.spaceIds ?? [],
+    startsAt: row.startsAt ? new Date(row.startsAt) : null,
+    endsAt: row.endsAt ? new Date(row.endsAt) : null,
+  };
 }
 
-/** Missing targets never become Department-wide staffing. */
-export function assignmentMatchesCoverageItem(assignment: AssignmentBoardEntry, item: TemplateItemView): boolean {
-  if (assignment.roleKey !== item.roleKey) return false;
-  if (Boolean(item.spaceId) === Boolean(item.unitId)) return false;
-  if (item.spaceId) {
-    return assignment.spaceIds?.includes(item.spaceId) === true ||
-      (assignment.scopeKind === "UNIT" && item.spaceUnitId != null && assignment.unitId === item.spaceUnitId);
+/** Unit headcount must be available in every applicable room, once per person in each room. */
+export function coverageItemFulfillment(item: TemplateItemView, assignments: readonly EmployeePlacement[]) {
+  const matchingEmployees = new Set<string>();
+  let commonAssignments: EmployeePlacement[] = [];
+  if (Boolean(item.spaceId) === Boolean(item.unitId)) return { filledCount: 0, commonAssignments, matchingEmployees };
+
+  const places = item.spaceId ? [item.spaceId] : item.applicableSpaceIds?.length ? item.applicableSpaceIds : [null];
+  const cycleStartsAt = item.cycleStartsAt ? new Date(item.cycleStartsAt) : null;
+  const cycleEndsAt = item.cycleEndsAt ? new Date(item.cycleEndsAt) : null;
+
+  let filledCount = item.requiredCount;
+  for (const [index, spaceId] of places.entries()) {
+    const matches = matchingAssignmentsForSlot({
+      expectation: item, assignments, spaceId, unitId: item.unitId ?? item.spaceUnitId ?? null,
+      cycleStartsAt, cycleEndsAt,
+    });
+    const people = distinctCoveragePeople(matches);
+    filledCount = Math.min(filledCount, people.length);
+    for (const row of people) matchingEmployees.add(row.employeeId);
+    if (index === 0) {
+      commonAssignments = matches;
+    } else {
+      const ids = new Set(matches.map(row => row.id));
+      commonAssignments = commonAssignments.filter(row => ids.has(row.id));
+    }
   }
-  return assignment.scopeKind === "UNIT" && assignment.unitId === item.unitId;
+  // Separate room Assignments may jointly cover a position. Only attribute an Assignment that covers every place.
+  commonAssignments.sort((a, b) => a.id.localeCompare(b.id));
+  return { filledCount, commonAssignments: distinctCoveragePeople(commonAssignments), matchingEmployees };
 }

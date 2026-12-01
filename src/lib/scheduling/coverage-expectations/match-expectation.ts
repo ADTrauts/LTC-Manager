@@ -87,6 +87,7 @@ function toResolved(
 ): ResolvedCoverageExpectation {
   return {
     id: cycle ? `${item.id}:${cycle.stableKey}` : item.id,
+    sourceItemId: item.id,
     templateId: item.templateId,
     templateStableKey: item.templateStableKey,
     templateVersion: item.templateVersion,

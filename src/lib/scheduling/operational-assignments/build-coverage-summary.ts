@@ -17,18 +17,11 @@
 
 import type { Prisma, PrismaClient } from "@prisma/client";
 
-import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
-import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
+import { loadPlanningCoverageDay, type PlanningCoverageDay } from "../coverage-expectations/load-planning-day";
 import {
   evaluateCoverageSlots,
-  flattenCoverageTemplateItems,
   planLifecycleFromStatus,
-  resolveCoverageExpectationsForLocation,
-  selectRuntimeCoverageTemplates,
   type CoverageAssignmentActual,
-  type CoverageCycleRef,
-  type CoverageExpectationItemInput,
-  type CoverageTemplateVersionRow,
 } from "@/lib/scheduling/coverage-expectations";
 
 export type CoverageState =
@@ -103,6 +96,7 @@ export async function buildDietaryCoverageSummary(
     scheduledEmployeeIds: string[];
     assignedEmployeeIds: string[];
     callOffEmployeeIds: string[];
+    day?: PlanningCoverageDay;
     asOf?: Date;
     facilityTimezone?: string | null;
   },
@@ -111,71 +105,11 @@ export async function buildDietaryCoverageSummary(
   const unassignedScheduledCount = input.scheduledEmployeeIds.filter((id) => !assigned.has(id)).length;
   const callOffAffectedCount = input.callOffEmployeeIds.length;
 
-  const [templateRows, cycles, spaces] = await Promise.all([
-    client.operationalAssignmentTemplate.findMany({
-      where: {
-        facilityId: input.facilityId,
-        departmentId: input.departmentId,
-      },
-      include: {
-        items: {
-          orderBy: { sortOrder: "asc" },
-          include: { unit: { select: { id: true, name: true } } },
-        },
-      },
-    }),
-    loadPublishedCyclesForDate(input.facilityId, input.departmentId, input.serviceDateKey, client),
-    client.unitSpace.findMany({
-      where: {
-        facilityId: input.facilityId,
-        isActive: true,
-        responsibilities: { some: { departmentId: input.departmentId } },
-      },
-      select: { id: true, name: true, unitId: true, unit: { select: { name: true } } },
-    }),
-  ]);
-
-  const runtimeTemplates = selectRuntimeCoverageTemplates(
-    templateRows.map((row) => ({
-      id: row.id,
-      stableKey: row.stableKey,
-      version: row.version,
-      status: row.status,
-      isActive: row.isActive,
-      effectiveFrom: row.effectiveFrom,
-      effectiveTo: row.effectiveTo,
-      items: row.items.map((item) => ({
-        id: item.id,
-        roleKey: item.roleKey,
-        roleLabel: item.roleLabel,
-        requiredCount: item.requiredCount,
-        unitId: item.unitId,
-        spaceId: item.spaceId,
-        applicableOperationalCycleStableKeys: item.applicableOperationalCycleStableKeys,
-      })),
-    })) as CoverageTemplateVersionRow[],
-    input.serviceDateKey,
-  );
-  const items: CoverageExpectationItemInput[] = flattenCoverageTemplateItems(runtimeTemplates);
-
-  const cycleRefs: CoverageCycleRef[] = cycles
-    .filter((cycle) => cycle.nodeKind === "PERIOD")
-    .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
-
-  const cycleWindows = new Map<string, { startsAt: Date | null; endsAt: Date | null }>();
-  for (const cycle of cycles) {
-    if (cycle.nodeKind !== "PERIOD" || !cycle.startLocal || !cycle.endLocal) continue;
-    const window = resolveCycleWindowInstants({
-      operationalDateKey: input.serviceDateKey,
-      startLocal: cycle.startLocal,
-      endLocal: cycle.endLocal,
-      overnight: cycle.overnight,
-      facilityTimezone: input.facilityTimezone,
-    });
-    cycleWindows.set(cycle.stableKey, window ?? { startsAt: null, endsAt: null });
-  }
-
-  const actuals: CoverageAssignmentActual[] = input.assignments.map((assignment, index) => ({
+  const day = input.day ?? await loadPlanningCoverageDay(client, input);
+  const cycleWindows = day.windows;
+  const counting = input.assignments.filter(row => !row.employeeId ||
+    !day.isCalledOff(row.employeeId, toDate(row.startsAt), toDate(row.endsAt)));
+  const actuals: CoverageAssignmentActual[] = counting.map((assignment, index) => ({
     id: assignment.id ?? `oa-${index}-${assignment.roleKey}-${assignment.unitId ?? "none"}`,
     employeeId: assignment.employeeId,
     roleKey: assignment.roleKey,
@@ -184,7 +118,7 @@ export async function buildDietaryCoverageSummary(
     coveredSpaceIds: assignment.coveredSpaceIds ?? [],
     startsAt: toDate(assignment.startsAt),
     endsAt: toDate(assignment.endsAt),
-    hasCallDown: assignment.hasCallDown,
+    hasCallDown: !assignment.employeeId && assignment.hasCallDown,
   }));
 
   const plan = planLifecycleFromStatus(input.planStatus);
@@ -196,7 +130,7 @@ export async function buildDietaryCoverageSummary(
   let notConfirmed = 0;
   let notApplicable = 0;
 
-  if (items.length === 0) {
+  if (day.templates.length === 0) {
     notApplicable = 1;
     return {
       planStatus: input.planStatus,
@@ -224,31 +158,11 @@ export async function buildDietaryCoverageSummary(
     }
   }
 
-  for (const space of spaces) {
-    const locationCycles = asOf
-      ? cycleRefs.filter((cycle) => activeCycleKeysAtAsOf.has(cycle.stableKey))
-      : cycleRefs;
-    const expectations = resolveCoverageExpectationsForLocation({
-      items,
-      context: {
-        departmentId: input.departmentId,
-        spaceId: space.id,
-        unitId: space.unitId,
-      },
-      cycles: locationCycles,
-    });
-
-    if (asOf && locationCycles.length === 0) {
-      const wouldApply = resolveCoverageExpectationsForLocation({
-        items,
-        context: {
-          departmentId: input.departmentId,
-          spaceId: space.id,
-          unitId: space.unitId,
-        },
-        cycles: cycleRefs,
-      });
-      if (wouldApply.length > 0) {
+  for (const { space, applicableCycles, expectations: dailyExpectations } of day.locations) {
+    const expectations = asOf ? dailyExpectations.filter(slot =>
+      slot.cycleStableKey === null || activeCycleKeysAtAsOf.has(slot.cycleStableKey)) : dailyExpectations;
+    if (asOf && expectations.length === 0 && !applicableCycles.some(cycle => activeCycleKeysAtAsOf.has(cycle.stableKey))) {
+      if (dailyExpectations.length > 0) {
         notApplicable += 1;
         rows.push({
           unitId: space.unitId,
@@ -296,7 +210,7 @@ export async function buildDietaryCoverageSummary(
     }
   }
 
-  if (rows.length === 0 && items.length > 0) {
+  if (rows.length === 0) {
     notApplicable = 1;
   }
 

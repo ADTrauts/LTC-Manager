@@ -98,6 +98,8 @@ export function summarizeRuntimeEvidence(
     window: {
       start: requirement.windowStartLocal,
       end: requirement.windowEndLocal,
+      startsAt: requirement.windowStartsAt,
+      endsAt: requirement.windowEndsAt,
     },
     recordId: requirement.recordId,
     href: requirement.recordId

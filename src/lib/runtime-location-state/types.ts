@@ -85,7 +85,7 @@ export type RuntimeCurrentOperation = {
     cycleLabel: string | null;
     /** Active Phase display name, or null when Cycle is active with no Phase. */
     phaseLabel: string | null;
-    window: { start: string | null; end: string | null };
+    window: { start: string | null; end: string | null; endsAt?: Date };
     timing: RuntimeTimeTriple;
   } | null;
   upcoming: {
@@ -137,7 +137,7 @@ export type RuntimeEvidenceItem = {
   displayName: string;
   productState: LogRequirementProductState;
   cycleStableKey: string | null;
-  window: { start: string | null; end: string | null };
+  window: { start: string | null; end: string | null; startsAt?: Date | null; endsAt?: Date | null };
   recordId: string | null;
   href: string | null;
   needsSupervisorReview: boolean;

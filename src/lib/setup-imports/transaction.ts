@@ -14,12 +14,17 @@ export function confirmedRollback(error: unknown): boolean {
  * Each attempt reruns authority, reviewed-intent and receipt checks. Network or
  * unknown COMMIT outcomes must follow receipt reconciliation, never this path.
  * Callbacks must contain database work only; delivery/provider calls stay outside. */
-export async function importTransaction<T>(
+export async function runSerializableTransaction<T>(
   db: PrismaClient,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  options: { timeout: number; maxWait: number; diagnostics?: { batchId: string; row: number; stage: "row_execution" } },
+  options: {
+    timeout: number;
+    maxWait: number;
+    retryEvent?: string;
+    diagnostics?: { batchId: string; row: number; stage: "row_execution" };
+  },
 ): Promise<T> {
-  const { diagnostics, ...transactionOptions } = options;
+  const { diagnostics, retryEvent = "onboarding.import.transaction_retry", ...transactionOptions } = options;
   for (let attempt = 0; ; attempt++) {
     try {
       return await db.$transaction(async tx => {
@@ -35,8 +40,10 @@ export async function importTransaction<T>(
       // Prisma extensions/bundles can carry a different constructor instance.
       // The known-request code identifies a rollback; arbitrary errors do not.
       if (!confirmedRollback(error) || attempt >= 4) throw error;
-      await trackEvent("onboarding.import.transaction_retry", { ...diagnostics, attempt: attempt + 1, code: (error as { code: string }).code });
+      await trackEvent(retryEvent, { ...diagnostics, attempt: attempt + 1, code: (error as { code: string }).code });
       await new Promise(resolve => setTimeout(resolve, 50 * 3 ** attempt + Math.floor(Math.random() * 100)));
     }
   }
 }
+
+export { runSerializableTransaction as importTransaction };

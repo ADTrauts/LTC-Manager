@@ -1372,3 +1372,25 @@ test("fulfillment counts an employee once for a requirement with multiple positi
     assignments: [makeEntry({ id: "one", employeeId: "same", unitId: "unit1" }), makeEntry({ id: "two", employeeId: "same", unitId: "unit1" })] });
   assert(result.available); assert.equal(result.filledPositions, 1); assert.equal(result.unfilledPositions, 1);
 });
+
+test("Unit fulfillment counts distinct people in the least-staffed applicable room for each Period", () => {
+  const template = makeTemplate([{ roleKey: "COOK", roleLabel: "Cook", requiredCount: 2 }]);
+  template.items[0].applicableSpaceIds = ["a", "b"];
+  const room = (id: string, employeeId: string, spaceIds: string[]) =>
+    makeEntry({ id, employeeId, unitId: "unit1", scopeKind: "SPACES", spaceIds });
+  const assignments = [room("a1", "cook-a", ["a"]), room("a2", "cook-a", ["a"]), room("b1", "cook-b", ["b"])];
+  const evaluate = () => {
+    const result = buildAssignmentFulfillmentSummary({ templates: [template], assignments,
+      scheduledEmployeeCount: 3, serviceDate: "2026-07-15" });
+    assert(result.available);
+    return result;
+  };
+  assert.equal(evaluate().filledPositions, 1);
+  assert.equal(evaluate().positions[0].filledByEmployeeId, null);
+  assignments.push(room("b2", "another", ["b"]));
+  assert.equal(evaluate().filledPositions, 1);
+  assignments.push(room("a3", "another", ["a"]));
+  assert.equal(evaluate().filledPositions, 2);
+  template.items[0].applicableSpaceIds = ["a", "b", "c"];
+  assert.equal(evaluate().filledPositions, 0);
+});

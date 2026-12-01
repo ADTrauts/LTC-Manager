@@ -17,7 +17,10 @@ export function roomHref(fx: Pick<BoardFixture, "assignmentRoom">) {
   return `/unit/${fx.assignmentRoom.unitId}?space=${fx.assignmentRoom.id}`;
 }
 
-export async function createAndConfirmAssignment(page: Page, db: PrismaClient, fx: BoardFixture) {
+export async function createAndConfirmAssignment(
+  page: Page, db: PrismaClient, fx: BoardFixture,
+  window?: { start: string; end: string },
+) {
   const planKey = {
     facilityId: fx.facilityId,
     departmentId: fx.departmentId,
@@ -38,8 +41,8 @@ export async function createAndConfirmAssignment(page: Page, db: PrismaClient, f
   await form.getByLabel("Employee", { exact: true }).selectOption(fx.staffEmployeeId);
   await form.getByTestId("assignment-space-scope-picker")
     .getByRole("checkbox", { name: fx.assignmentRoom.name, exact: false }).check();
-  await form.locator('input[name="startsAt"]').fill("");
-  await form.locator('input[name="endsAt"]').fill("");
+  await form.locator('input[name="startsAt"]').fill(window?.start ?? "");
+  await form.locator('input[name="endsAt"]').fill(window?.end ?? "");
   await form.getByLabel("Assignment instructions").fill("Check the supplies in the assigned Room.");
   await form.getByRole("button", { name: "Create Assignment", exact: true }).click();
   await expect.poll(() => db.operationalAssignment.count({

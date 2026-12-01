@@ -84,6 +84,11 @@ export async function applyTemplateAction(formData: FormData) {
     session, facilityId: session.facilityId, departmentId: department.id,
   }));
 
+  function returnToBoard(notice: string): never {
+    const query = new URLSearchParams({ department: parsed.departmentId, date: parsed.serviceDate, notice });
+    redirect(`/staffing/assignments?${query}`);
+  }
+
   const template = await prisma.operationalAssignmentTemplate.findFirst({
     where: {
       id: parsed.templateId,
@@ -99,9 +104,7 @@ export async function applyTemplateAction(formData: FormData) {
     },
   });
   if (!template || !isCoverageTemplateEffectiveOnDate(template, parsed.serviceDate)) {
-    throw new Error(
-      "Only a published Coverage requirement that is effective on this service date can be applied.",
-    );
+    returnToBoard("This Coverage requirement is no longer published for the selected date. Review the updated board.");
   }
 
   const board = await loadDailyAssignmentBoard({
@@ -122,7 +125,15 @@ export async function applyTemplateAction(formData: FormData) {
     board.assignments,
   );
 
+  const shownRevision = formData.get(`selection:${parsed.templateId}`);
+  if (!preview.selectionRevision) {
+    returnToBoard(preview.warnings[0] ?? "Review the published Coverage hours before applying.");
+  }
+  if (shownRevision !== preview.selectionRevision) {
+    returnToBoard("Published Coverage changed. Review the updated board before applying.");
+  }
   const result = await applyAssignmentTemplate({
+    templateId: parsed.templateId, expectedSelection: preview.selectionRevision,
     facilityId: session.facilityId,
     departmentId: parsed.departmentId,
     departmentKey: department.key,
@@ -132,7 +143,6 @@ export async function applyTemplateAction(formData: FormData) {
   });
 
   revalidateViews();
-  const query = new URLSearchParams({ department: department.id, date: parsed.serviceDate,
-    notice: `${result.created} Assignment(s) created; ${result.skipped} skipped.${result.warnings.length ? ` ${[...new Set(result.warnings)].join(" ")}` : ""}` });
-  redirect(`/staffing/assignments?${query}`);
+  const warnings = [...new Set(result.warnings)].join(" ");
+  returnToBoard([`${result.created} Assignment(s) created, ${result.skipped} skipped.`, warnings].filter(Boolean).join(" "));
 }
