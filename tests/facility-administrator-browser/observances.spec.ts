@@ -22,6 +22,11 @@ test("observances @ci-gate: a designated colleague drafts and the administrator 
     await a.goto("/admin/organization");
     await a.locator('a[href="/facility/observances"]').click();
     await expect(a.getByRole("heading", { name: "Facility observances", exact: true })).toBeVisible();
+    // A Playwright retry can reuse the synthetic account from an interrupted run.
+    if (await a.getByLabel("Current drafters").locator("option", { hasText: /Observance Drafter/ }).count()) {
+      await a.getByLabel("Current drafters").selectOption(observanceDrafter.userId);
+      await a.getByRole("button", { name: "Remove draft access" }).click();
+    }
     await a.getByLabel("Designate a drafter").selectOption(observanceDrafter.userId);
     await a.getByRole("button", { name: "Grant draft access" }).click();
     await expect(a.getByLabel("Current drafters").locator("option", { hasText: /Observance Drafter/ })).toHaveCount(1);
@@ -44,6 +49,7 @@ test("observances @ci-gate: a designated colleague drafts and the administrator 
     await entry.getByText("Review or publish draft", { exact: true }).click();
     await entry.getByRole("button", { name: "Publish observance" }).click();
     await expect(entry.getByText("2027-07-06 · Published", { exact: true })).toBeVisible();
+    await a.reload();
     await entry.getByText("Correct or cancel observance", { exact: true }).click();
     await entry.getByLabel("Facility observance date").fill("2027-07-07");
     await entry.getByLabel("Reason for correction or cancellation").fill("Facility selected Wednesday.");
