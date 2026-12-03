@@ -145,7 +145,7 @@ describe("Department Product registry", () => {
     const products = listDepartmentProducts();
     assert.deepEqual(
       products.map((product) => product.productKey),
-      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT"],
+      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT", "CAFETERIA_DINING"],
     );
     assert.deepEqual(
       listDepartmentProductsForIndustry("HEALTHCARE").map((product) => product.productKey),
