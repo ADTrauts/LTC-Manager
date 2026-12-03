@@ -202,6 +202,7 @@ export {
   deleteDraft,
   discardAllDrafts,
   duplicateCycle,
+  generateCafeteriaDefaultsDrafts,
   generateDietaryDefaultsDrafts,
   generateEvsDefaultsDrafts,
   prepareDietaryMealTimingUpgrade,

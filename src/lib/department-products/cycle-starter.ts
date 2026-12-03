@@ -9,6 +9,11 @@ import {
   type DietaryStarterPreviewNode,
 } from "@/lib/operational-cycles/dietary-starter";
 import {
+  buildCafeteriaStarterPreview,
+  cafeteriaStarterWouldCreateCount,
+  type CafeteriaStarterPreviewNode,
+} from "@/lib/operational-cycles/cafeteria-starter";
+import {
   buildEvsStarterPreview,
   evsStarterWouldCreateCount,
   type EvsStarterPreviewNode,
@@ -16,9 +21,12 @@ import {
 
 import { getDepartmentProduct } from "./registry";
 
-export type CycleStarterKind = "dietary" | "evs";
+export type CycleStarterKind = "dietary" | "evs" | "cafeteria";
 
-export type CycleStarterPreviewNode = DietaryStarterPreviewNode | EvsStarterPreviewNode;
+export type CycleStarterPreviewNode =
+  | DietaryStarterPreviewNode
+  | EvsStarterPreviewNode
+  | CafeteriaStarterPreviewNode;
 
 export type ResolvedCycleStarter = {
   kind: CycleStarterKind;
@@ -45,6 +53,17 @@ export function resolveCycleStarterForDepartmentProduct(
     };
   }
 
+  if (product.starters.cycleStarter === "cafeteria") {
+    return {
+      kind: "cafeteria",
+      productName: product.name,
+      actionLabel: "Use Cafeteria operating rhythm",
+      explanation:
+        "Vssyl will add editable Weekday and Weekend Breakfast, Lunch, Dinner, and Overnight periods, each with Opening, Service, and Closing. Hours are example placeholders. They will not be used in Run until you make them live.",
+      preview: buildCafeteriaStarterPreview(),
+    };
+  }
+
   if (product.starters.cycleStarter === "evs") {
     return {
       kind: "evs",
@@ -64,5 +83,6 @@ export function cycleStarterWouldCreateCount(
   existingStableKeys: ReadonlySet<string>,
 ): number {
   if (kind === "dietary") return dietaryStarterWouldCreateCount(existingStableKeys);
+  if (kind === "cafeteria") return cafeteriaStarterWouldCreateCount(existingStableKeys);
   return evsStarterWouldCreateCount(existingStableKeys);
 }
