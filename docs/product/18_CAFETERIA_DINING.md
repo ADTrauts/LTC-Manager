@@ -1,7 +1,7 @@
 # 18 — Cafeteria Dining
 
 **Status:** Department Product blueprint (accepted design discussion, November 24, 2026)  
-**Release status:** **Not registered.** No Product row in `src/lib/department-products/registry.ts` yet. Do not treat as DEVELOPMENT, AVAILABLE, or customer-visible until the Product owner authorizes registry entry and the [implementation guide](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md) checklist begins.  
+**Release status:** **DEVELOPMENT.** Registered in `src/lib/department-products/registry.ts` as `CAFETERIA_DINING` (install key `CAFETERIA`). Not customer-visible, not offered for sale, not installable by customers. Not AVAILABLE until the Dashboard declaration, the release gate, and a Product-owner release decision are complete. Follow the [implementation guide](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md).  
 **Platform contract:** [13 — Department Product](./13_DEPARTMENT_PRODUCT.md)  
 **Builder contract:** [16 — Department Builder Architecture](./16_DEPARTMENT_BUILDER_ARCHITECTURE.md)  
 **Dashboard declaration:** required before AVAILABLE — [Department Dashboard Contract](../dashboard/DEPARTMENT_DASHBOARD_CONTRACT.md)  
@@ -104,4 +104,4 @@ Do not stretch `HEALTHCARE_FOOD_NUTRITION` to cover cafeteria station retail. Do
 5. Follow [NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md).  
 6. Do not mark AVAILABLE without the Dashboard release gate and Product-owner release decision.
 
-Until step 2, this document is design authority only.
+Steps 1 and 2 are done: the keys are confirmed and the Product is registered at DEVELOPMENT with station roles for the `CAFETERIA` install key. Step 3 (station roles) is in the same change. Still open: the cafeteria Rhythm starter, the Dashboard declaration, the write-manifest review for any new Department write, and the release decision.
