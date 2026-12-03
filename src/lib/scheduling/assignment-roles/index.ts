@@ -55,10 +55,30 @@ const PLANT_ROLES: OperationalRoleDefinition[] = [
   { key: "PLANT_SUPERVISOR_ROUNDING", label: "Supervisor Rounding", departmentKeys: ["PLANT"] },
 ];
 
+// Cafeteria Dining (DEVELOPMENT). Station and production labels, not resident-service roles.
+// Role keys are global in roleByKey, so every key here is unique across Products.
+const CAFETERIA_ROLES: OperationalRoleDefinition[] = [
+  { key: "STATION_LEAD", label: "Station Lead", departmentKeys: ["CAFETERIA"] },
+  { key: "STATION_COOK", label: "Station Cook", departmentKeys: ["CAFETERIA"] },
+  { key: "STATION_ATTENDANT", label: "Station Attendant", departmentKeys: ["CAFETERIA"] },
+  { key: "PRODUCTION_PREP", label: "Production Prep", departmentKeys: ["CAFETERIA"] },
+  { key: "DISH_ROOM", label: "Dish Room", departmentKeys: ["CAFETERIA"] },
+  { key: "CASHIER", label: "Cashier", departmentKeys: ["CAFETERIA"] },
+  { key: "FLOATER", label: "Floater", departmentKeys: ["CAFETERIA"] },
+  { key: "CAFETERIA_SUPERVISOR_ROUNDING", label: "Supervisor Rounding", departmentKeys: ["CAFETERIA"] },
+  {
+    key: "CAFETERIA_ON_CALL_COVERAGE",
+    label: "On-Call Coverage",
+    departmentKeys: ["CAFETERIA"],
+    description: "Who responds to an operational incident for this Department during this window.",
+  },
+];
+
 export const OPERATIONAL_ROLE_REGISTRY: OperationalRoleDefinition[] = [
   ...DIETARY_ROLES,
   ...EVS_ROLES,
   ...PLANT_ROLES,
+  ...CAFETERIA_ROLES,
 ];
 
 const roleByKey = new Map(OPERATIONAL_ROLE_REGISTRY.map((r) => [r.key, r]));

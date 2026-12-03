@@ -407,7 +407,10 @@ test("unified projection keeps Department and Record sources", async () => {
   assert.equal(evs.versionDisplay, "1.0");
   assert.equal(evs.facilityInstallCount, 1);
   assert.equal(evs.usageCount, 1);
-  assert.equal(items.filter((row) => row.sourceType === "DEPARTMENT_PRODUCT").length, 3);
+  assert.equal(
+    items.filter((row) => row.sourceType === "DEPARTMENT_PRODUCT").length,
+    listDepartmentProducts().length,
+  );
 
   const cooler = requireItem(items, "cooler_temperature_log");
   assert.equal(cooler.sourceType, "CATALOG_RECORD");
@@ -459,6 +462,8 @@ test("unified projection keeps Department and Record sources", async () => {
     where: { key: { in: string[] } };
   };
   assert.deepEqual(departmentQuery.where.key.in.slice().sort(), [
+    "CAFETERIA",
+    "CAFETERIA_DINING",
     "DIETARY",
     "EVS",
     "HEALTHCARE_FOOD_NUTRITION",
