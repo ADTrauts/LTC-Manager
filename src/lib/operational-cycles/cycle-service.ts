@@ -25,6 +25,7 @@ import {
   minimumPublishEffectiveFrom,
   nextOperationalDayKey,
 } from "./cycle-lifecycle";
+import { buildCafeteriaDefaultCyclePlans } from "./cafeteria-starter";
 import { buildEvsDefaultCyclePlans } from "./defaults";
 import { dietaryStarterPlansToCreate } from "./dietary-starter";
 import type { PublishedCycleOverlapCandidate } from "./validate-cycle";
@@ -1703,6 +1704,74 @@ export async function prepareDietaryMealTimingUpgrade(
  * No mealType / SERVICE meal milestones — never auto-applied.
  * Skips stableKeys that already exist as DRAFT or PUBLISHED.
  */
+/** Cafeteria Dining Rhythm starter drafts. Same owner and write path as the other starters. */
+export async function generateCafeteriaDefaultsDrafts(
+  session: FacilitySession,
+  input: {
+    facilityId: string;
+    departmentId: string;
+    effectiveFrom: string;
+    actor: CycleActor;
+    client?: DbClient;
+  },
+) {
+  const client = input.client ?? prisma;
+  await assertManage(session, input.facilityId, input.departmentId);
+
+  const existing = await client.departmentOperationalCycle.findMany({
+    where: {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      status: { in: ["DRAFT", "PUBLISHED"] },
+    },
+    select: { stableKey: true, label: true },
+  });
+  const existingKeys = new Set(existing.map((row) => row.stableKey));
+  const existingLabels = new Set(
+    existing.map((row) => row.label.trim().toLowerCase().replace(/\s+/g, " ")),
+  );
+
+  const plans = buildCafeteriaDefaultCyclePlans().filter((plan) => {
+    const labelKey = plan.label.trim().toLowerCase().replace(/\s+/g, " ");
+    return !existingKeys.has(plan.stableKey) && !existingLabels.has(labelKey);
+  });
+  const created = [];
+  for (const plan of plans) {
+    const row = await createDraft(session, {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      actor: input.actor,
+      client,
+      draft: {
+        stableKey: plan.stableKey,
+        parentStableKey: plan.parentStableKey,
+        nodeKind: plan.nodeKind,
+        label: plan.label,
+        description: plan.description,
+        cycleType: plan.cycleType,
+        displaySequence: plan.displaySequence,
+        startLocal: plan.startLocal,
+        endLocal: plan.endLocal,
+        overnight: plan.overnight,
+        applicableDaysOfWeek: plan.applicableDaysOfWeek,
+        effectiveFrom: input.effectiveFrom,
+        mealType: null,
+        locationMode: plan.locationMode,
+        locationInheritFromParent: plan.locationInheritFromParent,
+        expectedMilestones: [],
+        occurrenceTracking: plan.occurrenceTracking,
+        keyPointGrain: plan.keyPointGrain,
+        keyTimeGroups: (plan.dueLocals ?? []).map((dueLocal) => ({
+          dueLocal,
+          spaceIds: [],
+        })),
+      },
+    });
+    created.push(row);
+  }
+  return created;
+}
+
 export async function generateEvsDefaultsDrafts(
   session: FacilitySession,
   input: {

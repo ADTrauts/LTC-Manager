@@ -77,7 +77,7 @@ export type DepartmentProductDomainCapability = "dietary" | "evs" | "plant";
  */
 export type DepartmentProductStarterRefs = {
   /** Configuration-time operating-rhythm starter. Plant has none. */
-  cycleStarter?: "dietary" | "evs";
+  cycleStarter?: "dietary" | "evs" | "cafeteria";
   /** `OPERATIONAL_ROLE_REGISTRY` keyed by productKey — product-authoring. */
   assignmentRoles?: true;
   /** Generic Team Member / Lead / Supervisor / Manager tiers — lazy on load. */
@@ -216,6 +216,7 @@ const DEPARTMENT_PRODUCTS: readonly DepartmentProduct[] = [
     sortOrder: 40,
     domainCapability: null,
     starters: {
+      cycleStarter: "cafeteria",
       assignmentRoles: true,
       jobRoleTiers: "generic",
       responsibilityPresets: true,

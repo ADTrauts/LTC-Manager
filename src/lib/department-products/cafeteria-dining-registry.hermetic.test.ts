@@ -38,9 +38,9 @@ describe("Cafeteria Dining Department Product (DEVELOPMENT)", () => {
     );
   });
 
-  it("offers Menus and no Rhythm starter until the cafeteria starter is built", () => {
+  it("offers Menus and the cafeteria Rhythm starter", () => {
     assert.equal(departmentProductOffersMenus("CAFETERIA"), true);
-    assert.equal(getDepartmentProduct("CAFETERIA_DINING")?.starters.cycleStarter, undefined);
+    assert.equal(getDepartmentProduct("CAFETERIA_DINING")?.starters.cycleStarter, "cafeteria");
   });
 
   it("gives the station roles to CAFETERIA only, with globally unique role keys", () => {
