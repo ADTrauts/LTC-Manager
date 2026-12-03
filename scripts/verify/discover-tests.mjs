@@ -45,6 +45,10 @@ function walk(dir, out) {
 
 /** Files that SQL-backed suites live in (opt-in via env; still discovered hermetically as skipped). */
 export const SQL_BACKED_TEST_FILES = [
+  "src/lib/calendar-preview/authority.db.test.ts",
+  "src/lib/calendar-preview/continuity.db.test.ts",
+  "src/lib/calendar-preview/data.db.test.ts",
+  "src/lib/calendar-preview/service.db.test.ts",
   "src/lib/facility-date-context/service.db.test.ts",
   "src/lib/email-verification/tokens.db.test.ts",
   "src/lib/harbor-console/operations.db.test.ts",

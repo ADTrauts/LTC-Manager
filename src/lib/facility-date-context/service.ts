@@ -246,24 +246,32 @@ async function readSnapshot<T>(db: PrismaClient, read: (tx: Prisma.TransactionCl
 export function readDateContext(db: PrismaClient, input: Actor & { serviceDate: string }) {
   return readSnapshot(db, async (tx) => {
     if (!await getDateContextAccess(tx, input)) throw forbidden();
-    const serviceDate = parseServiceDate(input.serviceDate);
-    const candidates = await tx.facilityDateOccurrence.findMany({
-      where: { facilityId: input.facilityId, revisions: { some: { status: "PUBLISHED", serviceDate } } },
-      select: {
-        id: true, classificationKey: true,
-        revisions: {
-          orderBy: { number: "desc" }, take: 1,
-          select: { number: true, label: true, status: true, serviceDate: true, referenceId: true },
-        },
-      },
-      orderBy: { id: "asc" },
-    });
-    const observances = candidates.flatMap(({ id, classificationKey, revisions: [current] }) => {
-      if (current?.status !== "PUBLISHED" || current.serviceDate.getTime() !== serviceDate.getTime()) return [];
-      return [{ id, classificationKey, number: current.number, label: current.label, serviceDate: input.serviceDate, referenceId: current.referenceId }];
-    });
-    return { kind: observances.length ? "classified" as const : "ordinary" as const, observances };
+    return readPublishedDateContext(tx, input.facilityId, input.serviceDate);
   });
+}
+
+/** The caller must establish a live facility audience in this same transaction. */
+export async function readPublishedDateContext(tx: Prisma.TransactionClient, facilityId: string, dateKey: string) {
+  const serviceDate = parseServiceDate(dateKey);
+  const candidates = await tx.facilityDateOccurrence.findMany({
+    where: { facilityId, revisions: { some: { status: "PUBLISHED", serviceDate } } },
+    select: {
+      id: true, classificationKey: true, currentRevision: true,
+      revisions: {
+        orderBy: { number: "desc" }, take: 1,
+        select: { number: true, label: true, status: true, serviceDate: true, referenceId: true },
+      },
+    },
+    orderBy: { id: "asc" },
+  });
+  const observances = candidates.flatMap(({ id, classificationKey, currentRevision, revisions: [current] }) => {
+    if (!current || current.number !== currentRevision) {
+      throw new DateContextError("UNAVAILABLE", "Facility date context is temporarily unavailable.");
+    }
+    if (current.status !== "PUBLISHED" || current.serviceDate.getTime() !== serviceDate.getTime()) return [];
+    return [{ id, classificationKey, number: current.number, label: current.label, serviceDate: dateKey, referenceId: current.referenceId }];
+  });
+  return { kind: observances.length ? "classified" as const : "ordinary" as const, observances };
 }
 
 export function loadObservanceWorkspace(db: PrismaClient, input: Actor & { year: number }) {
