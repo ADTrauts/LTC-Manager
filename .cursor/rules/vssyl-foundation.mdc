@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Stay inside the Vssyl structure
 
-Open `/Users/andrewtrautman/Desktop/LTC Manager/vssyl` for local Vssyl work. Before editing, starting a local preview, switching branches or pushing, follow [Shared local checkout for Codex and Cursor](../../AGENTS.md#shared-local-checkout-for-codex-and-cursor). Use the same checkout and the same active task branch as Codex. If another task occupies it, coordinate a handoff. Keep alternate clones, worktrees and project mirrors out of the development workflow.
+Use the Vssyl task worktree assigned to this conversation. Follow [Parallel worktrees for Codex and Cursor](../../AGENTS.md#parallel-worktrees-for-codex-and-cursor) and the [development guide](../../docs/engineering/LOCAL_DEVELOPMENT_AND_RELEASE.md#parallel-workstreams). Errors, Calendar and Cafeteria may run in separate linked worktrees of `ADTrauts/LTC-Manager`, including Codex-managed worktrees. Keep one writer per worktree and one active task branch per worktree. Verify the path, branch, current base and PR before editing or running a preview; another occupied worktree does not block this task. Preserve existing work, isolate local runtime resources and reconcile current main before integration. Do not create independent clones or project mirrors, force a branch into two worktrees, or change another task’s folder to make room.
 
 The current structure lives in the product documents. Read them before a change that adds or reshapes a Department, home, catalog, role, route, store, or engine. Do not rebuild a part that already has a home.
 
