@@ -126,6 +126,7 @@ model Organization {
 
 /// One deployment typically has one facility; all operational data is scoped here for future multi-site support.
 model Facility {
+  dateOccurrences                       FacilityDateOccurrence[]
   offboardingRequests                  CustomerOffboardingRequest[]
   harborAssistanceConsents              HarborAssistanceConsent[]
   implementationEngagements             ImplementationEngagement[]
@@ -941,6 +942,8 @@ model MenuOperationalCycleApplicability {
 }
 
 model User {
+  facilityDateRevisions                      FacilityDateRevision[]
+  facilityDateDraftGrantsGiven               FacilityDateDrafter[]
   offboardingRequests CustomerOffboardingRequest[]
   harborAssistanceConsents          HarborAssistanceConsent[] @relation("HarborConsentAdministrator")
   harborAssistanceConsentsWithdrawn HarborAssistanceConsent[] @relation("HarborConsentWithdrawal")
@@ -1313,6 +1316,7 @@ model DashboardFacilityDefault {
 /// Explicit multi-facility access grant. Shared Organization alone never authorizes a facility.
 /// Current internal RoleKey lives on UserFacilityRolePeriod, not User.roleId.
 model UserFacilityAccess {
+  dateDraftDesignation FacilityDateDrafter?
   id              String                   @id @default(cuid())
   userId          String
   user            User                     @relation("UserFacilityAccessUser", fields: [userId], references: [id], onDelete: Cascade)
@@ -5877,4 +5881,64 @@ model CustomerOffboardingEvent {
 
   @@unique([requestId, revision])
   @@index([requestId, createdAt])
+}
+
+enum FacilityDateStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+}
+
+enum FacilityDateAction {
+  DRAFT
+  PUBLISH
+  CORRECT
+  CANCEL
+}
+
+/// Facility-governed classification of a civil date. Operational plans remain domain-owned.
+model FacilityDateOccurrence {
+  id                String                 @id @db.Uuid
+  facilityId        String
+  classificationKey String
+  currentRevision   Int
+  facility          Facility               @relation(fields: [facilityId], references: [id], onDelete: Restrict)
+  revisions         FacilityDateRevision[]
+
+  @@index([facilityId, classificationKey])
+}
+
+/// Immutable editions. The stable occurrence and revision number identify a historical basis.
+model FacilityDateRevision {
+  occurrenceId      String                @db.Uuid
+  number            Int
+  action            FacilityDateAction
+  status            FacilityDateStatus
+  label             String
+  serviceDate       DateTime              @db.Date
+  governingTimezone String
+  referenceId       String?
+  reason            String?
+  actorUserId       String
+  recordedAt        DateTime              @default(now())
+  actor             User                  @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  occurrence        FacilityDateOccurrence @relation(fields: [occurrenceId], references: [id], onDelete: Restrict)
+
+  @@id([occurrenceId, number])
+  @@index([serviceDate, status])
+}
+
+/// Private drafting only. The recipient must also hold live internal access at this facility.
+model FacilityDateDrafter {
+  facilityId      String
+  userId          String
+  grantedByUserId String
+  grantedAt       DateTime           @default(now())
+  /// Match the active membership grant. A restored membership requires a new designation.
+  accessGrantedAt DateTime?
+  access          UserFacilityAccess @relation(fields: [userId, facilityId], references: [userId, facilityId], onDelete: Cascade)
+  grantedBy       User               @relation(fields: [grantedByUserId], references: [id], onDelete: Restrict)
+
+  @@id([facilityId, userId])
+  @@unique([userId, facilityId])
 }

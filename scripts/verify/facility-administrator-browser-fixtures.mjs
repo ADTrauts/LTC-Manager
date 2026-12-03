@@ -140,6 +140,13 @@ async function main() {
       facilityId: viewFacility.id,
       passwordHash,
     });
+    const observanceDrafter = await createFacilityUser(db, {
+      email: email("observance.drafter"),
+      displayName: `Observance Drafter ${tag}`,
+      roleKey: "STAFF",
+      facilityId: viewFacility.id,
+      passwordHash,
+    });
     // Facility bootstrap creates the administrator's roster record already linked; People cannot
     // assign the Facility Administrator role.
     const viewAdministratorEmployee = await db.employee.create({
@@ -194,6 +201,7 @@ async function main() {
       view: {
         facilityId: viewFacility.id,
         administrator: { userId: viewAdministrator.id, email: viewAdministrator.email, employeeId: viewAdministratorEmployee.id },
+        observanceDrafter: { userId: observanceDrafter.id, email: observanceDrafter.email },
         plantManagerEmployeeId: plantManager.id,
         foodAndNutritionId: foodAndNutrition.id,
         plantId: plant.id,

@@ -10,6 +10,7 @@ import { WorkspaceSelector } from "@/components/shell/workspace-selector";
 import { ShellModeNav } from "@/components/shell/shell-mode-nav";
 import { WorkspaceShellHeader } from "@/components/shell/workspace-shell-header";
 import { WorkspaceShellRail } from "@/components/shell/workspace-shell-rail";
+import { loadObservanceNavigation } from "@/components/shell/facility-observance-nav";
 import { ShellModeCue } from "@/components/shell-mode-cue";
 import { ShellModeFrame } from "@/components/shell-mode-frame";
 import { ShellSidebar } from "@/components/shell-sidebar";
@@ -93,10 +94,12 @@ export async function AppShell({ children }: AppShellProps) {
   const deptNav = await resolveActiveDepartmentForShell(session, cookieStore);
   const memo = createProjectionRuntimeRequestScope();
 
-  const [sidebarProjection, facility, workspaceSelector] = await Promise.all([
+  const setupHalo = (await headers()).get("x-vssyl-setup-halo") === "1";
+  const [sidebarProjection, facility, workspaceSelector, observanceNavigation] = await Promise.all([
     loadSidebarProjection(session, { memo }),
     getFacilityForSession(),
     loadWorkspaceSelectorModel(session),
+    setupHalo ? null : loadObservanceNavigation(session),
   ]);
 
   const deviceUnitId = cookieStore.get(DEVICE_UNIT_COOKIE)?.value;
@@ -176,7 +179,6 @@ export async function AppShell({ children }: AppShellProps) {
         })
       : null;
 
-  const setupHalo = (await headers()).get("x-vssyl-setup-halo") === "1";
   if (setupHalo) {
     return (
       <ShellModeFrame brandColor={facility?.brandColor ?? "#0f766e"}>
@@ -237,6 +239,7 @@ export async function AppShell({ children }: AppShellProps) {
             lockedUnitId={lockedUnitId}
             department={departmentSwitcherNode()}
             modeNav={modeNavNode()}
+            facilityNavigation={observanceNavigation}
           />
         }
         brand={<ShellBrandBlock key="shell-brand" href={homeHref} />}
@@ -284,14 +287,17 @@ export async function AppShell({ children }: AppShellProps) {
         <WorkspaceShellRail
           department={departmentSwitcherNode()}
           destinations={
-            <ShellSidebar
-              navItems={navItems}
-              buildNavItems={buildNavItems}
-              units={sidebarUnits}
-              projectionSections={projectionSections}
-              projectionUnavailable={projectionUnavailable}
-              lockedUnitId={lockedUnitId}
-            />
+            <>
+              <ShellSidebar
+                navItems={navItems}
+                buildNavItems={buildNavItems}
+                units={sidebarUnits}
+                projectionSections={projectionSections}
+                projectionUnavailable={projectionUnavailable}
+                lockedUnitId={lockedUnitId}
+              />
+              {observanceNavigation}
+            </>
           }
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
