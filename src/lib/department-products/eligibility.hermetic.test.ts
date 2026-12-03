@@ -34,7 +34,7 @@ describe("Department Product release visibility", () => {
     assert.equal(getDepartmentProduct("PLANT")?.status, "AVAILABLE");
     assert.deepEqual(
       listDepartmentProducts().map((product) => product.productKey),
-      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT"],
+      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT", "CAFETERIA_DINING"],
     );
   });
 

@@ -76,8 +76,10 @@ const SETUP_EXPECTATIONS: Readonly<Record<DepartmentProductKey | "CUSTOM", reado
   HEALTHCARE_FOOD_NUTRITION: ["locations.runtime", "cycles.published", "coverage.planned", "menus"],
   PLANT: ["plant.maintenance"],
   EVS: ["locations.runtime", "cycles.published", "coverage.planned"],
+  // Cafeteria Dining is DEVELOPMENT. Its Dashboard declaration lands before AVAILABLE (blueprint gate).
+  CAFETERIA_DINING: [],
   CUSTOM: ["coverage.planned", "people.roster"],
-};
+} ;
 
 /** Facts for one Department. `null` means the source failed, so the capability stays absent. */
 export type DepartmentCapabilityFacts = {

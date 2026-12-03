@@ -36,7 +36,12 @@ export type DepartmentProductIndustry = FacilityIndustry;
 export const DEPARTMENT_PRODUCT_FACILITY_TYPES = FACILITY_TYPES;
 export type DepartmentProductFacilityType = FacilityType;
 
-export const DEPARTMENT_PRODUCT_KEYS = ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT"] as const;
+export const DEPARTMENT_PRODUCT_KEYS = [
+  "HEALTHCARE_FOOD_NUTRITION",
+  "EVS",
+  "PLANT",
+  "CAFETERIA_DINING",
+] as const;
 export type DepartmentProductKey = (typeof DEPARTMENT_PRODUCT_KEYS)[number];
 
 /**
@@ -199,11 +204,46 @@ const DEPARTMENT_PRODUCTS: readonly DepartmentProduct[] = [
     versionLabel: "1.0",
     releasedOn: "2026-10-07",
   },
+  {
+    // Blueprint: docs/product/18_CAFETERIA_DINING.md. DEVELOPMENT only; not customer-visible.
+    productKey: "CAFETERIA_DINING",
+    name: "Cafeteria Dining",
+    installationKey: "CAFETERIA",
+    defaultDepartmentName: "Cafeteria Dining",
+    industry: "OTHER",
+    facilityTypes: ["OTHER"],
+    status: "DEVELOPMENT",
+    sortOrder: 40,
+    domainCapability: null,
+    starters: {
+      assignmentRoles: true,
+      jobRoleTiers: "generic",
+      responsibilityPresets: true,
+      menus: true,
+    },
+    versionLabel: null,
+    releasedOn: null,
+  },
 ];
 
 const PRODUCT_BY_KEY = new Map<string, DepartmentProduct>(
   DEPARTMENT_PRODUCTS.map((product) => [product.productKey, product]),
 );
+
+/**
+ * Installed Department.key → Product. Needed when the install key differs from the product key
+ * and has no legacy alias (CAFETERIA_DINING installs as CAFETERIA). Dietary resolves through
+ * LEGACY_DEPARTMENT_PRODUCT_ALIASES instead.
+ */
+const PRODUCT_BY_INSTALLATION_KEY = new Map<string, DepartmentProduct>(
+  DEPARTMENT_PRODUCTS.filter((product) => product.installationKey !== product.productKey).map(
+    (product) => [product.installationKey, product],
+  ),
+);
+
+function findCommittedProduct(canonical: string): DepartmentProduct | null {
+  return PRODUCT_BY_KEY.get(canonical) ?? PRODUCT_BY_INSTALLATION_KEY.get(canonical) ?? null;
+}
 
 /**
  * Test-only Product status overlay. Never mutates committed DEPARTMENT_PRODUCTS.
@@ -253,7 +293,7 @@ export function getCommittedDepartmentProductStatus(
 ): DepartmentProductReleaseStatus | null {
   const canonical = canonicalizeDepartmentProductKey(productKey);
   if (!canonical) return null;
-  return PRODUCT_BY_KEY.get(canonical)?.status ?? null;
+  return findCommittedProduct(canonical)?.status ?? null;
 }
 
 export function canonicalizeDepartmentProductKey(
@@ -277,7 +317,12 @@ export function isLegacyDepartmentProductAlias(
 export function isCanonicalDepartmentProductKey(
   key: string | null | undefined,
 ): key is DepartmentProductKey {
-  return key === "HEALTHCARE_FOOD_NUTRITION" || key === "EVS" || key === "PLANT";
+  return (
+    key === "HEALTHCARE_FOOD_NUTRITION" ||
+    key === "EVS" ||
+    key === "PLANT" ||
+    key === "CAFETERIA_DINING"
+  );
 }
 
 export function getDepartmentProduct(
@@ -285,7 +330,7 @@ export function getDepartmentProduct(
 ): DepartmentProduct | null {
   const canonical = canonicalizeDepartmentProductKey(productKey);
   if (!canonical) return null;
-  const product = PRODUCT_BY_KEY.get(canonical) ?? null;
+  const product = findCommittedProduct(canonical);
   return product ? applyDepartmentProductStatusOverride(product) : null;
 }
 
