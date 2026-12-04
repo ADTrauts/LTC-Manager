@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { SetupBuilderFrame } from "@/components/setup-builder-frame";
 import { SetupWorkspaceLink } from "@/components/setup-workspace-link";
 import { notFound, redirect } from "next/navigation";
@@ -36,6 +37,7 @@ import { assertVisibleDepartment } from "@/lib/department-authority/visibility";
 import { DepartmentViewNotice } from "@/components/department-view-notice";
 import { hasAtLeastRole } from "@/lib/access";
 import { getSession } from "@/lib/auth";
+import { mayEnterCalendarPreview } from "@/lib/calendar-preview/authority";
 import {
   loadPlantStarterInstalledKeys,
   loadPlantStarterState,
@@ -298,6 +300,15 @@ export default async function DepartmentBuilderPage({
       <div className={`min-w-0 ${contentMaxWidth}`.trim()}>
         {tab === "overview" ? (
           <div className="space-y-4">
+            {await mayEnterCalendarPreview(session, view.department.id) ? (
+              <Link
+                href={`/build/departments/${view.department.id}/calendar-preview`}
+                prefetch={false}
+                className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 px-3 text-sm font-medium hover:bg-zinc-50"
+              >
+                Calendar preview
+              </Link>
+            ) : null}
             <RecordEnginePanel
               session={session}
               facilityId={session.facilityId}
