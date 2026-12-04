@@ -14,6 +14,7 @@ import {
   duplicateCycle,
   formatServiceDateLong,
   generateDietaryDefaultsDrafts,
+  generateCafeteriaDefaultsDrafts,
   generateEvsDefaultsDrafts,
   isCycleEffectiveOnDate,
   minimumPublishEffectiveFrom,
@@ -540,20 +541,18 @@ export async function applyProductCycleStarterAction(
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .parse(String(formData.get("effectiveFrom") ?? "").trim());
+    const starterInput = {
+      facilityId: session.facilityId,
+      departmentId,
+      effectiveFrom,
+      actor: actorFromSession(session),
+    };
     const created =
       starter.kind === "dietary"
-        ? await generateDietaryDefaultsDrafts(session, {
-            facilityId: session.facilityId,
-            departmentId,
-            effectiveFrom,
-            actor: actorFromSession(session),
-          })
-        : await generateEvsDefaultsDrafts(session, {
-            facilityId: session.facilityId,
-            departmentId,
-            effectiveFrom,
-            actor: actorFromSession(session),
-          });
+        ? await generateDietaryDefaultsDrafts(session, starterInput)
+        : starter.kind === "cafeteria"
+          ? await generateCafeteriaDefaultsDrafts(session, starterInput)
+          : await generateEvsDefaultsDrafts(session, starterInput);
     revalidateCycles(departmentId);
     return {
       ok: true,

@@ -180,6 +180,25 @@ test("custom Department: shared engines admitted; Work Plan setup retired", () =
   });
 });
 
+test("Cafeteria Dining: declared setup steps resolve from the installed key", () => {
+  withEnv({}, () => {
+    const configured = deriveDepartmentDashboardCapabilities(facts("CAFETERIA"));
+    assert.equal(configured.productKey, "CAFETERIA_DINING");
+    assert.equal(configured.has.has("menus"), true);
+    assert.equal(configured.has.has("cycles.published"), true);
+    assert.deepEqual(configured.notConfigured, []);
+
+    const missing = deriveDepartmentDashboardCapabilities(facts("CAFETERIA", allMissing));
+    assert.deepEqual(missing.notConfigured.map((row) => row.capability), [
+      "locations.runtime",
+      "cycles.published",
+      "coverage.planned",
+      "menus",
+      "records.legacy",
+    ]);
+  });
+});
+
 test("EVS engines stay admitted without a release flag", () => {
   const missing = deriveDepartmentDashboardCapabilities(facts("EVS", allMissing));
   assert.equal(missing.productKey, "EVS");
