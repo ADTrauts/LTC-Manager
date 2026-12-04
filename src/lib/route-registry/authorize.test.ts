@@ -182,7 +182,8 @@ test("role policy — /admin permits only FACILITY_ADMINISTRATOR", () => {
 
 test("role policy — Department Builder admits Manager+ for Operational Cycles", () => {
   const managementTier: AppRole[] = ["FACILITY_ADMINISTRATOR", "GM", "MANAGER"];
-  for (const path of ["/build/departments", "/build/departments/cldept0001", "/admin/departments/cldept0001"]) {
+  for (const path of ["/build/departments", "/build/departments/cldept0001", "/admin/departments/cldept0001",
+    "/build/departments/cldept0001/calendar-preview"]) {
     for (const role of APP_ROLES) {
       assert.equal(
         roleMayAccessRoute(path, role, FLAGS),
@@ -519,7 +520,7 @@ test("partner session may open home and canonical log reads", () => {
     featureFlags: FLAGS,
   });
   assert.equal(organizationHome.outcome, "DENY");
-  for (const pathname of ["/partner/logs", "/partner/logs/open", "/partner/logs/records/rec", "/partner/reports", "/partner/locations", "/partner/assets", "/partner/assets/ast", "/partner/coverage", "/partner/rhythm", "/partner/menus"]) {
+  for (const pathname of ["/partner/logs", "/partner/logs/open", "/partner/logs/records/rec", "/partner/reports", "/partner/locations", "/partner/assets", "/partner/assets/ast", "/partner/coverage", "/partner/rhythm", "/partner/menus", "/partner/calendar-preview"]) {
     const decision = authorizeRoute({
       pathname,
       role: null,

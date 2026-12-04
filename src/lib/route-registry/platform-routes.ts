@@ -488,6 +488,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
       "Partner GM coverage (CDA-08). Shifts, call-offs, moves, and teams for the active Department. Redirects home unless the head or a Partner Manager may set it up.",
   },
   {
+    pattern: "/partner/calendar-preview",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "PARTNER_SESSION" },
+    module: "partner-facility-session",
+    requiresDownstreamAuthorization: true,
+    notes: "Read-only Calendar preview. The service checks active partner management and the operator on the selected date.",
+  },
+  {
     pattern: "/partner/rhythm",
     match: "EXACT",
     surface: "PAGE",
@@ -1352,6 +1361,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
     module: "administration",
     nav: { label: "Department Builder", order: 220 },
     notes: "Resolver at /build/departments; workspace URLs rewrite to the Builder files.",
+  },
+  {
+    pattern: "/build/departments/[departmentId]/calendar-preview",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "ROLE_RESTRICTED", allowedRoles: rolesAtLeast("MANAGER") },
+    module: "administration",
+    requiresDownstreamAuthorization: true,
+    notes: "Read-only Calendar preview. The service checks current Department management and the operator on the selected date.",
   },
   {
     pattern: "/build/departments/[departmentId]/preventive-maintenance",
