@@ -385,11 +385,36 @@ export function BulkImportWizard({
             </div>
           ) : null}
 
-          {preview.issues.length > 0 ? (
+          {preview.issues.some((issue) => issue.status === "warning") ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4" data-testid={`${testIdPrefix}-warnings`}>
+              <h4 className="text-sm font-semibold text-amber-950">Warnings</h4>
+              <p className="mt-1 text-sm text-amber-900">
+                These rows will still import. A department that is not installed, or that is on a floor or neighborhood row, is left blank.
+              </p>
+              <ul className="mt-2 max-h-64 list-inside list-disc space-y-1 overflow-y-auto text-sm text-amber-950">
+                {preview.issues
+                  .filter((issue) => issue.status === "warning")
+                  .slice(0, 200)
+                  .map((issue, i) => (
+                    <li key={`${issue.row}-${issue.field ?? ""}-warn-${i}`}>
+                      Row {issue.row}
+                      {issue.field ? ` · ${issue.field}` : ""}
+                      {issue.value ? ` · "${issue.value}"` : ""}: {issue.message}
+                      {issue.suggestion ? ` — ${issue.suggestion}` : ""}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {preview.issues.some((issue) => issue.status !== "warning") ? (
             <div className="rounded-xl border border-red-200 bg-red-50 p-4" data-testid={`${testIdPrefix}-issues`}>
               <h4 className="text-sm font-semibold text-red-900">Validation issues</h4>
               <ul className="mt-2 max-h-64 list-inside list-disc space-y-1 overflow-y-auto text-sm text-red-900">
-                {preview.issues.slice(0, 200).map((issue, i) => (
+                {preview.issues
+                  .filter((issue) => issue.status !== "warning")
+                  .slice(0, 200)
+                  .map((issue, i) => (
                   <li key={`${issue.row}-${issue.field ?? ""}-${i}`}>
                     Row {issue.row}
                     {issue.field ? ` · ${issue.field}` : ""}

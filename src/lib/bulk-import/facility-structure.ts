@@ -446,7 +446,7 @@ function findDepartment(
   raw: string,
 ):
   | { ok: true; department: ExistingDepartmentSnapshot | null }
-  | { ok: false; reason: string; suggestion?: string } {
+  | { ok: false; kind: "unknown" | "ambiguous"; reason: string; suggestion?: string } {
   if (!raw.trim()) return { ok: true, department: null };
   const key = normKey(raw);
   const matches = catalog.departments.filter(
@@ -455,13 +455,16 @@ function findDepartment(
   if (matches.length === 0) {
     return {
       ok: false,
-      reason: `Unknown department "${raw.trim()}".`,
-      suggestion: "Use an active department name or key from Department Builder.",
+      kind: "unknown",
+      reason: `Department "${raw.trim()}" is not installed, so it will be left blank.`,
+      suggestion:
+        "Install the department, then assign these locations. The import can continue.",
     };
   }
   if (matches.length > 1) {
     return {
       ok: false,
+      kind: "ambiguous",
       reason: `Ambiguous department "${raw.trim()}" matches ${matches.length} departments.`,
     };
   }
@@ -521,6 +524,7 @@ export function planFacilityStructureImport(
     let resolvedType: ResolvedSpaceTypeInput | null = null;
     let departmentId: string | null = null;
     let departmentName: string | null = null;
+    let departmentWarning: { message: string; suggestion: string; value: string } | null = null;
     let buildingAction: FacilityStructureRowPlan["buildingAction"] = "none";
     let floorAction: FacilityStructureRowPlan["floorAction"] = "none";
     let neighborhoodAction: FacilityStructureRowPlan["neighborhoodAction"] = "none";
@@ -635,13 +639,12 @@ export function planFacilityStructureImport(
           suggestion: "Provide Location Name and Location Type when using customTypeLabel.",
         });
       }
-      if (intent === "floor" && (hasDepartment || hasCode || hasDescription)) {
+      if (intent === "floor" && (hasCode || hasDescription)) {
         errors.push({
           row: raw.rowNumber,
-          field: hasDepartment ? "department" : hasCode ? "code" : "description",
-          value: hasDepartment ? raw.department : hasCode ? raw.code : raw.description.slice(0, 80),
-          reason:
-            "Location-only fields (code, description, department) require a Location Name.",
+          field: hasCode ? "code" : "description",
+          value: hasCode ? raw.code : raw.description.slice(0, 80),
+          reason: "Code and description require a Location Name.",
           suggestion:
             "Leave those columns blank for Floor-only rows, or add Location Name and Location Type.",
         });
@@ -682,26 +685,30 @@ export function planFacilityStructureImport(
 
     if (hasDepartment && intent === "location") {
       const dept = findDepartment(catalog, raw.department);
-      if (!dept.ok) {
+      if (!dept.ok && dept.kind === "ambiguous") {
         errors.push({
           row: raw.rowNumber,
           field: "department",
           value: raw.department,
           reason: dept.reason,
-          suggestion: dept.suggestion,
         });
+      } else if (!dept.ok) {
+        departmentWarning = {
+          value: raw.department,
+          message: dept.reason,
+          suggestion: dept.suggestion ?? "The import can continue without this department.",
+        };
       } else if (dept.department) {
         departmentId = dept.department.id;
         departmentName = dept.department.name;
       }
-    } else if (hasDepartment && intent === "neighborhood") {
-      errors.push({
-        row: raw.rowNumber,
-        field: "department",
+    } else if (hasDepartment) {
+      departmentWarning = {
         value: raw.department,
-        reason: "Department applies to locations, not Neighborhood-only rows.",
-        suggestion: "Clear department, or add Location Name and Location Type.",
-      });
+        message: `Department "${raw.department.trim()}" applies to locations, so it will be left blank.`,
+        suggestion:
+          "This floor or neighborhood will still import. Put the department on the location rows.",
+      };
     }
 
     const buildingKey = raw.building.trim() ? normKey(raw.building) : "";
@@ -1092,6 +1099,19 @@ export function planFacilityStructureImport(
       // ok
     } else if (spaceAction === "create" || floorAction === "create" || neighborhoodAction === "create" || buildingAction === "create") {
       status = "create";
+    }
+
+    if (departmentWarning && status !== "invalid" && status !== "conflict") {
+      messages.unshift(departmentWarning.message);
+      status = "warning";
+      issues.push({
+        row: raw.rowNumber,
+        status: "warning",
+        message: departmentWarning.message,
+        field: "department",
+        value: departmentWarning.value,
+        suggestion: departmentWarning.suggestion,
+      });
     }
 
     rows.push({

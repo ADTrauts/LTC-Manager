@@ -45,8 +45,8 @@ export function DepartmentResponsibilityCheckboxes({
   selectedDepartmentIds,
   departments,
   unitForDescendants = null,
-  level2Singular = "Neighborhood",
-  level2Plural = "Neighborhoods",
+  level2Singular = "Wing",
+  level2Plural = "Wings",
   level3Singular = "Room",
   level3Plural = "Rooms",
 }: ActionableProps) {
@@ -177,8 +177,8 @@ type FloorBulkProps = {
 export function FloorBulkDepartmentApply({
   floor,
   departments,
-  level2Singular = "Neighborhood",
-  level2Plural = "Neighborhoods",
+  level2Singular = "Wing",
+  level2Plural = "Wings",
   level3Singular = "Room",
   level3Plural = "Rooms",
 }: FloorBulkProps) {

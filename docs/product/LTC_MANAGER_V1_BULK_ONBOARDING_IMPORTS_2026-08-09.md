@@ -63,7 +63,7 @@ building,floor,neighborhood,locationName,locationType,roomNumber,code,descriptio
 | roomNumber | **no** (optional metadata) | max 32; blank for Servery / Dining / Office / etc. |
 | code | no | max 20 |
 | description | no | max 500 |
-| department | no | Active department name/key → location responsibility on create |
+| department | no | Active department name/key → location responsibility on create. An unknown name, or a department on a Floor or Neighborhood row, is left blank and warned. It does not block the import. An ambiguous name still blocks. |
 | customTypeLabel | no | Required when locationType is Other/Custom |
 
 ### Facility Import Terminology
