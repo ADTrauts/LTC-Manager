@@ -32,6 +32,17 @@ The product owner approved the following four rules for Facility Date Context an
 
 These approvals cover the facility date record. The questions below concerning Department responses, operational conflict resolution, historical reconstruction, employee events and offline activity continue to govern their respective later phases.
 
+## CAL-04 authorization · December 3, 2026
+
+The product owner approved four choices for the read-only Department preview and requested a separate implementation PR for review before merge. [Implementation PR #65](https://github.com/ADTrauts/LTC-Manager/pull/65)
+
+| Choice | Approved scope |
+| --- | --- |
+| First example | Compare retail counter service with resident meal service in one installed Food and Nutrition Department on a future facility service date. |
+| Authority | Existing Department management authority governs access to Rhythm and Coverage, including the governing operator of a contracted Department. |
+| Comparison | Show ordinary and proposed hours, roles and headcounts by place, the reason and source for the change, and obligations that continue. A published observance alone preserves ordinary operations. |
+| Conflict and history | Show the responsible owner when a proposed change would remove an obligation, such as a cooler-inspection slot. Opening or repeating the comparison leaves operational records intact. |
+
 ## Calendar-specific decisions and remaining review
 
 | ID | Proposed decision and refinement | Owner decision required |
