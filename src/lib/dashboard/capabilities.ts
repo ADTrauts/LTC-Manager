@@ -76,8 +76,8 @@ const SETUP_EXPECTATIONS: Readonly<Record<DepartmentProductKey | "CUSTOM", reado
   HEALTHCARE_FOOD_NUTRITION: ["locations.runtime", "cycles.published", "coverage.planned", "menus"],
   PLANT: ["plant.maintenance"],
   EVS: ["locations.runtime", "cycles.published", "coverage.planned"],
-  // Cafeteria Dining is DEVELOPMENT. Its Dashboard declaration lands before AVAILABLE (blueprint gate).
-  CAFETERIA_DINING: [],
+  // Cafeteria Dining is DEVELOPMENT. Declared now so setup gaps show before AVAILABLE; mirrors Food & Nutrition.
+  CAFETERIA_DINING: ["locations.runtime", "cycles.published", "coverage.planned", "menus"],
   CUSTOM: ["coverage.planned", "people.roster"],
 } ;
 
