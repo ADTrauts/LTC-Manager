@@ -243,6 +243,6 @@ test("sidebar hierarchy — facility vocabulary supplies the level labels (Floor
   const room = neighborhood?.children[0];
 
   assert.equal(floor?.levelLabel, "Floor");
-  assert.equal(neighborhood?.levelLabel, "Neighborhood");
+  assert.equal(neighborhood?.levelLabel, "Wing");
   assert.equal(room?.levelLabel, "Room");
 });

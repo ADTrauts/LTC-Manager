@@ -678,6 +678,7 @@ export function FacilityBuilderClient({
 
       {selectedSpace && (
         <SpaceEditor
+          key={selectedSpace.id}
           space={selectedSpace}
           parentUnit={parentUnitOfSpace}
           siblingSpaces={
@@ -2718,7 +2719,17 @@ function SpaceEditor({
             </p>
           ) : null}
           <FacilityRoomTypeSelect
-            defaultRoomTypeId={space.facilityRoomTypeId ?? defaultFacilityRoomTypeId(roomTypes)}
+            defaultRoomTypeId={space.facilityRoomTypeId ?? undefined}
+            assignment={{
+              spaceId: space.id,
+              unitId: parentUnit?.id ?? space.unitId,
+              name: space.name,
+              parentSpaceId: space.parentSpaceId,
+              roomNumber: space.roomNumber,
+              code: space.code,
+              description: space.description,
+              isActive: space.isActive,
+            }}
           />
           <details className="rounded-md border border-zinc-100 bg-zinc-50/60 px-3 py-2">
             <summary className="cursor-pointer text-xs font-medium text-zinc-600">
@@ -2846,29 +2857,82 @@ function SpaceEditor({
 
 const CREATE_ROOM_TYPE_VALUE = "__create_room_type__";
 
+type RoomTypeAssignment = {
+  spaceId: string;
+  unitId: string | null;
+  name: string;
+  parentSpaceId: string | null;
+  roomNumber: string | null;
+  code: string | null;
+  description: string | null;
+  isActive: boolean;
+};
+
+function roomTypeFormData(assignment: RoomTypeAssignment, typeId: string) {
+  const formData = new FormData();
+  formData.set("spaceId", assignment.spaceId);
+  if (assignment.unitId) formData.set("unitId", assignment.unitId);
+  formData.set("parentSpaceId", assignment.parentSpaceId ?? "__none__");
+  formData.set("name", assignment.name);
+  formData.set("facilityRoomTypeId", typeId);
+  formData.set("roomNumber", assignment.roomNumber ?? "");
+  formData.set("code", assignment.code ?? "");
+  formData.set("description", assignment.description ?? "");
+  if (assignment.isActive) formData.set("isActive", "on");
+  return formData;
+}
+
 function FacilityRoomTypeSelect({
   defaultRoomTypeId,
+  assignment = null,
 }: {
   defaultRoomTypeId?: string;
+  /** When set, choosing or creating a type is saved onto this room immediately. */
+  assignment?: RoomTypeAssignment | null;
 }) {
   const router = useRouter();
   const catalog = useFacilityRoomTypes();
   const [createdTypes, setCreatedTypes] = useState<FacilityRoomTypeView[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const roomTypes = useMemo(() => {
     const seen = new Set(catalog.map((row) => row.id));
     return [...catalog, ...createdTypes.filter((row) => !seen.has(row.id))];
   }, [catalog, createdTypes]);
   const active = activeRoomTypes(roomTypes);
-  const fallbackId = defaultFacilityRoomTypeId(roomTypes);
-  const initialId =
+  const allowFallback = assignment == null;
+  const fallbackId = allowFallback ? defaultFacilityRoomTypeId(roomTypes) : "";
+  const resolvedId =
     defaultRoomTypeId && active.some((row) => row.id === defaultRoomTypeId)
       ? defaultRoomTypeId
       : fallbackId;
-  const [selectedId, setSelectedId] = useState(initialId);
+  const spaceKey = assignment?.spaceId ?? null;
+  const [selection, setSelection] = useState({ spaceKey, selectedId: resolvedId });
+  if (selection.spaceKey !== spaceKey) {
+    setSelection({ spaceKey, selectedId: resolvedId });
+  }
+  const selectedId = selection.selectedId;
 
   function openCreate() {
     setCreateOpen(true);
+  }
+
+  async function commitType(typeId: string) {
+    const previousId = selectedId;
+    setSelection({ spaceKey, selectedId: typeId });
+    setError(null);
+    if (!assignment || typeId === previousId) return;
+    setSaving(true);
+    try {
+      await updateBuilderSpaceAction(roomTypeFormData(assignment, typeId));
+      router.refresh();
+    } catch (err) {
+      setSelection({ spaceKey, selectedId: previousId });
+      setError(err instanceof Error ? err.message : "Could not save this room type.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   function handleSelectChange(value: string) {
@@ -2876,14 +2940,13 @@ function FacilityRoomTypeSelect({
       openCreate();
       return;
     }
-    setSelectedId(value);
+    void commitType(value);
   }
 
   function handleCreated(row: FacilityRoomTypeView) {
     setCreatedTypes((prev) => [row, ...prev.filter((item) => item.id !== row.id)]);
-    setSelectedId(row.id);
     setCreateOpen(false);
-    router.refresh();
+    void commitType(row.id);
   }
 
   if (active.length === 0) {
@@ -2912,14 +2975,18 @@ function FacilityRoomTypeSelect({
     <div className="space-y-1">
       <label className="flex flex-col gap-1 text-xs font-medium text-zinc-500">
         Room Type
+        <input type="hidden" name="facilityRoomTypeId" value={selectedId} />
         <select
-          name="facilityRoomTypeId"
           value={selectedId}
           required
+          disabled={saving}
           onChange={(event) => handleSelectChange(event.target.value)}
           data-testid="facility-room-type-select"
-          className="rounded-md border border-zinc-200 px-3 py-2 text-sm text-zinc-900 focus:border-zinc-400 focus:outline-none"
+          className="rounded-md border border-zinc-200 px-3 py-2 text-sm text-zinc-900 focus:border-zinc-400 focus:outline-none disabled:opacity-60"
         >
+          {!allowFallback && selectedId === "" ? (
+            <option value="">Select a room type</option>
+          ) : null}
           {active.map((row) => (
             <option key={row.id} value={row.id}>
               {row.displayName}
@@ -2928,9 +2995,16 @@ function FacilityRoomTypeSelect({
           <option value={CREATE_ROOM_TYPE_VALUE}>+ Add Room Type…</option>
         </select>
       </label>
+      {saving ? <p className="text-xs text-zinc-500">Saving room type…</p> : null}
+      {error ? (
+        <p className="text-xs text-red-700" role="alert">
+          {error}
+        </p>
+      ) : null}
       <p className="text-xs text-zinc-500">
-        Changes this room&apos;s facility classification. Does not change Departments, Teams, or
-        Operational Cycles.{" "}
+        {assignment
+          ? "Saved on this room when you choose it. Does not change Departments, Teams, or Operational Cycles. "
+          : "Does not change Departments, Teams, or Operational Cycles. "}
         <button
           type="button"
           onClick={openCreate}

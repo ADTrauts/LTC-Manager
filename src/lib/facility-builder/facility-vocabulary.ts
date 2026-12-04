@@ -60,7 +60,7 @@ export const FACILITY_VOCABULARY_PROFILES: Record<
     profileLabel: "Long-Term Care",
     level0: term("Building"),
     level1: term("Floor"),
-    level2: term("Neighborhood"),
+    level2: term("Wing"),
     level3: term("Room"),
   },
   hospital: {
@@ -142,7 +142,7 @@ export function parseCustomVocabularyTerm(
   return term(trimmed);
 }
 
-/** LTC is the product default — existing facilities keep Floor / Neighborhood / Room. */
+/** Product default is Floor / Wing / Room. A facility can rename levels later in terminology settings. */
 export const DEFAULT_FACILITY_VOCABULARY: FacilityVocabulary =
   FACILITY_VOCABULARY_PROFILES.ltc;
 

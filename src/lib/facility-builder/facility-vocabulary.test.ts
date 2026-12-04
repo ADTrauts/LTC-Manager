@@ -24,12 +24,13 @@ import { displayKindLabel } from "./builder-display";
 // ---------------------------------------------------------------------------
 
 describe("facility vocabulary — profile resolution", () => {
-  it("defaults to LTC (Floor / Neighborhood / Room) when no settings exist", () => {
+  it("defaults to Floor / Wing / Room when no settings exist", () => {
     const v = resolveFacilityVocabulary(null);
     assert.equal(v.profileKey, "ltc");
     assert.equal(v.level0.singular, "Building");
     assert.equal(v.level1.singular, "Floor");
-    assert.equal(v.level2.singular, "Neighborhood");
+    assert.equal(v.level2.singular, "Wing");
+    assert.equal(v.level2.plural, "Wings");
     assert.equal(v.level3.singular, "Room");
   });
 
@@ -138,7 +139,7 @@ describe("facility vocabulary — pluralization", () => {
       assert.ok(profile.level2.plural.length > 0);
       assert.ok(profile.level3.plural.length > 0);
     }
-    assert.equal(FACILITY_VOCABULARY_PROFILES.ltc.level2.plural, "Neighborhoods");
+    assert.equal(FACILITY_VOCABULARY_PROFILES.ltc.level2.plural, "Wings");
     assert.equal(FACILITY_VOCABULARY_PROFILES.hospital.level2.plural, "Units");
   });
 });
@@ -150,48 +151,48 @@ describe("facility vocabulary — pluralization", () => {
 describe("builder copy — default LTC vocabulary", () => {
   const copy = DEFAULT_BUILDER_COPY;
 
-  it("toolbar labels use Building / Floor / Neighborhood / Room", () => {
+  it("toolbar labels use Building / Floor / Wing / Room", () => {
     assert.equal(copy.toolbar.addLevel0, "Building");
     assert.equal(copy.toolbar.addLevel1, "Floor");
-    assert.equal(copy.toolbar.addLevel2, "Neighborhood");
+    assert.equal(copy.toolbar.addLevel2, "Wing");
     assert.equal(copy.toolbar.addLevel3, "Room");
     assert.equal(copy.toolbar.searchPlaceholder, "Search facility structure");
   });
 
   it("drawer titles use LTC terms", () => {
     assert.equal(copy.drawers.addLevel1, "Add Floor");
-    assert.equal(copy.drawers.addLevel2, "Add Neighborhood");
+    assert.equal(copy.drawers.addLevel2, "Add Wing");
     assert.equal(copy.drawers.addLevel3, "Add Room");
     assert.equal(copy.drawers.addLevel3Bulk, "Bulk add rooms");
     assert.equal(copy.drawers.moveToLevel1, "Move to Floor");
-    assert.equal(copy.drawers.moveToLevel2, "Move to Neighborhood");
+    assert.equal(copy.drawers.moveToLevel2, "Move to Wing");
   });
 
   it("tree empty states and prompts use LTC terms", () => {
     assert.equal(copy.tree.emptyTitle, "No floors have been added yet.");
-    assert.ok(copy.tree.emptyBody.includes("neighborhoods"));
+    assert.ok(copy.tree.emptyBody.includes("wings"));
     assert.ok(copy.tree.emptyBody.includes("rooms"));
     assert.equal(copy.tree.emptyAction, "Add Floor");
     assert.equal(
       copy.tree.selectPrompt,
-      "Select a building, floor, neighborhood, or room from the tree to view and edit its details.",
+      "Select a building, floor, wing, or room from the tree to view and edit its details.",
     );
   });
 
-  it("undesignated warning names Floor and Neighborhood", () => {
+  it("undesignated warning names Floor and Wing", () => {
     assert.equal(copy.undesignatedSection.warningTitle, "Locations still need placement");
-    assert.ok(copy.undesignatedSection.warningBody.includes("Floor or Neighborhood"));
+    assert.ok(copy.undesignatedSection.warningBody.includes("Floor or Wing"));
   });
 
-  it("validation copy uses LTC terms", () => {
-    assert.equal(copy.validation.level2RequiresLevel1, "Neighborhoods must be created under a Floor.");
+  it("validation copy uses the default level names", () => {
+    assert.equal(copy.validation.level2RequiresLevel1, "Wings must be created under a Floor.");
     assert.equal(
       copy.validation.level1CannotMove,
       "Floors can only be moved onto a Building or back to the facility root.",
     );
     assert.equal(
       copy.validation.level3MoveTargets,
-      "Rooms can only be moved into a Floor, Neighborhood, or Undesignated.",
+      "Rooms can only be moved into a Floor, Wing, or Undesignated.",
     );
     assert.equal(copy.validation.level3NotFound, "Room not found.");
   });
@@ -199,8 +200,8 @@ describe("builder copy — default LTC vocabulary", () => {
   it("counts pluralize correctly", () => {
     assert.equal(copy.editor.level3Count(1), "1 room");
     assert.equal(copy.editor.level3Count(3), "3 rooms");
-    assert.equal(copy.editor.level2Count(1), "1 neighborhood");
-    assert.equal(copy.editor.level2Count(2), "2 neighborhoods");
+    assert.equal(copy.editor.level2Count(1), "1 wing");
+    assert.equal(copy.editor.level2Count(2), "2 wings");
     assert.equal(copy.editor.level3ListTitle(4), "Rooms (4)");
   });
 
@@ -298,7 +299,7 @@ describe("builder copy — Custom vocabulary", () => {
 describe("displayKindLabel with vocabulary", () => {
   it("defaults to LTC labels for backwards compatibility", () => {
     assert.equal(displayKindLabel("floor"), "Floor");
-    assert.equal(displayKindLabel("neighborhood"), "Neighborhood");
+    assert.equal(displayKindLabel("neighborhood"), "Wing");
     assert.equal(displayKindLabel("legacy_location"), "Location");
     assert.equal(displayKindLabel("staged"), "Undesignated");
   });
@@ -429,7 +430,7 @@ describe("facility vocabulary — configuration helpers", () => {
     assert.equal(ltc.lines[1], "First Floor");
     assert.equal(ltc.lines[2], "1A Naval Park");
     assert.equal(ltc.lines[3], "Room 32A");
-    assert.equal(ltc.toolbar.addLevel2, "Neighborhood");
+    assert.equal(ltc.toolbar.addLevel2, "Wing");
 
     const hospital = buildVocabularyHierarchyPreview(FACILITY_VOCABULARY_PROFILES.hospital);
     assert.equal(hospital.lines[0], "East Tower");
@@ -462,7 +463,7 @@ describe("facility vocabulary — configuration helpers", () => {
   it("formatVocabularySummary joins optional Building plus the three physical labels", () => {
     assert.equal(
       formatVocabularySummary(FACILITY_VOCABULARY_PROFILES.ltc),
-      "Building · Floor · Neighborhood · Room",
+      "Building · Floor · Wing · Room",
     );
   });
 
