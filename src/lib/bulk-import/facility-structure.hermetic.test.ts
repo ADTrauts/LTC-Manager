@@ -370,15 +370,71 @@ Floor 1,1A,Room 101,Servery
     assert.equal(plan.canConfirm, false);
   });
 
-  it("rejects unknown department", () => {
+  it("leaves an unknown department blank and still imports the location", () => {
     const csv = `floor,neighborhood,locationName,locationType,department
-Floor 1,1A,Room 101,Resident Room,NotADept
+Floor 1,1A,Room 101,Resident Room,Food and Nutrition
 `;
     const parsed = parseFacilityStructureCsv(csv);
     assert.ok(parsed.ok);
     if (!parsed.ok) return;
-    const plan = planFacilityStructureImport(parsed.rows, emptyCatalog());
-    assert.ok(plan.issues.some((i) => i.field === "department"));
+    const plan = finalizeFacilityPlanConfirmability(
+      planFacilityStructureImport(parsed.rows, emptyCatalog()),
+    );
+    assert.equal(plan.counts.invalidRows, 0);
+    assert.equal(plan.counts.warningRows, 1);
+    assert.equal(plan.canConfirm, true);
+    assert.equal(plan.spacesToCreate, 1);
+    assert.equal(plan.rows[0]!.departmentId, null);
+    assert.equal(plan.rows[0]!.status, "warning");
+    assert.match(plan.rows[0]!.messages[0] ?? "", /left blank/);
+    assert.ok(plan.issues.some((issue) => issue.status === "warning" && issue.field === "department"));
+  });
+
+  it("leaves a department on a neighborhood row blank and still creates the neighborhood", () => {
+    const csv = `floor,neighborhood,department
+Floor 1,Main Kitchen,Food and Nutrition
+`;
+    const parsed = parseFacilityStructureCsv(csv);
+    assert.ok(parsed.ok);
+    if (!parsed.ok) return;
+    const plan = finalizeFacilityPlanConfirmability(
+      planFacilityStructureImport(parsed.rows, emptyCatalog()),
+    );
+    assert.equal(plan.counts.invalidRows, 0);
+    assert.equal(plan.counts.warningRows, 1);
+    assert.equal(plan.canConfirm, true);
+    assert.equal(plan.neighborhoodsToCreate, 1);
+    assert.equal(plan.rows[0]!.departmentId, null);
+    assert.match(plan.rows[0]!.messages[0] ?? "", /left blank/);
+  });
+
+  it("still assigns a known department and rejects an ambiguous name", () => {
+    const known = `floor,neighborhood,locationName,locationType,department
+Floor 1,1A,Room 101,Resident Room,Dietary
+`;
+    const knownParsed = parseFacilityStructureCsv(known);
+    assert.ok(knownParsed.ok);
+    if (!knownParsed.ok) return;
+    const knownPlan = planFacilityStructureImport(knownParsed.rows, emptyCatalog());
+    assert.equal(knownPlan.rows[0]!.departmentId, "dept-dietary");
+    assert.equal(knownPlan.counts.invalidRows, 0);
+    assert.equal(knownPlan.counts.warningRows, 0);
+
+    const ambiguous = `floor,neighborhood,locationName,locationType,department
+Floor 1,1A,Room 101,Resident Room,Dietary
+`;
+    const ambiguousParsed = parseFacilityStructureCsv(ambiguous);
+    assert.ok(ambiguousParsed.ok);
+    if (!ambiguousParsed.ok) return;
+    const catalog = emptyCatalog({
+      departments: [
+        { id: "a", name: "Dietary", key: "DIETARY", isActive: true },
+        { id: "b", name: "Dietary", key: "DIETARY_2", isActive: true },
+      ],
+    });
+    const ambiguousPlan = planFacilityStructureImport(ambiguousParsed.rows, catalog);
+    assert.equal(ambiguousPlan.counts.invalidRows, 1);
+    assert.equal(ambiguousPlan.rows[0]!.status, "invalid");
   });
 
   it("allows the same Neighborhood name under a different Floor (sibling uniqueness)", () => {

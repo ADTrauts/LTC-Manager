@@ -99,6 +99,10 @@ export function FacilityBulkImportPanel({ onClose, onImported }: Props) {
               Neighborhood.
             </li>
             <li>
+              <strong>Department</strong> is optional and only applies to a location.
+              A name that is not installed yet is left blank, and the row still imports.
+            </li>
+            <li>
               Rows may create Floor only, Floor + Neighborhood, or Floor + Neighborhood +
               Location. Do not invent placeholder locations.
             </li>
