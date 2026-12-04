@@ -11,8 +11,9 @@
  *
  * Overnight crosses midnight. The Overnight root is `overnight: true`. Only the Service phase inside it
  * crosses midnight (22:30 to 05:30). The Opening and Closing phases are same-clock windows, so each is
- * `overnight: false`. The Closing phase sits on the morning side of midnight, so confirm how Run and
- * Scheduled Evaluation place it on the operational day before going live.
+ * `overnight: false`. The Closing phase sits on the morning side of midnight and belongs to the weekday
+ * or weekend profile of that morning. Sunday night's overnight closes on Monday morning under the weekday
+ * profile. The owner confirmed this placement.
  */
 
 import type { OperationalCycleNodeKind, OperationalCycleType } from "@prisma/client";
