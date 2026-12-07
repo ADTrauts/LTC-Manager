@@ -117,6 +117,7 @@ export async function loadOperationalReviewDayFacts(input: {
       },
       select: {
         id: true,
+        departmentId: true,
         logAttachmentId: true,
         attachmentStableKey: true,
         requirementKey: true,
@@ -362,6 +363,7 @@ export async function loadOperationalReviewDayFacts(input: {
     const numeric = row.values.find((value) => value.valueNumber != null);
     return {
       id: row.id,
+      departmentId: row.departmentId,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
       status: row.status,
@@ -425,7 +427,7 @@ export async function loadOperationalReviewDayFacts(input: {
         departmentId,
         operationalDateKey: input.serviceDate,
         timezone,
-      })),
+      })).map((cycle) => ({ ...cycle, departmentId })),
     );
   }
 
@@ -476,7 +478,7 @@ export async function loadOperationalReviewDayFacts(input: {
       operationalDate: serviceDate,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     },
-    select: { requirementKey: true, reason: true },
+    select: { departmentId: true, requirementKey: true, reason: true },
   });
 
   return {
@@ -497,12 +499,14 @@ export async function loadOperationalReviewDayFacts(input: {
     attachmentSegments,
     evidenceRecords,
     waivers: waiverRows.map((row) => ({
+      departmentId: row.departmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: input.serviceDate,
       reason: row.reason,
     })),
     coverageTemplates: templates.map((row) => ({
       id: row.id,
+      departmentId: row.departmentId,
       stableKey: row.stableKey,
       version: row.version,
       status: row.status,

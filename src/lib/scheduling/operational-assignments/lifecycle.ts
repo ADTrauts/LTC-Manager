@@ -1,3 +1,4 @@
+import { lockCalendarBoard } from "@/lib/calendar-activation/establishment";
 import type { OperationalAssignmentStatus, Prisma, PrismaClient } from "@prisma/client";
 
 import { sessionUserIdForFk, type FacilitySession } from "@/lib/auth";
@@ -37,8 +38,14 @@ export async function transitionAssignment(db: Db, input: AssignmentLifecycleInp
     const { session, action } = input;
     if (session.scopeKind !== "facility") throw new Error("A current Facility session is required.");
     const reference = await tx.operationalAssignment.findFirst({ where: { id: input.assignmentId,
-      facilityId: session.facilityId }, select: { employeeId: true, serviceDate: true } });
+      facilityId: session.facilityId }, select: { employeeId: true, serviceDate: true, departmentId: true } });
     if (!reference) throw new Error("Assignment not found.");
+    if ((input.departmentId && reference.departmentId !== input.departmentId) ||
+      (input.serviceDateKey && toServiceDateKey(reference.serviceDate) !== input.serviceDateKey)) {
+      throw new Error("Replacement must belong to this Department and service date.");
+    }
+    await lockCalendarBoard(tx, { facilityId: session.facilityId,
+      departmentId: reference.departmentId, serviceDateKey: toServiceDateKey(reference.serviceDate) });
     await lockEmployeeAssignmentDay(tx, reference.employeeId, toServiceDateKey(reference.serviceDate));
     await tx.$queryRaw`SELECT "id" FROM "OperationalAssignment" WHERE "id"=${input.assignmentId} AND "facilityId"=${session.facilityId} FOR UPDATE`;
     const assignment = await tx.operationalAssignment.findFirstOrThrow({ where: { id: input.assignmentId,

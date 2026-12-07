@@ -1,5 +1,6 @@
 import { OperationalAssignmentSource } from "@prisma/client";
 
+import { lockCalendarBoard } from "@/lib/calendar-activation/establishment";
 import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 import { processNotificationOutboxAfterCommit } from "@/lib/notifications/live-publishers";
 import { prisma } from "@/lib/prisma";
@@ -46,6 +47,9 @@ export async function markShiftsCalledOff(input: {
     const departmentIds = [
       ...new Set(shifts.map((shift) => shift.departmentId).filter((id): id is string => Boolean(id))),
     ];
+    for (const departmentId of departmentIds.sort()) {
+      await lockCalendarBoard(tx, { facilityId: input.facilityId, departmentId, serviceDateKey });
+    }
     const before = new Map(
       await Promise.all(
         departmentIds.map(async (departmentId) => [
@@ -107,15 +111,25 @@ export async function moveDayAssignment(input: {
       serviceDate,
       status: { not: "CANCELLED" },
     },
-    select: { id: true, unitId: true, departmentId: true, status: true },
+    select: { id: true, unitId: true, departmentId: true, status: true, updatedAt: true },
   });
   if (assignments.length === 0) {
     throw new Error("No assignment on that date to move.");
   }
   const now = new Date();
-  await prisma.$transaction(
-    assignments.flatMap((assignment) => [
-      prisma.operationalAssignment.update({
+  await prisma.$transaction(async (tx) => {
+    for (const departmentId of [...new Set(assignments.map((row) => row.departmentId))].sort()) {
+      await lockCalendarBoard(tx, { facilityId: input.facilityId, departmentId, serviceDateKey: input.serviceDate });
+    }
+    for (const assignment of assignments) {
+      const current = await tx.operationalAssignment.findUnique({
+        where: { id: assignment.id }, select: { updatedAt: true, status: true, plan: { select: { status: true } } },
+      });
+      if (!current || current.updatedAt.getTime() !== assignment.updatedAt.getTime() ||
+          current.status === "COMPLETED" || current.plan?.status === "CLOSED") {
+        throw new Error("An Assignment changed or has closed. Review the board before moving it.");
+      }
+      await tx.operationalAssignment.update({
         where: { id: assignment.id },
         data: {
           unitId: unit.id,
@@ -124,8 +138,8 @@ export async function moveDayAssignment(input: {
           lastChangedByUserId: input.actorUserId,
           lastChangedAt: now,
         },
-      }),
-      prisma.operationalAssignmentEvent.create({
+      });
+      await tx.operationalAssignmentEvent.create({
         data: {
           assignmentId: assignment.id,
           facilityId: input.facilityId,
@@ -142,9 +156,9 @@ export async function moveDayAssignment(input: {
           priorValuesJson: JSON.stringify({ unitId: assignment.unitId }),
           newValuesJson: JSON.stringify({ unitId: unit.id }),
         },
-      }),
-    ]),
-  );
+      });
+    }
+  });
   return { moved: assignments.length };
 }
 

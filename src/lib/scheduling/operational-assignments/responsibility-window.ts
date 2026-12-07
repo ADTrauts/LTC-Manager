@@ -65,10 +65,11 @@ export function resolveCoverageAssignmentWindow(
   item: {
     startsAtLocal: string | null; endsAtLocal: string | null;
     cycleStableKey?: string | null; cycleStartsAt?: string | null; cycleEndsAt?: string | null;
+    governingTimezone?: string;
   },
   timezone: string,
 ): StoredWindow {
-  const configured = resolveAssignmentWindow(serviceDateKey, item.startsAtLocal, item.endsAtLocal, timezone);
+  const configured = resolveAssignmentWindow(serviceDateKey, item.startsAtLocal, item.endsAtLocal, item.governingTimezone ?? timezone);
   if (item.cycleStableKey == null && item.cycleStartsAt == null && item.cycleEndsAt == null) return configured;
   if (item.cycleStartsAt == null || item.cycleEndsAt == null) {
     throw new Error("The selected Cycle is missing Assignment window times.");

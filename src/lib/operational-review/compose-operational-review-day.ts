@@ -16,8 +16,10 @@ import {
   resolveCoverageExpectationsForLocation,
   selectHistoricalCoverageTemplates,
   type CanonicalCoverageState,
-  type CoverageCycleRef,
 } from "@/lib/scheduling/coverage-expectations";
+import { coverageForCalendarDay, coveragePeriodsAtRoom } from "@/lib/scheduling/coverage-expectations/calendar-coverage";
+import { publishedCycleWindow } from "@/lib/operational-cycles/calendar-day";
+import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
 
 import {
   attachmentHistoryReliability,
@@ -134,6 +136,10 @@ export function composeOperationalReviewDay(
 
     anyReliableEvidence = true;
     const historical = catalogDefinitionForHistory(reliability.covering);
+    // Stable Cycle keys and shared rooms are not unique across Departments.
+    // Older untagged facts are usable only when the source is unambiguous.
+    const belongsToOwner = (row: { departmentId?: string }) =>
+      (row.departmentId ?? (facts.departmentIds.length === 1 ? facts.departmentIds[0] : null)) === historical.departmentId;
     const targetSpaceIds = spaceIdsForAttachment(historical);
     const spacesToProject = targetSpaceIds.length > 0 ? targetSpaceIds : [null];
 
@@ -142,7 +148,7 @@ export function composeOperationalReviewDay(
         ...historical,
         status: "ACTIVE",
       };
-      const submissions = facts.evidenceRecords.filter(
+      const submissions = facts.evidenceRecords.filter(belongsToOwner).filter(
         (row) =>
           row.logAttachmentId === historical.id ||
           row.attachmentStableKey === historical.stableKey ||
@@ -155,9 +161,10 @@ export function composeOperationalReviewDay(
         todayKey: facts.todayKey,
         now: facts.now,
         facilityTimezone: facts.timezone,
-        publishedCycles: facts.publishedCyclesForLogs,
+        publishedCycles: facts.publishedCyclesForLogs.filter(belongsToOwner),
         submissions,
         waivers: (facts.waivers ?? [])
+          .filter(belongsToOwner)
           .filter((waiver) => waiver.operationalDateKey === facts.serviceDate)
           .map((waiver) => ({
             requirementKey: waiver.requirementKey,
@@ -213,26 +220,28 @@ export function composeOperationalReviewDay(
       ? evaluated()
       : evaluated();
 
-  const coverageSelection = selectHistoricalCoverageTemplates(
-    facts.coverageTemplates,
-    facts.serviceDate,
-  );
   let coverageAvailability: ReviewDomainAvailability = evaluated();
   const coverageSlots: ReviewCoverageSlot[] = [];
-  if (coverageSelection.status === "unavailable") {
-    coverageAvailability = unavailable("coverage_interval_ambiguous");
-  } else {
-    const items = flattenCoverageTemplateItems(coverageSelection.templates);
-    const cycleRefs: CoverageCycleRef[] = facts.cycles
-      .filter((cycle) => cycle.nodeKind === "PERIOD")
-      .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
-    const cycleWindows = new Map(
-      facts.publishedCyclesForLogs.map((cycle) => [
-        cycle.stableKey,
-        { startsAt: cycle.startsAt, endsAt: cycle.endsAt },
-      ]),
+  // Stable keys, plans and qualifying placements belong to one Department, even on a facility report.
+  const departments = facts.departmentId ? [facts.departmentId] : facts.departmentIds;
+  for (const contextDepartmentId of departments) {
+    const belongs = (row: {departmentId?: string}) =>
+      row.departmentId ? row.departmentId === contextDepartmentId : departments.length === 1;
+    const versions = facts.coverageTemplates.filter(belongs);
+    const coverageSelection = selectHistoricalCoverageTemplates(versions, facts.serviceDate);
+    if (coverageSelection.status === "unavailable") {
+      coverageAvailability = unavailable("coverage_interval_ambiguous");
+      continue;
+    }
+    const cycles = facts.cycles.filter(belongs);
+    const cycleTree = buildCyclesByStableKey(cycles);
+    const items = flattenCoverageTemplateItems(
+      coverageForCalendarDay(coverageSelection.templates, versions, cycles),
     );
-    const assignments = facts.assignments.map((row) => ({
+    const cycleWindows = new Map(cycles.map(cycle => [
+      cycle.stableKey, publishedCycleWindow(cycle, facts.serviceDate, facts.timezone) ?? { startsAt: null, endsAt: null },
+    ] as const));
+    const assignments = facts.assignments.filter(belongs).map((row) => ({
       id: row.id,
       employeeId: row.employeeId,
       roleKey: row.roleKey,
@@ -245,7 +254,6 @@ export function composeOperationalReviewDay(
     }));
 
     for (const location of locations) {
-      const contextDepartmentId = facts.departmentId ?? facts.departmentIds[0] ?? "";
       const plan = facts.plans.find((row) => row.departmentId === contextDepartmentId);
       const evaluatedSlots = evaluateCoverageSlots({
         expectations: resolveCoverageExpectationsForLocation({
@@ -255,7 +263,7 @@ export function composeOperationalReviewDay(
             spaceId: location.spaceId,
             unitId: location.parentUnitId,
           },
-          cycles: cycleRefs,
+          cycles: coveragePeriodsAtRoom(cycleTree, location.spaceId, location.parentUnitId),
         }),
         assignments,
         spaceId: location.spaceId,

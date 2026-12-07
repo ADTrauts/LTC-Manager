@@ -57,6 +57,17 @@ test("bundle expiration rejects stale lease", () => {
   assert.equal(isBundleExpired(bundle), true);
 });
 
+test("a Unit tablet stops using yesterday's Calendar basis at facility midnight inside the lease", () => {
+  const bundle = {
+    ...sampleBundle(),
+    facilityTimezone: "America/New_York",
+    operationalDate: "2026-12-24",
+    offlineAuthorizedUntil: "2026-12-25T10:00:00.000Z",
+  };
+  assert.equal(isBundleExpired(bundle, new Date("2026-12-25T04:59:59.999Z")), false);
+  assert.equal(isBundleExpired(bundle, new Date("2026-12-25T05:00:00.000Z")), true);
+});
+
 test("bundle scope mismatch is detected", () => {
   const bundle = sampleBundle();
   const result = bundleMatchesScope({

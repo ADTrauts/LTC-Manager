@@ -26,7 +26,8 @@ import {
   formatCycleHierarchyLabel,
   resolveOperationalCycle,
 } from "@/lib/operational-cycles/resolve-operational-cycle";
-import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
+import { publishedCycleWindow } from "@/lib/operational-cycles/calendar-day";
+import { coverageForCalendarDay } from "@/lib/scheduling/coverage-expectations/calendar-coverage";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
   evaluateCoverageSlots,
@@ -131,13 +132,7 @@ function cycleWindows(
   const windows = new Map<string, { startsAt: Date | null; endsAt: Date | null }>();
   for (const cycle of cycles) {
     if (cycle.nodeKind !== "PERIOD" || !cycle.startLocal || !cycle.endLocal) continue;
-    const window = resolveCycleWindowInstants({
-      operationalDateKey,
-      startLocal: cycle.startLocal,
-      endLocal: cycle.endLocal,
-      overnight: cycle.overnight,
-      facilityTimezone: timezone,
-    });
+    const window = publishedCycleWindow(cycle, operationalDateKey, timezone);
     windows.set(cycle.stableKey, window ?? { startsAt: null, endsAt: null });
   }
   return windows;
@@ -148,10 +143,11 @@ function applyProgramCycleApplicability(
   spaceId: string,
   program: LocationProgram | null,
 ): OperationalCycleDefinition[] {
+  // A location program cannot add the ordinary placement back onto an approved exception.
   if (!program) return [...cycles];
   const keys = new Set(program.cycles.map((cycle) => cycle.cycleStableKey));
   return cycles.map((cycle) => {
-    if (!keys.has(cycle.stableKey)) return cycle;
+    if (cycle.calendarApproval || cycle.calendarScopeAdjusted || !keys.has(cycle.stableKey)) return cycle;
     const spaceIds = cycle.spaceIds.includes(spaceId)
       ? cycle.spaceIds
       : [...cycle.spaceIds, spaceId];
@@ -272,7 +268,7 @@ function composeTemplateCoverage(input: {
     input.templates,
     input.operationalDateKey,
   );
-  const items = flattenCoverageTemplateItems(runtimeTemplates);
+  const items = flattenCoverageTemplateItems(coverageForCalendarDay(runtimeTemplates, input.templates, input.cycles));
   if (items.length === 0) return emptyCoverage("no_published_expectations");
 
   const plan = planLifecycleFromStatus(input.planStatus);

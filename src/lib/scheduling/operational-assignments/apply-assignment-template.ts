@@ -1,3 +1,5 @@
+import { lockCalendarBoard } from "@/lib/calendar-activation/establishment";
+import { assertCalendarBoardCurrent } from "@/lib/calendar-activation/governing";
 import { prisma } from "@/lib/prisma";
 import { runSerializableTransaction } from "@/lib/setup-imports/transaction";
 import { facilityLocalDateToServiceDate, loadFacilityTimezone } from "@/lib/operational-time";
@@ -35,8 +37,9 @@ export async function applyAssignmentTemplate(input: ApplyTemplateInput): Promis
   try {
     committed = await runSerializableTransaction(prisma, async tx => {
       // Lock competing applications before counting open positions. Acquire employee locks in consistent order.
-      const board = `coverage:${input.facilityId}:${input.departmentId}:${input.serviceDate}`;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${board}))`;
+      const board = { facilityId: input.facilityId, departmentId: input.departmentId, serviceDateKey: input.serviceDate };
+      await lockCalendarBoard(tx, board);
+      await assertCalendarBoardCurrent(tx, board);
       for (const employeeId of [...new Set(pending.map(row => row.employeeId))].sort()) {
         await lockEmployeeAssignmentDay(tx, employeeId, input.serviceDate);
       }

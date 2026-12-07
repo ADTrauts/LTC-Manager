@@ -340,6 +340,38 @@ test("a historical room label comes from Facility identity, not a profile", () =
   assert.equal(model.locations[0]?.displayLabelIsHistorical, false);
 });
 
+test("a shared room and identical period keys keep each Department's approved staffing, plan and placements separate", () => {
+  const departments = ["d1", "d2"];
+  const model = composeOperationalReviewDay(facts({
+    departmentId: null, departmentIds: departments,
+    cycles: departments.map(departmentId => ({
+      ...cycle({id: departmentId, expectedMilestones: []}), departmentId,
+      calendarApproval: departmentId === "d1" ? {
+        id: "holiday", serviceDateKey: "2026-09-01", timezone: TZ,
+        startsAt: "2026-09-01T15:00:00Z", endsAt: "2026-09-01T17:00:00Z", coverageItemIds: ["need-d1"],
+      } : undefined,
+    })),
+    coverageTemplates: departments.map(departmentId => ({
+      id: departmentId, departmentId, stableKey: "shared-key", version: 1, status: "PUBLISHED",
+      effectiveFrom: "2026-09-01", effectiveTo: null, isActive: true,
+      items: [{
+        id: "need-" + departmentId, roleKey: "SERVER", roleLabel: "Server", requiredCount: 1,
+        unitId: null, spaceId: "space-1", applicableOperationalCycleStableKeys: ["breakfast"],
+      }],
+    })),
+    assignments: departments.map(departmentId => ({
+      id: "placed-" + departmentId, departmentId, roleKey: "SERVER", status: "ACTIVE",
+      employeeId: "employee-" + departmentId, employeeDisplayName: "Server", locationChangedDuringEdits: false,
+      unitId: "unit-1", coveredSpaceIds: ["space-1"], hasCallDown: false,
+      startsAt: new Date("2026-09-01T15:00:00Z"), endsAt: new Date("2026-09-01T17:00:00Z"),
+    })),
+  }));
+  assert.equal(model.coverage.availability.status, "evaluated");
+  assert.deepEqual(model.coverage.slots.map(slot => [slot.templateId, slot.fillingAssignmentIds]), [
+    ["d1", ["placed-d1"]], ["d2", []],
+  ]);
+});
+
 test("coverage v1 remains historical expectation after isActive=false", () => {
   const model = composeOperationalReviewDay(
     facts({
@@ -661,4 +693,35 @@ test("milestone expected stays distinct from actual", () => {
   assert.equal(ready?.expectedTimeLocal, "07:00");
   assert.equal(ready?.actualOccurredAt, "2026-09-01T11:10:00.000Z");
   assert.equal(ready?.actualRecordedAt, "2026-09-01T11:12:00.000Z");
+});
+
+test("shared-space Review keeps each Department's inspection window, submission and waiver separate", () => {
+  const attachment = coolerAttachment({
+    timingMode: "OPERATIONAL_CYCLE",
+    dailyWindows: [],
+    cycleSelections: [{ cycleStableKey: "breakfast", displaySequence: 1 }],
+  });
+  const input = facts({
+    departmentId: null,
+    departmentIds: ["d1", "d2"],
+    attachmentSegments: [attachment],
+    publishedCyclesForLogs: [
+      { ...logsCycle("2026-09-01", "11:00", "13:00"), departmentId: "d2" },
+      { ...logsCycle("2026-09-01", "07:00", "09:00"), departmentId: "d1" },
+    ],
+  });
+  const [slot] = composeOperationalReviewDay(input).evidence.occurrences;
+  assert.equal(slot.windowStartLocal, "07:00");
+  const otherDepartment = composeOperationalReviewDay({
+    ...input,
+    evidenceRecords: [evidence({ id: "another", departmentId: "d2", requirementKey: slot.requirementKey })],
+    waivers: [{ departmentId: "d2", operationalDateKey: input.serviceDate, requirementKey: slot.requirementKey, reason: "Other unit" }],
+  });
+  assert.equal(otherDepartment.evidence.occurrences[0].state, "not_complete");
+  assert.equal(otherDepartment.evidence.occurrences[0].recordId, null);
+  const own = composeOperationalReviewDay({
+    ...input,
+    evidenceRecords: [evidence({ id: "own", departmentId: "d1", requirementKey: slot.requirementKey })],
+  });
+  assert.equal(own.evidence.occurrences[0].recordId, "own");
 });

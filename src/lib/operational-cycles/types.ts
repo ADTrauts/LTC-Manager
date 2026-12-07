@@ -21,6 +21,18 @@ export type KeyTimeGroupDefinition = {
 export type OperationalCycleDefinition = {
   id: string;
   stableKey: string;
+  /** The ordinary period's remaining placements have already been resolved for this date. */
+  calendarScopeAdjusted?: boolean;
+  /** Only the approved service-date projection carries this pin. Never written to Rhythm. */
+  calendarApproval?: {
+    id: string;
+    reviewRequired?: boolean;
+    serviceDateKey: string;
+    timezone: string;
+    startsAt: string;
+    endsAt: string;
+    coverageItemIds: string[];
+  };
   /** Logical parent identity. Null = top-level. Versioned with this row. */
   parentStableKey: string | null;
   /** PERIOD = operating window; KEY_TIME = checkpoint with due-time groups. */

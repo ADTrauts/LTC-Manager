@@ -1,8 +1,12 @@
 import { CANONICAL_CYCLE_LOCATION_MODES } from "./effective-cycle-spaces";
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { loadGoverningActivations } from "@/lib/calendar-activation/governing";
+import { projectCalendarDay } from "./calendar-day";
+import { isActionableDepartmentUnit } from "@/lib/department-administration/department-locations";
 
 import {
   facilityLocalDateToServiceDate,
+  getFacilityServiceDate,
   loadFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
@@ -109,7 +113,12 @@ export async function loadPublishedCyclesForDate(
   client: DbClient = prisma,
   options?: { includeKeyTimes?: boolean },
 ): Promise<OperationalCycleDefinition[]> {
-  const timezone = await loadFacilityTimezone(client as PrismaClient, facilityId);
+  const [timezone, approvals] = await Promise.all([
+    loadFacilityTimezone(client as PrismaClient, facilityId),
+    loadGoverningActivations(client, {facilityId, departmentId, serviceDateKey: operationalDateKey}),
+  ]);
+  if (approvals.length > 1) throw new Error("Conflicting Calendar decisions require review.");
+  const approval = approvals[0];
   const serviceDate = facilityLocalDateToServiceDate(operationalDateKey);
   const includeKeyTimes = options?.includeKeyTimes === true;
 
@@ -153,7 +162,7 @@ export async function loadPublishedCyclesForDate(
     orderBy: [{ displaySequence: "asc" }, { stableKey: "asc" }, { id: "asc" }],
   });
 
-  return rows
+  const ordinary = rows
     .map((row) =>
       mapCycleRow({
         ...row,
@@ -174,6 +183,40 @@ export async function loadPublishedCyclesForDate(
     .filter((cycle) =>
       isApplicableWeekday(cycle.applicableDaysOfWeek, operationalDateKey, timezone),
     );
+  if (!approval) return ordinary;
+
+  // A prepared day retains the version it was approved against, even after a new publication.
+  const [replacement, spaces, units] = await Promise.all([
+    rows.find(row => row.id === approval.alternativePeriodId) ??
+      client.departmentOperationalCycle.findFirst({
+        where: {
+          id: approval.alternativePeriodId, facilityId, departmentId,
+          nodeKind: "PERIOD", parentStableKey: null, status: {in: ["PUBLISHED", "RETIRED"]},
+        },
+        include: {locations: {select: {unitId: true, spaceId: true}}},
+      }),
+    client.unitSpace.findMany({
+      where: {
+        facilityId, isActive: true, responsibilities: {some: {departmentId}},
+        OR: [{unitId: null}, {unit: {is: {
+          facilityId, isActive: true, OR: [{hierarchyRole: null}, {hierarchyRole: {not: "STAGED"}}],
+        }}}],
+      },
+      select: {id: true, unitId: true},
+      orderBy: {id: "asc"},
+    }),
+    client.unit.findMany({
+      where: {facilityId, isActive: true, departmentResponsibilities: {some: {departmentId}}},
+      select: {id: true, hierarchyRole: true, parentUnitId: true},
+      orderBy: {id: "asc"},
+    }),
+  ]);
+  if (!replacement) throw new Error("The approved Calendar period is unavailable. Review the saved decision.");
+  return projectCalendarDay({
+    serviceDateKey: operationalDateKey, approval, ordinary, replacement: mapCycleRow(replacement), spaces,
+    units: units.filter(isActionableDepartmentUnit),
+    historical: operationalDateKey < toServiceDateKey(getFacilityServiceDate(approval.timezone)),
+  });
 }
 
 /** Published KEY_TIME + PERIOD set for Key Time materialization and hierarchy context. */

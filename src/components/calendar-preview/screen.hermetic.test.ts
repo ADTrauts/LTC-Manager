@@ -20,7 +20,7 @@ const place: PlaceComparison = {
   ordinary, alternative: null, ordinaryChoices: [ordinaryPeriod], alternativeChoices: [shortPeriod], staffingChanges: [],
 };
 const result: ComponentProps<typeof CalendarPreviewScreen>["result"] = {
-  status: "ready", date, timezone: "America/New_York", departmentName: "Dining", minDate: "2026-12-04",
+  approval: null, status: "ready", date, timezone: "America/New_York", departmentName: "Dining", minDate: "2026-12-04",
   occurrences: [{ id: "winter", revision: 2, label: "Winter observance" }],
   comparison: { status: "ordinary", reason: null, issues: [], notices: ["Operator-restricted sources stay with their owner."],
     departmentKeyTimes: [{id: "rounds", label: "Handoff", dueLocal: "15:00", stableKey: "handoff", version: 1, spaceId: null}], places: [place] },

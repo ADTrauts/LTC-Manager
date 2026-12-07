@@ -1,7 +1,13 @@
 import type { OfflineRuntimeBundle } from "./types";
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time/service-date";
 
 export function isBundleExpired(bundle: OfflineRuntimeBundle, now = new Date()): boolean {
-  return new Date(bundle.offlineAuthorizedUntil).getTime() <= now.getTime();
+  const until = Date.parse(bundle.offlineAuthorizedUntil);
+  if (!Number.isFinite(until) || until <= now.getTime()) return true;
+  // Never display the previous facility day's approved plan as today's work.
+  // Older Unit bundles did not carry a zone and still use the original lease.
+  return Boolean(bundle.facilityTimezone) &&
+    bundle.operationalDate !== toServiceDateKey(getFacilityServiceDate(bundle.facilityTimezone, now));
 }
 
 export function bundleMatchesScope(input: {

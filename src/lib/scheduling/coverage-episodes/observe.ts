@@ -10,7 +10,9 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
-import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
+import { publishedCycleWindow } from "@/lib/operational-cycles/calendar-day";
+import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
+import { coverageForCalendarDay, coveragePeriodsAtRoom } from "../coverage-expectations/calendar-coverage";
 import {
   calledOffShiftExcludesAssignment,
   previousServiceDateKey,
@@ -28,9 +30,7 @@ import {
   resolveCoverageExpectationsForLocation,
   selectRuntimeCoverageTemplates,
   type CoverageAssignmentActual,
-  type CoverageCycleRef,
   type CoverageExpectationItemInput,
-  type CoverageTemplateVersionRow,
 } from "@/lib/scheduling/coverage-expectations";
 import type { CanonicalCoverageState } from "@/lib/scheduling/coverage-expectations/types";
 
@@ -135,44 +135,15 @@ export async function loadCoverageSlotSnapshot(
     }),
   ]);
 
-  const runtimeTemplates = selectRuntimeCoverageTemplates(
-    templateRows.map((row) => ({
-      id: row.id,
-      stableKey: row.stableKey,
-      version: row.version,
-      status: row.status,
-      isActive: row.isActive,
-      effectiveFrom: row.effectiveFrom,
-      effectiveTo: row.effectiveTo,
-      items: row.items.map((item) => ({
-        id: item.id,
-        roleKey: item.roleKey,
-        roleLabel: item.roleLabel,
-        requiredCount: item.requiredCount,
-        unitId: item.unitId,
-        spaceId: item.spaceId,
-        applicableOperationalCycleStableKeys: item.applicableOperationalCycleStableKeys,
-      })),
-    })) as CoverageTemplateVersionRow[],
-    input.serviceDateKey,
+  const runtimeTemplates = coverageForCalendarDay(
+    selectRuntimeCoverageTemplates(templateRows, input.serviceDateKey), templateRows, cycles,
   );
   const items: CoverageExpectationItemInput[] = flattenCoverageTemplateItems(runtimeTemplates);
-  const cycleRefs: CoverageCycleRef[] = cycles
-    .filter((cycle) => cycle.nodeKind === "PERIOD")
-    .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
+  const cycleTree = buildCyclesByStableKey(cycles);
   const cycleWindows = new Map<string, { startsAt: Date | null; endsAt: Date | null; label: string }>();
   for (const cycle of cycles) {
     if (cycle.nodeKind !== "PERIOD") continue;
-    const window =
-      cycle.startLocal && cycle.endLocal
-        ? resolveCycleWindowInstants({
-            operationalDateKey: input.serviceDateKey,
-            startLocal: cycle.startLocal,
-            endLocal: cycle.endLocal,
-            overnight: cycle.overnight,
-            facilityTimezone: facility?.timezone,
-          })
-        : null;
+    const window = publishedCycleWindow(cycle, input.serviceDateKey, facility?.timezone);
     cycleWindows.set(cycle.stableKey, {
       startsAt: window?.startsAt ?? null,
       endsAt: window?.endsAt ?? null,
@@ -225,7 +196,7 @@ export async function loadCoverageSlotSnapshot(
         spaceId: space.id,
         unitId: space.unitId,
       },
-      cycles: cycleRefs,
+      cycles: coveragePeriodsAtRoom(cycleTree, space.id, space.unitId),
     });
     const evaluated = evaluateCoverageSlots({
       expectations,

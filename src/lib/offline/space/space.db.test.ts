@@ -243,3 +243,78 @@ test("space SQL: lost batch response returns Key Point and Assignment receipts a
     await db.user.update({ where: { id: f.session.uid }, data: { sessionVersion: { increment: 1 } } });
     assert.equal((await syncSpace(db, f.session, [actual], f.device, true))[0].status, "blocked");
 }));
+
+test("Space replay never prepares a missing Key Point and retries keep a single conflict receipt", { skip }, () => run(async db => {
+    const f = await fixture(db), p = await f.prepare(), cmd = f.command(p.bundle, "KEY_TIME_ACTUAL");
+    // Simulate an absent target only in this synthetic facility. The publication
+    // would prepare it again if replay incorrectly used the issuance path.
+    await db.operationalCycleKeyTimeDayExpectation.delete({ where: { id: cmd.target } });
+    const outcome = await syncSpace(db, f.session, [cmd], f.device);
+    assert.equal(outcome[0].status, "conflict");
+    assert.deepEqual(await syncSpace(db, f.session, [cmd], f.device), outcome);
+    assert.equal(await db.offlineSyncReceipt.count({ where: { issuanceId: p.bundle.issuanceId } }), 1);
+    assert.equal(await db.operationalCycleKeyTimeDayExpectation.count({ where: { facilityId: f.facilityId } }), 0);
+    assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId: f.facilityId } }), 0);
+}));
+
+test("Reopening a board invalidates an old Space baseline but employees can prepare a fresh one", { skip }, () => run(async db => {
+    const f = await fixture(db), p = await f.prepare(), cmd = f.command(p.bundle);
+    await db.operationalAssignmentPlan.update({
+        where: { id: f.plan.id },
+        data: { status: "REOPENED", reopenedAt: new Date(), reopenedByUserId: f.people.manager.userId },
+    });
+    assert.equal((await syncSpace(db, f.session, [cmd], f.device))[0].status, "conflict");
+    const refreshed = await f.prepare();
+    assert.notEqual(f.command(refreshed.bundle).baseline, cmd.baseline);
+    await db.operationalAssignmentPlan.update({
+        where: { id: f.plan.id }, data: { status: "CONFIRMED", confirmedAt: new Date() },
+    });
+    assert.equal((await syncSpace(db, f.session, [{ ...cmd, id: randomUUID() }], f.device))[0].status, "conflict");
+    assert.equal(await db.operationalAssignment.count({ where: { facilityId: f.facilityId, status: "COMPLETED" } }), 0);
+}));
+
+test("An expired Space action cannot create yesterday's missing Key Point under today's assignment", { skip }, t => run(async db => {
+    const f = await fixture(db), p = await f.prepare(), cmd = f.command(p.bundle, "KEY_TIME_ACTUAL");
+    await db.operationalCycleKeyTimeDayExpectation.delete({ where: { id: cmd.target } });
+    const tomorrow = Date.now() + 86400000;
+    const serviceDate = getFacilityServiceDate(p.bundle.timezone, new Date(tomorrow));
+    const plan = await db.operationalAssignmentPlan.create({ data: {
+        facilityId: f.facilityId, departmentId: f.scope.departmentId, serviceDate,
+        status: "CONFIRMED", confirmedAt: new Date(), confirmedByUserId: f.people.manager.userId,
+    } });
+    await db.operationalAssignment.create({ data: {
+        facilityId: f.facilityId, departmentId: f.scope.departmentId, serviceDate, planId: plan.id,
+        employeeId: f.people.worker.employeeId, unitId: f.unitId, roleKey: "SERVER", roleLabel: "Server", status: "ACTIVE",
+        locations: { create: { unitId: f.unitId, unitSpaceId: f.spaceId } },
+    } });
+    t.mock.timers.enable({ apis: ["Date"], now: tomorrow });
+    const proof = credentialProof(`user:${f.session.uid}`, 0);
+    const session = { ...f.session, exp: Math.floor(tomorrow / 1000) + 3600 };
+    const replay = () => syncSpace(db, session, [cmd], f.device, false, true, proof);
+    const outcome = await replay();
+    assert.equal(outcome[0].status, "blocked", JSON.stringify(outcome));
+    assert.match(outcome[0].message, /service date/);
+    assert.deepEqual(await replay(), outcome);
+    const { materializeKeyTimeDayExpectations } = await import("@/lib/operational-cycles/materialize-key-time-day-expectations");
+    const past = await materializeKeyTimeDayExpectations({
+        facilityId: f.facilityId, departmentId: f.scope.departmentId,
+        operationalDateKey: p.bundle.operationalDate, now: new Date(tomorrow), createIfMissing: true,
+    }, db);
+    assert.equal(past.created, 0);
+    assert.equal(await db.operationalCycleKeyTimeDayExpectation.count({ where: { facilityId: f.facilityId } }), 0);
+    assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId: f.facilityId } }), 0);
+    assert.equal(await db.offlineSyncReceipt.count({ where: { issuanceId: p.bundle.issuanceId } }), 0);
+}));
+
+test("Space replay requires live Department membership even with a matching issued revision", { skip }, () => run(async db => {
+    const f = await fixture(db), p = await f.prepare(), cmd = f.command(p.bundle, "KEY_TIME_ACTUAL");
+    const worker = f.people.worker.employeeId;
+    await db.employee.update({
+        where: { id: worker },
+        data: { primaryDepartmentId: null, employeeDepartments: { deleteMany: { departmentId: f.scope.departmentId } } },
+    });
+    const [result] = await syncSpace(db, f.session, [cmd], f.device);
+    assert.equal(result.status, "blocked", JSON.stringify(result));
+    assert.equal(await db.offlineSyncReceipt.count({ where: { issuanceId: p.bundle.issuanceId } }), 0);
+    assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId: f.facilityId } }), 0);
+}));

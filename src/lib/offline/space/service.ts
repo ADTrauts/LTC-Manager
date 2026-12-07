@@ -10,7 +10,8 @@ import { resolveSpaceWorkspaceViewer } from "@/lib/unit-workspace/space";
 import { loadFrontlineEmployeeAssignments } from "@/lib/employee-runtime-flow/load-assignments";
 import { transitionAssignment } from "@/lib/scheduling/operational-assignments/lifecycle";
 import { processNotificationOutboxAfterCommit } from "@/lib/notifications/live-publishers";
-import { materializeKeyTimeDayExpectations } from "@/lib/operational-cycles/materialize-key-time-day-expectations";
+import { loadGoverningActivations } from "@/lib/calendar-activation/governing";
+import { prepareCurrentKeyTimeDayExpectations } from "@/lib/operational-cycles/materialize-key-time-day-expectations";
 import { completeKeyTimeDayExpectation } from "@/lib/operational-cycles/key-time-day-actions";
 import { loadPublishedCyclesWithKeyTimesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { facilityLocalDateToServiceDate, getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
@@ -69,6 +70,10 @@ export async function authorize(tx: Tx, s: FacilitySession, scope: SpaceScope, d
     const operationalDate = dateKey || currentDate;
     const assignmentDate = facilityLocalDateToServiceDate(currentDate);
     await tx.$queryRaw `SELECT "id" FROM "OperationalAssignmentPlan" WHERE "facilityId"=${s.facilityId} AND "departmentId"=${scope.departmentId} AND "serviceDate"=${assignmentDate} FOR SHARE`;
+    const board = await tx.operationalAssignmentPlan.findUnique({
+        where: { facilityId_departmentId_serviceDate: { facilityId: s.facilityId, departmentId: scope.departmentId, serviceDate: assignmentDate } },
+        select: { id: true, confirmedAt: true, reopenedAt: true, closedAt: true, lastChangedAt: true, updatedAt: true },
+    });
     await tx.$queryRaw `SELECT "id" FROM "OperationalAssignment" WHERE "employeeId"=${employee.id} AND "serviceDate"=${assignmentDate} FOR SHARE`;
     const loaded = await loadFrontlineEmployeeAssignments({ client: tx, employeeId: employee.id, facilityId: s.facilityId, departmentId: scope.departmentId, serviceDate: assignmentDate, now });
     const assignment = (completedAssignmentId ? loaded.day.find(row => row.id === completedAssignmentId && row.status === "COMPLETED") : null) ?? loaded.current;
@@ -104,8 +109,12 @@ export async function authorize(tx: Tx, s: FacilitySession, scope: SpaceScope, d
         assignment,
         assignmentFitsDevice: assignment.scopeKind !== "SPACES" ||
             (loaded.locationsByAssignmentId.get(assignment.id) ?? []).every(row => row.unitId === scope.unitId),
+        currentDate,
+        assignedSpaces: (loaded.locationsByAssignmentId.get(assignment.id) ?? []).map(row => row.unitSpaceId),
         assignmentDigest: digest({
             assignment,
+            board,
+            operationalDate,
             timezone: facility.timezone,
             responsibilityId: responsibility.id,
             spaceId: scope.spaceId,
@@ -117,17 +126,38 @@ export async function authorize(tx: Tx, s: FacilitySession, scope: SpaceScope, d
         until,
     };
 }
-async function catalog(tx: Tx, s: FacilitySession, scope: SpaceScope, device: Device, now: Date, dateKey?: string, completedAssignmentId?: string) {
-    const context = await authorize(tx, s, scope, device, now, dateKey, completedAssignmentId);
+type CatalogMode = { kind: "prepare" } | { kind: "replay"; date: string; completedAssignmentId?: string };
+async function catalog(tx: Tx, s: FacilitySession, scope: SpaceScope, device: Device, now: Date, mode: CatalogMode) {
+    const replay = mode.kind === "replay" ? mode : null;
+    const context = await authorize(tx, s, scope, device, now, replay?.date, replay?.completedAssignmentId);
+    if (replay && context.currentDate !== replay.date)
+        fail("This offline action belongs to another service date. Review it online.");
+    const approvals = await loadGoverningActivations(tx, {
+        facilityId: scope.facilityId, departmentId: scope.departmentId, serviceDateKey: context.operationalDate,
+    });
+    // Completing the Assignment can cover more than this Space. Hash the exact
+    // governing revisions without giving frontline staff manager-only reasons.
+    const decisions = approvals.filter(({ place }) => place.kind === "UNIT"
+        ? place.id === scope.unitId
+        : context.assignment.scopeKind === "SPACES"
+            ? context.assignedSpaces.includes(place.id)
+            : place.unitId === scope.unitId).map(({ id }) => id).sort();
+    const baseline = digest({ assignment: context.assignmentDigest, decisions });
     const cycles = await loadPublishedCyclesWithKeyTimesForDate(s.facilityId, scope.departmentId, context.operationalDate, tx);
-    await materializeKeyTimeDayExpectations({ facilityId: s.facilityId, departmentId: scope.departmentId, operationalDateKey: context.operationalDate, now, createIfMissing: true }, tx);
+    // Only an explicit preparation may fill missing expectations. A reconnect
+    // compares the issued target with stored facts, even for the current day.
+    if (mode.kind === "prepare") {
+        await prepareCurrentKeyTimeDayExpectations({
+            facilityId: s.facilityId, departmentId: scope.departmentId, operationalDateKey: context.operationalDate, now: new Date(),
+        }, tx);
+    }
     const keys = await tx.operationalCycleKeyTimeDayExpectation.findMany({ where: { facilityId: s.facilityId, departmentId: scope.departmentId, spaceId: scope.spaceId, serviceDate: facilityLocalDateToServiceDate(context.operationalDate) }, orderBy: { id: "asc" } });
     for (const k of keys)
         await tx.$queryRaw `SELECT "id" FROM "OperationalCycleKeyTimeDayExpectation" WHERE "id"=${k.id} FOR UPDATE`;
     const targets: Target[] = [{ kind: "ASSIGNMENT", id: context.assignment.id,
         label: `Complete Assignment — ${context.assignment.roleLabel} — ${context.assignment.locationLabels?.join(", ") || context.assignment.unitName || context.space.name}`,
         instructions: context.assignment.notes ?? null,
-        baseline: digest({ assignment: context.assignmentDigest, instructions: context.assignment.notes ?? null }),
+        baseline: digest({ assignment: baseline, instructions: context.assignment.notes ?? null }),
         completed: context.assignment.status === "COMPLETED", available: context.assignment.status !== "COMPLETED" && context.assignmentFitsDevice,
         unavailableReason: context.assignmentFitsDevice ? undefined : "This Assignment includes places outside this device's Neighborhood. Review and complete the whole Assignment online." }];
     const keyRows = new Map<string, typeof keys[number]>();
@@ -138,7 +168,7 @@ async function catalog(tx: Tx, s: FacilitySession, scope: SpaceScope, device: De
             continue;
         const [actuals, adjustments] = await Promise.all([tx.operationalCycleKeyPointActual.findMany({ where: { cycleId: k.cycleId, spaceId: k.spaceId, serviceDate: k.serviceDate }, orderBy: { recordedAt: "asc" } }), tx.operationalCycleTimingAdjustment.findMany({ where: { cycleId: k.cycleId, serviceDate: k.serviceDate }, orderBy: { recordedAt: "desc" }, take: 1 })]);
         keyRows.set(k.id, k);
-        targets.push({ kind: "KEY_TIME_ACTUAL", id: k.id, label: `${k.displayPath} — ${adjustments[0]?.adjustedDueLocal || k.adjustedDueLocal || k.configuredDueLocal}`, baseline: digest({ cycleId: k.cycleId, version: k.cycleVersion, spaceId: k.spaceId, configured: k.configuredDueLocal, adjusted: k.adjustedDueLocal, timingAdjustmentId: adjustments[0]?.id || null, tracking: tracking.occurrenceTracking, assignment: context.assignmentDigest }), completed: actuals.length > 0, available: true });
+        targets.push({ kind: "KEY_TIME_ACTUAL", id: k.id, label: `${k.displayPath} — ${adjustments[0]?.adjustedDueLocal || k.adjustedDueLocal || k.configuredDueLocal}`, baseline: digest({ cycleId: k.cycleId, version: k.cycleVersion, spaceId: k.spaceId, configured: k.configuredDueLocal, adjusted: k.adjustedDueLocal, timingAdjustmentId: adjustments[0]?.id || null, tracking: tracking.occurrenceTracking, assignment: baseline }), completed: actuals.length > 0, available: true });
     }
     if (targets.filter(t => t.kind === "KEY_TIME_ACTUAL").length > LIMITS.targets)
         fail("Offline target limit exceeded. Narrow the published scope.");
@@ -153,14 +183,15 @@ function aad(row: Pick<OfflineBundleIssuance, "id" | "spaceScope" | "sessionVers
 const options = { timeout: 30000, maxWait: 30000 };
 export async function prepareSpace(db: PrismaClient, s: FacilitySession, scope: SpaceScope, device: Device) {
     return importTransaction(db, async (tx) => {
-        const now = new Date(), c = await catalog(tx, s, scope, device, now);
+        const now = new Date(), c = await catalog(tx, s, scope, device, now, { kind: "prepare" });
         const row = await tx.offlineBundleIssuance.create({ data: { facilityId: s.facilityId, unitId: scope.unitId, actorUserId: sessionUserIdForFk(s), actorEmployeeId: s.authKind === "employee" ? s.uid : null, actorRole: s.role, authMethod: s.authMethod, deviceFacilityId: s.facilityId, deviceBoundUnitId: device.unitId, sessionVersion: s.sessionVersion!, bundleVersion: PROTOCOL, serverRevision: digest(c.targets), offlineAuthorizedUntil: new Date(c.until), spaceScope: json({ ...scope, operationalDate: c.operationalDate }), recoveryAfter: now } });
         const bundle: SpaceBundle = { protocol: PROTOCOL, issuanceId: row.id, scope, actorRef: actorRefForSession(s), sessionVersion: s.sessionVersion!, operationalDate: c.operationalDate, issuedAt: now.toISOString(), expiresAt: new Date(c.until).toISOString(), label: c.space.name, timezone: c.facility.timezone, targets: c.targets, reviewDigest: digest({ scope, targets: c.targets, issuedAt: now.toISOString() }) };
         if (Buffer.byteLength(JSON.stringify(bundle)) > LIMITS.bundleBytes)
             fail("Offline bundle exceeds 512 KiB.");
         const key = randomBytes(32);
         await tx.offlineBundleIssuance.update({ where: { id: row.id }, data: { spaceManifest: json(bundle), recoveryKeyEnvelope: json(escrowKey(key, aad(row))) } });
-        await authorize(tx, s, scope, device, new Date());
+        const final = await authorize(tx, s, scope, device, new Date());
+        if (final.currentDate !== c.operationalDate) fail("The service date changed during preparation. Prepare again.");
         return { bundle, key: key.toString("base64") };
     }, options);
 }
@@ -227,7 +258,7 @@ export async function syncSpace(db: PrismaClient, s: FacilitySession, commands: 
                     fail("Expired intent requires fresh same-actor online authentication and explicit review.");
                 if (new Date(cmd.occurredAt).getTime() < +issuance.issuedAt - 60000 || new Date(cmd.occurredAt).getTime() > +issuance.offlineAuthorizedUntil || new Date(cmd.occurredAt).getTime() > Date.now() + 60000)
                     fail("Claimed occurrence time is outside the authorized interval; review online.");
-                const live = await catalog(tx, s, bundle.scope, device, new Date(), bundle.operationalDate, completedAssignmentId);
+                const live = await catalog(tx, s, bundle.scope, device, new Date(), { kind: "replay", date: bundle.operationalDate, completedAssignmentId });
                 const current = live.targets.find(t => t.id === cmd.target && t.kind === cmd.kind);
                 let outcome: Outcome;
                 if (!current || !current.available || current.baseline !== cmd.baseline || s.sessionVersion !== issuance.sessionVersion)
@@ -252,7 +283,8 @@ export async function syncSpace(db: PrismaClient, s: FacilitySession, commands: 
                 }
                 if (outcome.status === "conflict")
                     await tx.offlineConflict.create({ data: { facilityId: s.facilityId, unitId: bundle.scope.unitId, clientCommandId: cmd.id, conflictCategory: "AUTHORITATIVE_STATE_CHANGED", commandPayload: json(cmd), authoritativeState: json({ target: current || null }), reasonCode: outcome.message } });
-                await authorize(tx, s, bundle.scope, device, new Date(), bundle.operationalDate, completedAssignmentId);
+                const final = await authorize(tx, s, bundle.scope, device, new Date(), bundle.operationalDate, completedAssignmentId);
+                if (final.currentDate !== bundle.operationalDate) fail("The service date changed during sync. Review online.");
                 await tx.offlineSyncReceipt.create({ data: { facilityId: s.facilityId, unitId: bundle.scope.unitId, clientCommandId: cmd.id, commandType: `space/1:${cmd.kind}`, actorUserId: sessionUserIdForFk(s), actorEmployeeId: s.authKind === "employee" ? s.uid : null, sessionVersion: s.sessionVersion!, deviceBoundUnitId: device.unitId, resultCategory: outcome.status === "conflict" ? "CONFLICT_REVIEW_REQUIRED" : "ACCEPTED", reasonCode: outcome.message, locallyRecordedAt: new Date(cmd.occurredAt), serverAcceptedAt: outcome.status === "conflict" ? null : new Date(), issuanceId: issuance.id, intentDigest: intent, authoritativeRecordId: outcome.recordId || null, outcome: json(outcome) } });
                 return outcome;
             }, options));

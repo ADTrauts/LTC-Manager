@@ -115,6 +115,7 @@ export function mapReviewAttachmentSegments(
 export function mapReviewEvidenceRecords(
   evidence: Array<{
     id: string;
+    departmentId: string;
     requirementKey: string;
     logRequirementKey: string | null;
     status: ReviewEvidenceRecordFact["status"];
@@ -135,6 +136,7 @@ export function mapReviewEvidenceRecords(
     const numeric = row.values.find((value) => value.valueNumber != null);
     return {
       id: row.id,
+      departmentId: row.departmentId,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
       status: row.status,
@@ -203,6 +205,7 @@ export function mapReviewAssignments(
 export function mapReviewCoverageTemplates(
   templates: Array<{
     id: string;
+    departmentId?: string;
     stableKey: string;
     version: number;
     status: ReviewCoverageTemplateFact["status"];
@@ -214,6 +217,7 @@ export function mapReviewCoverageTemplates(
 ): ReviewCoverageTemplateFact[] {
   return templates.map((row) => ({
     id: row.id,
+    departmentId: row.departmentId,
     stableKey: row.stableKey,
     version: row.version,
     status: row.status,

@@ -122,6 +122,9 @@ export function CalendarPreviewScreen({ result, query, path }: {
         <p className="text-sm text-zinc-600">{result.departmentName}</p>
         <h1 className="text-2xl font-semibold tracking-tight">Calendar preview</h1>
         <p className="mt-1 text-sm text-zinc-600">Compare published hours and staffing for a future facility date. The preview leaves operations unchanged.</p>
+        {result.approval?.active && <a href="#operating-decision" className="mt-2 block font-medium underline">
+          {result.approval.history[0]?.action === "REVIEW_REQUIRED" ? "The observance changed. Review the prepared plan." : "View the approved operating change for this date"}
+        </a>}
       </header>
       <form method="get" action={path} className="flex flex-wrap items-end gap-3">
         <label className="text-sm font-medium">Facility date
@@ -148,10 +151,10 @@ export function CalendarPreviewScreen({ result, query, path }: {
               ))}
             </ul>
           </>
-        ) : <p className="text-sm">Ordinary day · no published facility observances.</p>}
+        ) : <p className="text-sm">{result.approval?.active ? "No published observance remains. The saved Department decision still applies." : "Ordinary day · no published facility observances."}</p>}
       </section>
       <section aria-label="Comparison result" className="space-y-3">
-        <h2 className="text-lg font-semibold">{statusLabel[comparison.status]}</h2>
+        <h2 className="text-lg font-semibold">{result.approval?.active && comparison.status === "ordinary" ? "Ordinary hours before the approved change" : statusLabel[comparison.status]}</h2>
         {comparison.reason && <><p className="text-sm"><strong>Comparison source</strong> · {comparison.reason}</p><LocalExplanation /></>}
         {comparison.notices.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{comparison.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
         {comparison.issues.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{comparison.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}

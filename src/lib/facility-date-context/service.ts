@@ -1,5 +1,6 @@
 import { Prisma, type FacilityDateAction, type FacilityDateStatus, type PrismaClient } from "@prisma/client";
 
+import { reconcileCalendarSource } from "@/lib/calendar-activation/source-change";
 import { lockFacilityForAdministratorChange, resolveCurrentInternalFacilityRole } from "@/lib/facility-access";
 import { FACILITY_OPERATIONS_PAUSED_MESSAGE, facilityOperationsAreSuspended } from "@/lib/facility-operations-suspension";
 import { resolveFacilityTimezone } from "@/lib/operational-time/resolve-facility-timezone";
@@ -230,6 +231,11 @@ export async function changeObservance(db: PrismaClient, input: Change) {
       },
       select: revisionFields,
     });
+    if (previous && (action === "CORRECT" || action === "CANCEL")) {
+      await reconcileCalendarSource(tx, {
+        facilityId, occurrenceId, actorUserId, number, action, recordedAt: basis.recordedAt,
+      });
+    }
     return revisionView(row);
   }, { isolationLevel: "ReadCommitted" });
 }

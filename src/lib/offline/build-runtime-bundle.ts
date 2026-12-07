@@ -52,6 +52,7 @@ import {
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import { resolveUnitEvidenceRequirements } from "@/lib/operational-evidence/load-runtime-evidence";
 import { loadEmployeeAssignmentOfflineContext } from "@/lib/scheduling/operational-assignments/load-employee-assignments";
+import { calendarRevisionSuffix } from "./calendar-revision";
 import { actorRefForSession, resolveMilestoneActor } from "./resolve-milestone-actor";
 import {
   OFFLINE_BUNDLE_LEASE_HOURS,
@@ -377,6 +378,11 @@ export async function buildRuntimeBundle(
     runtimeMealTimes[0]?.updatedAt ?? unit.updatedAt,
   );
 
+  const approvalIds = timingCycles.flatMap(cycle =>
+    cycle.calendarApproval && (
+      cycle.unitIds.includes(unit.id) || unit.childSpaces.some(space => cycle.spaceIds.includes(space.id))
+    ) ? [cycle.calendarApproval.id] : [],
+  );
   const serverRevision = computeServerRevision({
     unitUpdatedAt: unit.updatedAt,
     mealTimesUpdatedAt,
@@ -386,7 +392,7 @@ export async function buildRuntimeBundle(
       mealServiceReadyAt: e.mealServiceReadyAt,
       mealServiceStartedAt: e.mealServiceStartedAt,
     })),
-  });
+  }) + calendarRevisionSuffix(approvalIds);
 
   const issuedAt = now;
   const offlineAuthorizedUntil = new Date(
@@ -403,11 +409,9 @@ export async function buildRuntimeBundle(
     null as ReturnType<typeof resolveOperationalCycle> | null;
 
   if (isDepartmentOperationalCyclesEnabled(dietary.key) || isDepartmentJobFlowEnabled(dietary.key)) {
-    const cycles = await loadPublishedCyclesForDate(
-      input.session.facilityId,
-      dietary.id,
-      serviceDateKey,
-    );
+    const cycles = includeMealMilestones
+      ? timingCycles.filter(cycle => cycle.nodeKind !== "KEY_TIME")
+      : await loadPublishedCyclesForDate(input.session.facilityId, dietary.id, serviceDateKey, client);
     resolvedCycle = resolveOperationalCycle({
       cycles,
       now,

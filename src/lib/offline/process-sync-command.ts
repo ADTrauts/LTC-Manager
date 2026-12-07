@@ -13,7 +13,11 @@ import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { prisma as defaultPrisma } from "@/lib/prisma";
 import { routeDietaryMealTiming } from "@/lib/dietary/route-meal-timing";
 
-import { resolveMilestoneActor } from "./resolve-milestone-actor";
+import { loadGoverningActivations } from "@/lib/calendar-activation/governing";
+import { getFacilityServiceDate, loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
+import { evaluateServeryMilestoneAccess } from "@/lib/servery";
+import { calendarRevisionSuffix } from "./calendar-revision";
+import { actorRefForSession, resolveMilestoneActor } from "./resolve-milestone-actor";
 import type {
   OfflineCommandEnvelope,
   OfflineConflictCategory,
@@ -140,9 +144,56 @@ export async function processSyncCommand(
     };
   }
 
+  // Accepted receipts above remain idempotent across midnight. New actions
+  // may never borrow today's checkpoint for an earlier tablet snapshot.
+  const timezone = await loadFacilityTimezone(client, command.facilityId);
+  const serviceDateKey = toServiceDateKey(getFacilityServiceDate(timezone, now));
+  if (command.operationalDate !== serviceDateKey ||
+      toServiceDateKey(getFacilityServiceDate(timezone, occurredAt)) !== serviceDateKey) {
+    return reject(command.clientCommandId, "SERVICE_DATE_CHANGED");
+  }
+  const department = await client.department.findFirst({
+    where: { id: command.departmentId, facilityId: command.facilityId, key: "DIETARY", isActive: true },
+    select: { id: true },
+  });
+  if (!department || command.actorRef !== actorRefForSession(input.session)) {
+    return reject(command.clientCommandId, "OFFLINE_SCOPE_CHANGED");
+  }
+  const access = await evaluateServeryMilestoneAccess({
+    facilityId: command.facilityId, unitId: command.unitId, action: "RECORD", actor,
+    deviceBoundUnitId: input.deviceBoundUnitId,
+  }, client);
+  if (!access.ok) return reject(command.clientCommandId, access.reason);
+  const decisions = await loadGoverningActivations(client, {
+    facilityId: command.facilityId, departmentId: department.id, serviceDateKey,
+  });
+  const suffix = calendarRevisionSuffix(decisions.filter(({ place }) =>
+    (place.kind === "UNIT" ? place.id : place.unitId) === command.unitId,
+  ).map(({ id }) => id));
+  if (suffix || command.expectedServerRevision.includes(".cal.")) {
+    if (!suffix || !command.expectedServerRevision.endsWith(suffix) ||
+        command.bundleVersion !== serviceDateKey + ":" + command.expectedServerRevision) {
+      return reject(command.clientCommandId, "CALENDAR_DECISION_CHANGED");
+    }
+    const issued = await client.offlineBundleIssuance.findFirst({
+      where: {
+        facilityId: command.facilityId, unitId: command.unitId,
+        deviceFacilityId: input.deviceFacilityId, deviceBoundUnitId: input.deviceBoundUnitId,
+        actorUserId: actor.userId, actorEmployeeId: actor.employeeId,
+        sessionVersion: input.session.sessionVersion ?? 0,
+        bundleVersion: command.bundleVersion, serverRevision: command.expectedServerRevision,
+        issuedAt: { lte: new Date(occurredAt.getTime() + 60000) }, offlineAuthorizedUntil: { gte: occurredAt },
+      },
+      select: { id: true },
+    });
+    if (!issued) return reject(command.clientCommandId, "OFFLINE_SCOPE_CHANGED");
+  }
+
   const result = await routeDietaryMealTiming(
     {
       facilityId: input.session.facilityId,
+      departmentId: department.id,
+      serviceDateKey,
       unitId: command.unitId,
       mealType: command.mealType,
       eventType,

@@ -3,6 +3,8 @@ export type TemplateItemView = {
   cycleStableKey?: string | null;
   cycleStartsAt?: string | null;
   cycleEndsAt?: string | null;
+  /** Source zone on a calendar-approved period with explicit Coverage clocks. */
+  governingTimezone?: string;
   /** Responsible Spaces where this published need applies for this Period. */
   applicableSpaceIds?: readonly string[];
   id: string;

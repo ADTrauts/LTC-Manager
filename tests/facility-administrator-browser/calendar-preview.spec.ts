@@ -141,9 +141,27 @@ test("calendar preview @ci-gate: the partner module observes current operator sc
     await expect(page.getByRole("button", { name: /Choose Facility observance/ })).toBeVisible();
     await expect(page.getByText(/Retail lunch · 10:00 AM/)).toBeVisible();
     await expect(page.getByText(/Resident lunch/)).toHaveCount(0);
+    await page.getByRole("button", {name:/Choose Facility observance/}).click();
+    const counter = page.getByRole("article").filter({hasText:"Retail counter"});
+    await counter.getByLabel("Ordinary Cycle to replace").selectOption(fx.ordinary.id);
+    await counter.getByLabel("Alternative Cycle", {exact:true}).selectOption(fx.alternate.id);
+    await counter.getByLabel("Reason for this comparison").fill("Private vendor note");
+    await counter.getByRole("button",{name:"Compare at Retail counter"}).click();
+    const decision = page.getByRole("region",{name:"Operating decision"});
+    await decision.getByLabel("Reason for the decision").fill("Operator approved a shorter lunch");
+    await decision.getByRole("button",{name:"Approve for this date"}).click();
+    await expect(decision.getByRole("heading",{name:"Approved",exact:true})).toBeVisible();
+    const saved = await db.departmentCalendarDecision.findFirstOrThrow({where:{facilityId,departmentId}});
+    expect(saved.operatorPeriodId).toBe(operator.id);
     await db.facilityPartnerRoleCeilingPeriod.updateMany({ where: {
       facilityPartnerOrganizationId: partnership.id,
     }, data: { maxPartnerRole: "PARTNER_OPERATOR" } });
+    await decision.getByLabel("Reason for the decision").fill("Attempt after role change");
+    await decision.getByRole("button",{name:"Restore ordinary operation"}).click();
+    // A revoked viewer loses the entire page, including the private history.
+    await expect(decision).toHaveCount(0);
+    await expect(page.getByText("Operator approved a shorter lunch")).toHaveCount(0);
+    expect(await db.departmentCalendarDecision.findMany({where:{facilityId,departmentId}})).toEqual([saved]);
     await page.reload();
     await expect(page.getByRole("heading", { name: "Calendar preview", exact: true })).toHaveCount(0);
     await expect(page.getByText(/Retail lunch/)).toHaveCount(0);
@@ -151,4 +169,50 @@ test("calendar preview @ci-gate: the partner module observes current operator sc
   } finally {
     await db.$disconnect();
   }
+});
+
+test("calendar approval @ci-gate: a separate decision survives reload, excludes the private note and can be withdrawn", async ({page,baseURL})=>{
+  const db=localPreviewDatabase(baseURL);
+  try {
+    const f=await createCalendarPreviewFixture(db);
+    const login=await page.request.post("/api/auth/login",{data:{email:f.session.email,password:f.password}});
+    expect(login.status()).toBe(200);
+    const note=randomUUID();
+    const reason="Early retail close on the facility observance";
+    let leaked=false;
+    page.on("request",request=>{
+      if([request.url().split("#")[0],request.postData()??"",request.headers().referer??""].some(value=>parameterContainsMarker(value,note))) leaked=true;
+    });
+    const path="/build/departments/"+f.departmentId+"/calendar-preview?date="+f.dateKey;
+    await page.goto(path);
+    await page.getByRole("button",{name:/Choose Facility observance/}).click();
+    const retail=page.getByRole("article").filter({hasText:"Retail counter"});
+    await retail.getByLabel("Ordinary Cycle to replace").selectOption(f.ordinary.id);
+    await retail.getByLabel("Alternative Cycle",{exact:true}).selectOption(f.alternate.id);
+    await retail.getByLabel("Reason for this comparison").fill(note);
+    await retail.getByRole("button",{name:"Compare at Retail counter"}).click();
+    const decision=page.getByRole("region",{name:"Operating decision"});
+    await expect(decision.getByLabel("Reason for the decision")).toHaveValue("");
+    const where={facilityId:f.facilityId,departmentId:f.departmentId};
+    expect(await db.departmentCalendarDecision.count({where})).toBe(0);
+    const before=await calendarPreviewOperationalState(db,f);
+    await decision.getByLabel("Reason for the decision").fill(reason);
+    await decision.getByRole("button",{name:"Approve for this date"}).click();
+    await expect(decision.getByRole("heading",{name:"Approved",exact:true})).toBeVisible();
+    await page.reload();
+    await expect(decision).toContainText("11:00–13:00");
+    await expect(decision).toContainText(reason);
+    expect(leaked).toBe(false);
+    const row=await db.departmentCalendarDecision.findFirstOrThrow({where});
+    expect(row.actorUserId).toBe(f.session.uid);
+    expect(row.reason).toBe(reason);
+    expect(JSON.stringify(row)).not.toContain(note);
+    await decision.getByLabel("Reason for the decision").fill("The counter can resume regular service");
+    await decision.getByRole("button",{name:"Restore ordinary operation"}).click();
+    await expect(decision.getByRole("heading",{name:"Ordinary operation restored"})).toBeVisible();
+    await decision.getByText("Decision history").click();
+    await expect(decision).toContainText(reason);
+    expect((await db.departmentCalendarDecision.findMany({where,orderBy:{number:"asc"}})).map(r=>r.action)).toEqual(["ACTIVATE","WITHDRAW"]);
+    expect(await calendarPreviewOperationalState(db,f)).toEqual(before);
+  } finally { await db.$disconnect(); }
 });

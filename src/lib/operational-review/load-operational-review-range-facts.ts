@@ -126,6 +126,7 @@ export async function loadOperationalReviewRangeFacts(input: {
         },
         select: {
           id: true,
+          departmentId: true,
           logAttachmentId: true,
           attachmentStableKey: true,
           requirementKey: true,
@@ -304,10 +305,11 @@ export async function loadOperationalReviewRangeFacts(input: {
       operationalDate: { gte: startDate, lt: endExclusive },
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     },
-    select: { requirementKey: true, operationalDate: true, reason: true },
+    select: { departmentId: true, requirementKey: true, operationalDate: true, reason: true },
   });
   const waiversByDate = groupByDateKey(
     waiverRows.map((row) => ({
+      departmentId: row.departmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       reason: row.reason,
@@ -342,13 +344,13 @@ export async function loadOperationalReviewRangeFacts(input: {
             { includeKeyTimes: true },
           )
         ).map((cycle) => ({ ...cycle, departmentId })),
-        publishedCyclesForLogs: await loadPublishedCyclesForLogsOnDate({
+        publishedCyclesForLogs: (await loadPublishedCyclesForLogsOnDate({
           client: input.client as PrismaClient,
           facilityId: input.facilityId,
           departmentId,
           operationalDateKey: serviceDate,
           timezone,
-        }),
+        })).map((cycle) => ({ ...cycle, departmentId })),
       })),
     ),
   );

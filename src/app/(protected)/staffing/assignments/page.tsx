@@ -122,6 +122,11 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
   const coverageDay = boardDepartmentId ? await loadPlanningCoverageDay(prisma, {
     facilityId: session.facilityId, departmentId: boardDepartmentId, serviceDateKey: selectedDateIso, facilityTimezone,
   }) : null;
+  const calendarPeriod = coverageDay && [...coverageDay.cycles.values()].find((cycle) => cycle.calendarApproval);
+  const calendar = calendarPeriod?.calendarApproval;
+  const approvedTime = calendar && new Intl.DateTimeFormat(undefined, {
+    timeZone: calendar.timezone, hour: "2-digit", minute: "2-digit",
+  });
   const coverage = boardDepartmentId && coverageDay
     ? await buildDietaryCoverageSummary(prisma, {
         day: coverageDay,
@@ -153,7 +158,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
     : null;
 
 
-  const formOptions = canEdit && boardDepartmentId && deptKey
+  const formOptions = canEdit && !calendar?.reviewRequired && boardDepartmentId && deptKey
       ? await loadAssignmentFormOptions({
           facilityId: session.facilityId,
           departmentId: boardDepartmentId,
@@ -209,6 +214,15 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
             Schedule View. Assignment is the official Unit responsibility plan.
             {board.departmentKey ? ` Showing ${board.departmentKey}.` : ""}
           </p>
+          {calendar && calendarPeriod && approvedTime ? (
+            <p role="status" className="mt-3 max-w-3xl rounded-md border border-zinc-300 bg-zinc-50 p-3 text-sm">
+              {calendarPeriod.label} runs from {approvedTime.format(new Date(calendar.startsAt))} to{" "}
+              {approvedTime.format(new Date(calendar.endsAt))} ({calendar.timezone}) under the approved Calendar decision.{" "}
+              {calendar.reviewRequired
+                ? "The observance changed. The Department manager must review it in Calendar before adding assignments or confirming this plan."
+                : "Check existing assignments against this service window."}
+            </p>
+          ) : null}
           {viewNotice ? (
             <div className="mt-3">
               <DepartmentViewNotice notice={viewNotice} />
@@ -256,8 +270,10 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
           ) : null}
           {canEdit && boardDepartmentId && planView ? (
             <div className="mt-3 flex flex-wrap gap-2">
-              {(planView.status === "DRAFT" || planView.status === "REOPENED") && (
+              {!calendar?.reviewRequired && (planView.status === "DRAFT" || planView.status === "REOPENED") && (
                 <form action={confirmAssignmentPlanAction} className="flex flex-wrap items-end gap-2">
+                  <input type="hidden" name="expectedCalendarDecision" value={calendar?.id ?? ""} />
+                  <input type="hidden" name="expectedPlanUpdatedAt" value={planView.updatedAt} />
                   <input type="hidden" name="departmentId" value={boardDepartmentId} />
                   <input type="hidden" name="serviceDate" value={selectedDateIso} />
                   <label className="flex items-center gap-2 text-xs text-zinc-700">
@@ -274,6 +290,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
               )}
               {(planView.status === "CONFIRMED" || planView.status === "CLOSED") && (
                 <form action={reopenAssignmentPlanAction} className="flex flex-wrap items-end gap-2">
+                  <input type="hidden" name="expectedPlanUpdatedAt" value={planView.updatedAt} />
                   <input type="hidden" name="departmentId" value={boardDepartmentId} />
                   <input type="hidden" name="serviceDate" value={selectedDateIso} />
                   <input
@@ -349,6 +366,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
           <article className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-zinc-900">Create Assignment</h2>
             <form action={createAssignmentAction} className="mt-3 space-y-2">
+              <input type="hidden" name="expectedCalendarDecision" value={calendar?.id ?? ""} />
               <input type="hidden" name="departmentId" value={boardDepartmentId} />
               <input type="hidden" name="serviceDate" value={selectedDateIso} />
               <AssignmentEligibilityFields employees={formOptions.employees} roles={formOptions.roles} canOverride={assignmentAuthority.canOverride} />
@@ -390,6 +408,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
           <article className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-zinc-900">Add Coverage / Reassign</h2>
             <form action={reassignAction} className="mt-3 space-y-2">
+              <input type="hidden" name="expectedCalendarDecision" value={calendar?.id ?? ""} />
               <input type="hidden" name="departmentId" value={boardDepartmentId} />
               <input type="hidden" name="serviceDate" value={selectedDateIso} />
               <AssignmentEligibilityFields employees={formOptions.employees} roles={formOptions.roles} canOverride={assignmentAuthority.canOverride} />

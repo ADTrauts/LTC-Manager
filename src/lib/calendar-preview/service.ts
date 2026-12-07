@@ -1,3 +1,4 @@
+import { calendarApprovalView } from "@/lib/calendar-activation/review";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
@@ -39,6 +40,28 @@ function readSelection(
   return { selection: { placeKey, ordinaryPeriodId, alternativePeriodId, basis, occurrenceId: occurrence.id, occurrenceRevision: occurrence.revision } };
 }
 
+export async function readPreviewInTransaction(
+  tx: Prisma.TransactionClient, session: Session, departmentId: string, query: CalendarPreviewQuery, now: Date,
+) {
+  const scope = await loadPreviewAccess(tx, session, departmentId, query.date, now);
+  const occurrences = scope.observances.map(({ id, number, label }) => ({
+    id,
+    revision: number,
+    label,
+  }));
+  const { selection, issue } = readSelection(query, occurrences);
+  const comparison = await loadPreviewComparison(tx, scope, selection);
+  if (issue) {
+    if (comparison.status !== "unavailable") comparison.status = "conflict";
+    comparison.issues.push(issue);
+  }
+  const continuity = await loadPreviewContinuity(tx, session, scope, comparison, now);
+  if (comparison.status === "alternative" && continuity.issues.length > 0) {
+    comparison.status = "conflict";
+  }
+  return {scope, occurrences, comparison, continuity, selection};
+}
+
 export async function loadCalendarPreview(
   session: Session,
   departmentId: string,
@@ -51,22 +74,8 @@ export async function loadCalendarPreview(
       async (tx) => {
         // Includes authority, date context, both comparisons and the independent owner checks.
         await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-        const scope = await loadPreviewAccess(tx, session, departmentId, query.date, now);
-        const occurrences = scope.observances.map(({ id, number, label }) => ({
-          id,
-          revision: number,
-          label,
-        }));
-        const { selection, issue } = readSelection(query, occurrences);
-        const comparison = await loadPreviewComparison(tx, scope, selection);
-        if (issue) {
-          if (comparison.status !== "unavailable") comparison.status = "conflict";
-          comparison.issues.push(issue);
-        }
-        const continuity = await loadPreviewContinuity(tx, session, scope, comparison, now);
-        if (comparison.status === "alternative" && continuity.issues.length > 0) {
-          comparison.status = "conflict";
-        }
+        const {scope, occurrences, comparison, continuity, selection} = await readPreviewInTransaction(tx, session, departmentId, query, now);
+        const approval = await calendarApprovalView(tx, session, scope, comparison, selection);
         return {
           status: "ready" as const,
           departmentName: scope.departmentName,
@@ -76,6 +85,7 @@ export async function loadCalendarPreview(
           occurrences,
           comparison,
           continuity,
+          approval,
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15_000 },
