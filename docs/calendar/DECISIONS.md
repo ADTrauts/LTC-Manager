@@ -43,6 +43,19 @@ The product owner approved four choices for the read-only Department preview and
 | Comparison | Show ordinary and proposed hours, roles and headcounts by place, the reason and source for the change, and obligations that continue. A published observance alone preserves ordinary operations. |
 | Conflict and history | Show the responsible owner when a proposed change would remove an obligation, such as a cooler-inspection slot. Opening or repeating the comparison leaves operational records intact. |
 
+## CAL-05 authorization · December 7, 2026
+
+The product owner accepted the [CAL-04 successor receipts](PHASE_TRACKER.md#cal-04-production-closeout) and approved these four choices for a separate implementation PR. Merge and deployment require further review.
+
+| Choice | Approved scope |
+| --- | --- |
+| One dated change | Explicitly approve a comparison for one future service date at one responsible location in one Food and Nutrition Department. Leave other services, individual assignments and shifts with their owners. An observance alone makes no change. |
+| Who approves | Require Department management authority over both Rhythm and Coverage at that location under the governing operator. Facility publication alone confers no such right. Record who approved, when, why and the exact sources. |
+| Changes after preparation | Recalculate unprepared days when the source changes. The first saved assignment counts as preparation, even on a draft. Require manager review once prepared and an explicit revision for a confirmed or reopened board. Preserve earlier decisions and completed or closed work. |
+| Conflicts | Block activation until the responsible owner resolves the conflict. A lost inspection slot cannot be waived by Calendar. Preserve independent Records, preventive maintenance and existing evidence. |
+
+The [activation gate](CAL-01_ARCHITECTURE_CONTRACTS.md#evidence-required-at-each-gate) applies to this scope. Broader automation, employee events and synchronization remain separate decisions. The proposals below apply beyond the approved scope.
+
 ## Calendar-specific decisions and remaining review
 
 | ID | Proposed decision and refinement | Owner decision required |
