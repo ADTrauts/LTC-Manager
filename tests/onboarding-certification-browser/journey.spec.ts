@@ -4,6 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import ExcelJS from "exceljs";
 import { test, expect, type Browser, type Page } from "@playwright/test";
+import { canonicalColumnField } from "../../src/lib/bulk-import/template-columns";
 import { bootstrapFacilityCustomer } from "../../src/lib/facility-provisioning/bootstrap";
 import { applyFacilitySubscription } from "../../src/lib/billing/apply-stripe-event";
 import { deliverImportActivation } from "../../src/lib/setup-imports/activation";
@@ -20,7 +21,7 @@ test.afterAll(() => db.$disconnect());
 
 function add(workbook: ExcelJS.Workbook, sheet: string, values: Record<string, string>) {
   const target = workbook.getWorksheet(sheet)!;
-  target.addRow((target.getRow(1).values as ExcelJS.CellValue[]).slice(1).map(header => values[String(header)] ?? ""));
+  target.addRow((target.getRow(1).values as ExcelJS.CellValue[]).slice(1).map(header => { const name = String(header); return values[canonicalColumnField(name)] ?? values[name] ?? ""; }));
 }
 async function csv(page: Page, dataset: string, value: string) {
   await page.goto("/employees/bulk-setup");

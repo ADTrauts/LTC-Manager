@@ -236,6 +236,7 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
         const label = stepLabels[item] ?? state.catalog.find((product) => product.productKey === productKeyFromDepartmentStep(item))?.name ?? "Department";
         const chip = "inline-flex items-center rounded border px-3 py-2 leading-5";
         if (item === step) return <li key={item} className="flex"><span aria-current="step" className={`${chip} border-zinc-900 bg-zinc-900 text-white`}>{label}</span></li>;
+        if (item === "finish" && step === "people") return <li key={item} className="flex"><button type="button" className={`${chip} border-zinc-300 bg-white`} onClick={() => advance("finish")}>{label}</button></li>;
         if (!canOpenGuideStep(path, reached, item)) return <li key={item} className="flex"><span className={`${chip} border-zinc-200 text-zinc-400`}>{label}</span></li>;
         return <li key={item} className="flex"><button type="button" className={`${chip} border-zinc-300 bg-white`} onClick={() => openReached(item)}>{label}</button></li>;
       })}
@@ -257,7 +258,7 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
     </article> : null}
     {showHandoff ? <article className="app-card space-y-4">
       <h2 className="text-lg font-semibold">Start the lists</h2>
-      <p className="text-sm">Download these files and begin filling them out. To start assisted setup, submit a request and follow its status on the implementation page. Guided setup stays required on every device until you acknowledge it.</p>
+      <p className="text-sm">Download these files and begin filling them out. A * on a column name means that column is required. To start assisted setup, submit a request and follow its status on the implementation page. Guided setup stays required on every device until you acknowledge it.</p>
       <ul className="divide-y divide-zinc-200 rounded border border-zinc-200">
         {([
           ["Facility Builder", "facility-builder.csv", files.facility, "Buildings, floors, and rooms."],
@@ -331,22 +332,19 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
       {department ? <DepartmentQuestion product={department} lead={state.leadership.find((row) => row.departmentId === department.departmentId) ?? null} facilityId={facilityId} facilityOrganizationId={state.facility.organization.id} facilityOrganizationLabel={state.facility.organization.displayName || state.facility.organization.name} serviceDateKey={state.serviceDateKey} busy={busy} onContinue={() => advance()} onRefresh={() => void withFeedback(refresh)} /> : null}
       {step === "people" ? <div className="space-y-4">
         <h2 className="text-lg font-semibold">Invite a manager now?</h2>
-        <p className="text-sm">Access begins only after acceptance. Existing staff roles, revoked access, or employment history must be reviewed in People.</p>
+        <p className="text-sm">A manager is optional. Access begins only after they accept an invitation. Continue, or choose Finish, when you are done.</p>
         <form onSubmit={(event) => { event.preventDefault(); void invite(new FormData(event.currentTarget)); }} className="space-y-3">
           <label className="block">Manager email addresses<textarea required name="emails" className="app-input mt-1 min-h-24 w-full" placeholder="manager@example.com" /></label>
           <button disabled={busy} className="app-button app-accent-button text-white">Send manager invitations</button>
         </form>
         <ul aria-label="Manager invitation results">{invitationResults.map((row) => <li key={row.email}>{row.email}: {row.error ?? row.deliveryStatus}</li>)}</ul>
         <ul aria-label="Manager invitations" className="divide-y">{state.managerInvites.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-3"><span>{row.email} — {row.state.replaceAll("_", " ").toLowerCase()}{row.expiresAt ? `; expires ${new Date(row.expiresAt).toLocaleDateString()}` : " (historical notice; no grant inferred)"}</span>{row.state !== "ACCEPTED" ? <button type="button" disabled={busy} className="app-button" onClick={() => void sendInvitations([row.email], true)}>Retry invitation for {row.email}</button> : null}</li>)}</ul>
-        <Link href="/employees/bulk-setup" className="block underline">Bulk workforce and relationship setup (CSV)</Link>
-        <Link href="/employees/bulk-setup?mode=workbook" className="block underline">Combined onboarding workbook (XLSX)</Link>
-        <Link href="/employees" className="underline">Open People to manage existing employees and relationships</Link>
-        <button className="app-button" type="button" onClick={() => advance("finish")}>{invitationResults.length > 0 || state.managerInvites.length > 0 ? "Continue" : "Not now"}</button>
+        <button className="app-button app-accent-button text-white" type="button" onClick={() => advance("finish")}>Continue</button>
       </div> : null}
       {step === "finish" ? <div className="space-y-4">
         <h2 className="text-lg font-semibold">Acknowledge setup</h2>
         <p className="text-sm">Acknowledging setup does not license a Product, install a Department, or mark the facility ready.</p>
-        {state.facility.onboardingCompletedAt ? <p>Guided setup acknowledged. You can return here anytime. Each Department still owns its configuration and publication.</p> : <button type="button" className="app-button app-accent-button text-white" disabled={busy} onClick={() => void acknowledge()}>{busy ? "Saving…" : "Acknowledge guided setup"}</button>}
+        {state.facility.onboardingCompletedAt ? <p>Guided setup acknowledged. You can return here anytime. Each Department still owns its configuration and publication.</p> : <button type="button" className="app-button app-accent-button text-white" disabled={busy} onClick={() => void acknowledge()}>{busy ? "Saving…" : "Finish setup"}</button>}
         {state.facility.onboardingCompletedAt ? <Link href="/dashboard" className="block underline">Go to the Dashboard</Link> : null}
       </div> : null}
     </article>}

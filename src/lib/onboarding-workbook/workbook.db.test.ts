@@ -12,6 +12,7 @@ import { buildFacilityStructurePlanFromCsv, loadFacilityStructureCatalog, execut
 import { generateWorkbook, readWorkbook } from "./file";
 import { previewWorkbook, confirmWorkbook, workbookResults } from "./service";
 import { checkpoint, planWorkbook, workbookCatalog } from "./planning";
+import { canonicalColumnField } from "@/lib/bulk-import/template-columns";
 import { hash } from "@/lib/setup-imports/contract";
 const url=process.env.ONBOARDING_TEST_DATABASE_URL;if(url)assertDisposableDatabaseUrl(url);const skip=!url;process.env.AUTH_SECRET||="onb06-isolated-secret";
 async function run(fn:(db:PrismaClient)=>Promise<void>){const db=traceDisposableTransactions(new PrismaClient({datasources:{db:{url:url!}}}),"onboarding-workbook");try{await fn(db);}finally{await db.$disconnect();}}
@@ -24,7 +25,7 @@ async function fixture(db:PrismaClient){
   await db.employee.create({data:{facilityId:facility.id,userId:user.id,email:user.email,firstName:"Workbook",lastName:"Administrator",roleType:"FACILITY_ADMINISTRATOR",employmentType:"FULL_TIME",primaryDepartmentId:plant.id}});
   const session={uid:user.id,authKind:"user",authMethod:"PASSWORD",scopeKind:"facility",role:"FACILITY_ADMINISTRATOR",facilityId:facility.id,primaryDepartmentId:plant.id,name:user.displayName,email:user.email,sessionVersion:0} as FacilitySession;
   const email=`worker-${id}@example.com`,assetCode=`0012-${id.slice(0,8)}`;
-  const add=(w:ExcelJS.Workbook,sheet:string,v:Record<string,unknown>)=>{const s=w.getWorksheet(sheet)!;s.addRow((s.getRow(1).values as ExcelJS.CellValue[]).slice(1).map(h=>v[String(h)]??""));};
+  const add=(w:ExcelJS.Workbook,sheet:string,v:Record<string,unknown>)=>{const s=w.getWorksheet(sheet)!;s.addRow((s.getRow(1).values as ExcelJS.CellValue[]).slice(1).map(h=>{const header=String(h);return v[canonicalColumnField(header)]??v[header]??"";}));};
   async function workbook(fill?:(w:ExcelJS.Workbook)=>void){const w=new ExcelJS.Workbook();await w.xlsx.load(await generateWorkbook({facilityId:facility.id,name:facility.displayName,timezone:facility.timezone,departments,references:[],assets:true}) as unknown as ExcelJS.Buffer);if(fill)fill(w);else{
     add(w,"Locations",{rowRef:"room001",floor:"Floor 1",neighborhood:"Shared Wing",locationName:"Room 001",locationType:"Resident Room",roomNumber:"001"});
     add(w,"People",{rowRef:"p001",email,firstName:"Casey",lastName:"Worker",roleType:"STAFF",employmentType:"PART_TIME",primaryDepartment:"DIETARY",phone:"00123"});

@@ -204,7 +204,7 @@ export async function executeFacilityStructurePlanInTransaction(tx: Prisma.Trans
     for (const nbh of ops.neighborhoods) {
       const floorId = floorIdByKey.get(nbh.floorKey);
       if (!floorId) {
-        throw new Error(`Missing Floor for neighborhood "${nbh.name}".`);
+        throw new Error(`Missing Floor for wing "${nbh.name}".`);
       }
       const existing = catalog.units.find(
         (u) =>
@@ -239,7 +239,7 @@ export async function executeFacilityStructurePlanInTransaction(tx: Prisma.Trans
     for (const space of ops.spaces) {
       const unitId = neighborhoodIdByKey.get(space.neighborhoodKey);
       if (!unitId) {
-        throw new Error(`Missing Neighborhood for space "${space.name}".`);
+        throw new Error(`Missing Wing for location "${space.name}".`);
       }
       const existing = await tx.unitSpace.findFirst({
         where: { unitId, name: space.name },

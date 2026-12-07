@@ -39,6 +39,7 @@ export function parseSource(dataset: Dataset, text: string, fileName: string): I
   if (!header || !records.length) throw new ImportError("Supply a header and at least one data row. Examples are not imported automatically.");
   if (records.length > (dataset === "workforce" ? 500 : 2000)) throw new ImportError("Too many rows: workforce permits 500; other datasets permit 2,000.");
   const names = new Map(HEADERS[dataset].flatMap(n => [[normalizeHeaderKey(n),n],[n.replace(/[A-Z]/g,c => `_${c.toLowerCase()}`),n]]));
+  if (HEADERS[dataset].includes("neighborhood")) names.set("wing", "neighborhood");
   const fields = header.cells.map(h => names.get(normalizeHeaderKey(h)));
   if (fields.some(f => !f) || new Set(fields).size !== fields.length) throw new ImportError("Unknown, blank or duplicate header. Download this dataset's template. Credential and lifecycle columns are not supported by these additive imports.");
   const columns = fields.map((field,i) => ({ field: field!, header: header.cells[i]!, column: i+1 }));

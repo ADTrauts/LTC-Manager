@@ -106,7 +106,7 @@ export async function previewAssetImportAction(
       summaryLines: [
         `${plan.createCount} assets will be created`,
         `${plan.skipCount} existing / duplicate rows will be skipped`,
-        "Locations resolve by Floor → Neighborhood/Unit → Room/Space names (no UUIDs).",
+        "Locations resolve by Floor → Wing → Room names (no UUIDs).",
         "Create-only: imports never retire, delete, or overwrite existing assets.",
       ],
       rowPreview: plan.rows.map((r) => ({

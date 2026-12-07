@@ -35,9 +35,9 @@ for (const width of [1280, 768]) test(`journey acknowledgement grants no operati
   await page.getByRole("button", { name: "Continue with no Products", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
-  await page.getByRole("button", { name: "Not now", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByText("does not license a Product")).toBeVisible();
-  await page.getByRole("button", { name: "Acknowledge guided setup", exact: true }).click();
+  await page.getByRole("button", { name: "Finish setup", exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   const before = await db.facility.findUniqueOrThrow({ where: { id: f.facility.id } });
   expect(before.onboardingCompletedAt).not.toBeNull();

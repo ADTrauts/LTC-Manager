@@ -1,6 +1,6 @@
 /**
  * Asset bulk import — parse, validate, plan create-only Asset registry rows.
- * Location resolution uses canonical Floor → Neighborhood → Space hierarchy.
+ * Location resolution uses canonical Floor → Wing → Space hierarchy.
  */
 
 import type { AssetCriticality, AssetStatus, UnitHierarchyRole } from "@prisma/client";
@@ -14,6 +14,7 @@ import {
 } from "@/lib/facility-builder/builder-display";
 
 import { cellAt, mapHeadersWithAliases, readCsvText, rowsToCsv } from "./csv";
+import { templateColumnNames } from "./template-columns";
 import {
   emptyBulkImportCounts,
   type BulkImportCounts,
@@ -55,6 +56,7 @@ const HEADER_ALIASES: Record<string, AssetImportField> = {
   type: "equipmentType",
   floor: "floor",
   neighborhood: "neighborhood",
+  wing: "neighborhood",
   unit: "neighborhood",
   neighborhood_unit: "neighborhood",
   space: "space",
@@ -79,7 +81,18 @@ const HEADER_ALIASES: Record<string, AssetImportField> = {
   description: "description",
 };
 
-export const ASSET_CSV_TEMPLATE = rowsToCsv([...ASSET_CSV_HEADERS], []);
+/** Columns a valid asset row must fill. One stable identifier is also required, but any one of three columns satisfies it. */
+export const ASSET_CSV_REQUIRED = new Set<AssetImportField>([
+  "name",
+  "equipmentType",
+  "floor",
+  "neighborhood",
+]);
+
+export const ASSET_CSV_TEMPLATE = rowsToCsv(
+  templateColumnNames(ASSET_CSV_HEADERS, ASSET_CSV_REQUIRED),
+  [],
+);
 
 export type AssetLocationUnit = {
   id: string;
@@ -240,7 +253,7 @@ export function parseAssetImportCsv(text: string, fileName?: string | null): {
   if (missing.length > 0) {
     return {
       ok: false,
-      error: `Missing required columns: ${missing.join(", ")}. Download the Asset template.`,
+      error: `Missing required columns: ${missing.map((field) => (field === "neighborhood" ? "wing" : field)).join(", ")}. Download the Asset template.`,
     };
   }
 
@@ -296,7 +309,7 @@ function resolveLocation(
       row: 0,
       field: "neighborhood",
       value: "",
-      reason: "Neighborhood / Unit is required for location matching.",
+      reason: "Wing is required for location matching.",
     });
   }
   if (errors.length) return { ok: false, errors };
@@ -358,7 +371,7 @@ function resolveLocation(
             row: 0,
             field: "neighborhood",
             value: neighborhoodName,
-            reason: `Neighborhood "${neighborhoodName}" exists but not under Floor "${floor.name}".`,
+            reason: `Wing "${neighborhoodName}" exists but not under Floor "${floor.name}".`,
           },
         ],
       };
@@ -370,7 +383,7 @@ function resolveLocation(
           row: 0,
           field: "neighborhood",
           value: neighborhoodName,
-          reason: `Neighborhood "${neighborhoodName}" was not found under Floor "${floor.name}".`,
+          reason: `Wing "${neighborhoodName}" was not found under Floor "${floor.name}".`,
           suggestion: "Never place assets at facility root when location matching fails.",
         },
       ],
@@ -384,7 +397,7 @@ function resolveLocation(
           row: 0,
           field: "neighborhood",
           value: neighborhoodName,
-          reason: `Ambiguous Neighborhood "${neighborhoodName}" under Floor "${floor.name}".`,
+          reason: `Ambiguous Wing "${neighborhoodName}" under Floor "${floor.name}".`,
         },
       ],
     };
@@ -398,7 +411,7 @@ function resolveLocation(
           row: 0,
           field: "neighborhood",
           value: neighborhoodName,
-          reason: `Neighborhood "${neighborhood.name}" is inactive.`,
+          reason: `Wing "${neighborhood.name}" is inactive.`,
         },
       ],
     };

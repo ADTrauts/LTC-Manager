@@ -167,7 +167,7 @@ export async function previewFacilityStructureImportAction(
       summaryLines: [
         `${plan.buildingsToCreate} Buildings to create · ${plan.buildingsReused} reused`,
         `${plan.floorsToCreate} Floors to create · ${plan.floorsReused} reused`,
-        `${plan.neighborhoodsToCreate} Neighborhoods/Units to create · ${plan.neighborhoodsReused} reused`,
+        `${plan.neighborhoodsToCreate} Wings to create · ${plan.neighborhoodsReused} reused`,
         `${plan.spacesToCreate} Locations to create · ${plan.spacesReused} reused`,
         "Create-only: imports never delete, retire, rename, or move existing hierarchy.",
       ],

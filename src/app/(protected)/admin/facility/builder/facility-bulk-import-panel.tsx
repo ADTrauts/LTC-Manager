@@ -64,7 +64,7 @@ export function FacilityBulkImportPanel({ onClose, onImported }: Props) {
   return (
     <BulkImportWizard
       title="Bulk Import — Facility Structure"
-      description="Create Floors, Neighborhoods/Units, and Locations from a CSV. Existing exact hierarchy is reused; nothing is deleted or moved."
+      description="Create Floors, Wings, and Locations from a CSV. A * on a column name means that column is required on every row. Existing exact hierarchy is reused; nothing is deleted or moved."
       templateFileName="ltc-facility-structure-import-template.csv"
       templateCsv={FACILITY_STRUCTURE_CSV_TEMPLATE}
       testIdPrefix="facility-bulk-import"
@@ -76,10 +76,12 @@ export function FacilityBulkImportPanel({ onClose, onImported }: Props) {
           <p className="font-medium text-zinc-900">Import instructions</p>
           <ul className="list-inside list-disc space-y-1">
             <li>
-              Columns: <code>floor</code>, <code>neighborhood</code>,{" "}
+              Columns: <code>floor*</code>, <code>wing</code>,{" "}
               <code>locationName</code>, <code>locationType</code>,{" "}
               <code>roomNumber</code>, <code>code</code>, <code>description</code>,{" "}
-              <code>department</code>, <code>customTypeLabel</code>
+              <code>department</code>, <code>customTypeLabel</code>. A * marks a column
+              every row must fill. A location row also needs wing, locationName, and
+              locationType.
             </li>
             <li>
               <strong>Location Name:</strong> The name people use for this room or area,
@@ -96,14 +98,14 @@ export function FacilityBulkImportPanel({ onClose, onImported }: Props) {
             </li>
             <li>
               You may leave Location Name blank when the row is only creating a Floor or
-              Neighborhood.
+              Wing.
             </li>
             <li>
               <strong>Department</strong> is optional and only applies to a location.
               A name that is not installed yet is left blank, and the row still imports.
             </li>
             <li>
-              Rows may create Floor only, Floor + Neighborhood, or Floor + Neighborhood +
+              Rows may create Floor only, Floor + Wing, or Floor + Wing +
               Location. Do not invent placeholder locations.
             </li>
             <li>

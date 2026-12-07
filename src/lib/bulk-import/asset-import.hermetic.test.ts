@@ -49,9 +49,21 @@ function catalog(overrides?: Partial<AssetImportCatalog>): AssetImportCatalog {
 describe("asset import CSV parse", () => {
   it("template has headers only; sample rows require explicit upload", () => {
     assert.equal(ASSET_CSV_TEMPLATE.trim().split("\n").length, 1);
+    assert.match(ASSET_CSV_TEMPLATE, /^name\*,equipmentType\*,floor\*,wing\*,/);
     const parsed = parseAssetImportCsv(ASSET_CSV_TEMPLATE);
     assert.equal(parsed.ok, false);
     if (!parsed.ok) assert.match(parsed.error, /data rows/);
+  });
+
+  it("accepts a wing column, including the required-column asterisk", () => {
+    const csv = `name*,equipmentType*,floor*,wing*,assetCode
+Walk-in Cooler,Refrigerator,Floor 1,1A - Naval Park,TV-COOL-01
+`;
+    const parsed = parseAssetImportCsv(csv);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.rows[0]!.neighborhood, "1A - Naval Park");
+    assert.equal(parsed.rows[0]!.name, "Walk-in Cooler");
   });
 });
 

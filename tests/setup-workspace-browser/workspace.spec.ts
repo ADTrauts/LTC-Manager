@@ -87,9 +87,9 @@ for (const width of [1280, 768]) test(`prefilled zero-Department entry and canon
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
-  await page.getByRole("button", { name: "Not now", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByText("does not license a Product")).toBeVisible();
-  await page.getByRole("button", { name: "Acknowledge guided setup" }).click();
+  await page.getByRole("button", { name: "Finish setup" }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   expect(errors).toEqual([]);
 });
