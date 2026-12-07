@@ -35,6 +35,7 @@ describe("facility structure CSV parse", () => {
     assert.equal(parsed.ok, true);
     if (!parsed.ok) return;
     assert.equal(parsed.rows.length, 5);
+    assert.match(FACILITY_STRUCTURE_CSV_TEMPLATE, /^building,floor\*,wing,/);
     assert.deepEqual(parsed.headers, [...FACILITY_STRUCTURE_CSV_HEADERS]);
     assert.ok(parsed.headers.includes("locationName"));
     assert.ok(parsed.headers.includes("locationType"));

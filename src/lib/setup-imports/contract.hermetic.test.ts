@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { parseSource, hash, newReview, signReview, readReview, HEADERS, DATASETS, safeCsvCell, ImportError } from "./contract";
+import { templateCsv } from "./public-contract";
 import { requireImportSession } from "./authority";
 import { planImport } from "./planner";
 import type { FacilitySession } from "@/lib/auth";
@@ -21,7 +22,11 @@ test("all advertised datasets have header-only CSV templates and accept their ow
     const cells = HEADERS[dataset].map(h => h === "email" ? "someone@example.com" : "");
     assert.equal(parseSource(dataset,HEADERS[dataset].join(",")+"\n"+cells.join(",")+",marker\n","source.csv").rows[0]!.errors.length,1);
     assert.throws(() => parseSource(dataset,HEADERS[dataset].join(",")+"\n","empty.csv"),/data row/);
+    assert.throws(() => parseSource(dataset,templateCsv(dataset),"template.csv"),/data row/);
   }
+  const wing = parseSource("locations","floor*,wing,locationName,locationType\nFloor 1,1A,Room 101,Resident Room\n","wing.csv");
+  assert.equal(wing.rows[0]!.values.neighborhood,"1A");
+  assert.equal(wing.rows[0]!.values.floor,"Floor 1");
 });
 test("credential, lifecycle, unknown and duplicate headers are rejected rather than ignored", () => {
   for (const column of ["password","PIN","pinDigest","status","terminationDate","createdByUserId","not_a_field"]) assert.throws(() => parseSource("workforce",`email,${column}\none@example.com,secret\n`,"bad.csv"),/Unknown/);

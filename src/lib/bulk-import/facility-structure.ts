@@ -25,6 +25,7 @@ import {
   readCsvText,
   rowsToCsv,
 } from "./csv";
+import { templateColumnNames } from "./template-columns";
 import {
   emptyBulkImportCounts,
   type BulkImportCounts,
@@ -68,6 +69,7 @@ const HEADER_ALIASES: Record<string, FacilityStructureField> = {
   level1: "floor",
   level_1: "floor",
   neighborhood: "neighborhood",
+  wing: "neighborhood",
   unit: "neighborhood",
   neighborhood_unit: "neighborhood",
   level2: "neighborhood",
@@ -98,8 +100,11 @@ const HEADER_ALIASES: Record<string, FacilityStructureField> = {
   custom_label: "customTypeLabel",
 };
 
+/** Floor is required on every row. A location row also needs a wing, location name, and location type. */
+export const FACILITY_STRUCTURE_CSV_REQUIRED = new Set<FacilityStructureField>(["floor"]);
+
 export const FACILITY_STRUCTURE_CSV_TEMPLATE = rowsToCsv(
-  [...FACILITY_STRUCTURE_CSV_HEADERS],
+  templateColumnNames(FACILITY_STRUCTURE_CSV_HEADERS, FACILITY_STRUCTURE_CSV_REQUIRED),
   [
     ["", "Floor 1", "1A - Naval Park", "Room 101", "Resident Room", "101", "", "", "", ""],
     ["", "Floor 1", "1A - Naval Park", "Room 102", "Resident Room", "102", "", "", "", ""],
@@ -484,7 +489,7 @@ function spaceTypeConflicts(
 
 /**
  * Validate CSV rows against a preloaded facility catalog (batch-loaded; no N+1).
- * Supports optional Building, Floor-only, Floor+Neighborhood, and location rows.
+ * Supports optional Building, Floor-only, Floor+Wing, and location rows.
  */
 export function planFacilityStructureImport(
   parsedRows: ParsedFacilityStructureRow[],
@@ -573,7 +578,7 @@ export function planFacilityStructureImport(
         row: raw.rowNumber,
         field: "neighborhood",
         value: raw.neighborhood,
-        reason: "Neighborhood name must be 120 characters or fewer.",
+        reason: "Wing name must be 120 characters or fewer.",
       });
     }
     if (raw.locationName.length > 120) {
@@ -618,7 +623,7 @@ export function planFacilityStructureImport(
           value: raw.locationTypeRaw,
           reason: "Location Type was provided without a Location Name.",
           suggestion:
-            "Add a Location Name, or clear Location Type when the row only creates a Floor or Neighborhood.",
+            "Add a Location Name, or clear Location Type when the row only creates a Floor or Wing.",
         });
       }
       if (hasRoomNumber) {
@@ -657,9 +662,9 @@ export function planFacilityStructureImport(
           row: raw.rowNumber,
           field: "neighborhood",
           value: "",
-          reason: "Neighborhood / Unit is required when creating a location.",
+          reason: "Wing is required when creating a location.",
           suggestion:
-            "Locations sit under a Neighborhood. Add the Neighborhood name, or remove Location Name for a Floor-only row.",
+            "Locations sit under a Wing. Add the Wing name, or remove Location Name for a Floor-only row.",
         });
       }
       const typeResolved = resolveSpaceTypeLabel(raw.locationTypeRaw, raw.customTypeLabel);
@@ -707,7 +712,7 @@ export function planFacilityStructureImport(
         value: raw.department,
         message: `Department "${raw.department.trim()}" applies to locations, so it will be left blank.`,
         suggestion:
-          "This floor or neighborhood will still import. Put the department on the location rows.",
+          "This floor or wing will still import. Put the department on the location rows.",
       };
     }
 
@@ -860,7 +865,7 @@ export function planFacilityStructureImport(
       }
       }
 
-      // Neighborhood resolution (when present)
+      // Wing resolution (when present)
       if (errors.length === 0 && (intent === "neighborhood" || intent === "location")) {
         const plannedNbh = plannedNeighborhoods.get(neighborhoodKey);
         if (plannedNbh) {
@@ -869,7 +874,7 @@ export function planFacilityStructureImport(
               row: raw.rowNumber,
               field: "neighborhood",
               value: raw.neighborhood,
-              reason: `Neighborhood "${raw.neighborhood}" is already planned under a different Floor in this file.`,
+              reason: `Wing "${raw.neighborhood}" is already planned under a different Floor in this file.`,
             });
           } else {
             neighborhoodAction = plannedNbh.action;
@@ -878,8 +883,8 @@ export function planFacilityStructureImport(
               status = plannedNbh.action === "reuse" ? "reuse" : "reuse";
               messages.push(
                 plannedNbh.action === "reuse"
-                  ? `Reusing existing Neighborhood "${plannedNbh.name}".`
-                  : `Neighborhood "${plannedNbh.name}" already planned earlier in this file.`,
+                  ? `Reusing existing Wing "${plannedNbh.name}".`
+                  : `Wing "${plannedNbh.name}" already planned earlier in this file.`,
               );
             }
           }
@@ -894,7 +899,7 @@ export function planFacilityStructureImport(
               row: raw.rowNumber,
               field: "neighborhood",
               value: raw.neighborhood,
-              reason: `Ambiguous neighborhood name "${raw.neighborhood}".`,
+              reason: `Ambiguous wing name "${raw.neighborhood}".`,
             });
           } else if (matches.length === 1) {
             const match = matches[0]!;
@@ -904,7 +909,7 @@ export function planFacilityStructureImport(
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Neighborhood "${match.name}" exists in Undesignated staging and cannot be silently attached by import.`,
+                reason: `Wing "${match.name}" exists in Undesignated staging and cannot be silently attached by import.`,
                 suggestion: "Move it under the Floor in Facility Builder, or use a new name.",
               });
             } else if (kind !== "neighborhood" && kind !== "legacy_location") {
@@ -912,14 +917,14 @@ export function planFacilityStructureImport(
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Existing unit "${match.name}" is a ${kind.replace("_", " ")}, not a Neighborhood/Unit.`,
+                reason: `Existing unit "${match.name}" is a ${kind.replace("_", " ")}, not a Wing.`,
               });
             } else if (!match.isActive) {
               errors.push({
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Neighborhood "${match.name}" is inactive.`,
+                reason: `Wing "${match.name}" is inactive.`,
               });
             } else if (
               existingFloorId &&
@@ -930,21 +935,21 @@ export function planFacilityStructureImport(
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Neighborhood "${match.name}" already exists under a different Floor. Imports do not move hierarchy.`,
+                reason: `Wing "${match.name}" already exists under a different Floor. Imports do not move hierarchy.`,
               });
             } else if (floorAction === "create" && match.parentUnitId) {
               errors.push({
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Neighborhood "${match.name}" already exists, but Floor "${raw.floor}" is new — hierarchy conflict.`,
+                reason: `Wing "${match.name}" already exists, but Floor "${raw.floor}" is new — hierarchy conflict.`,
               });
             } else if (floorAction === "reuse" && !match.parentUnitId) {
               errors.push({
                 row: raw.rowNumber,
                 field: "neighborhood",
                 value: raw.neighborhood,
-                reason: `Neighborhood "${match.name}" has no Floor parent; import will not re-parent it.`,
+                reason: `Wing "${match.name}" has no Floor parent; import will not re-parent it.`,
               });
             } else {
               neighborhoodAction = "reuse";
@@ -955,7 +960,7 @@ export function planFacilityStructureImport(
                 action: "reuse",
                 id: match.id,
               });
-              messages.push(`Reusing existing Neighborhood "${match.name}".`);
+              messages.push(`Reusing existing Wing "${match.name}".`);
               if (intent === "neighborhood") status = "reuse";
             }
           } else {
@@ -968,7 +973,7 @@ export function planFacilityStructureImport(
             });
             if (intent === "neighborhood") {
               status = "create";
-              messages.push(`Will create Neighborhood "${raw.neighborhood.trim()}".`);
+              messages.push(`Will create Wing "${raw.neighborhood.trim()}".`);
             }
           }
         }
@@ -1008,7 +1013,7 @@ export function planFacilityStructureImport(
                 row: raw.rowNumber,
                 field: "locationName",
                 value: raw.locationName,
-                reason: `Ambiguous location "${raw.locationName}" under this neighborhood.`,
+                reason: `Ambiguous location "${raw.locationName}" under this wing.`,
               });
             } else if (existingSpaces.length === 1) {
               const existing = existingSpaces[0]!;

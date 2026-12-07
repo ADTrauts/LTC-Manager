@@ -389,7 +389,7 @@ export function BulkImportWizard({
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-4" data-testid={`${testIdPrefix}-warnings`}>
               <h4 className="text-sm font-semibold text-amber-950">Warnings</h4>
               <p className="mt-1 text-sm text-amber-900">
-                These rows will still import. A department that is not installed, or that is on a floor or neighborhood row, is left blank.
+                These rows will still import. A department that is not installed, or that is on a floor or wing row, is left blank.
               </p>
               <ul className="mt-2 max-h-64 list-inside list-disc space-y-1 overflow-y-auto text-sm text-amber-950">
                 {preview.issues

@@ -44,10 +44,11 @@ test("Facility Administrator account invitation opens and resumes guided setup",
   await page.getByRole("checkbox", { name: /I confirm this is the timezone/ }).check();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Continue with no Products", exact: true }).click();
-  for (let step = 0; step < 3; step++) {
+  for (let step = 0; step < 2; step++) {
     await page.getByRole("button", { name: "Not now", exact: true }).click();
   }
-  await page.getByRole("button", { name: "Acknowledge guided setup", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Finish setup", exact: true }).click();
   await page.waitForURL((url) => url.pathname === "/dashboard");
   const dashboard = page.getByTestId("dashboard-v2");
   await expect(dashboard).toBeVisible();

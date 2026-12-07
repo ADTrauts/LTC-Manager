@@ -50,20 +50,22 @@ Limits: **2,000 rows / 2 MB**. Format: **CSV only**.
 Headers (downloadable template — new terminology only):
 
 ```
-building,floor,neighborhood,locationName,locationType,roomNumber,code,description,department,customTypeLabel
+building,floor*,wing,locationName,locationType,roomNumber,code,description,department,customTypeLabel
 ```
+
+A trailing `*` marks a column every row must fill. `neighborhood` is still accepted as an alias for `wing`.
 
 | Column | Required | Notes |
 |--------|----------|-------|
 | building | no | Optional `Unit` with `hierarchyRole=BUILDING`. Empty = Floor sits at the facility root (typical LTC). |
-| floor | yes | Creates/reuses `Unit` with `hierarchyRole=FLOOR` (under the Building when present) |
-| neighborhood | when creating Neighborhood or Location | Creates/reuses Neighborhood under Floor (`NEIGHBORHOOD`) |
+| floor | yes (`floor*`) | Creates/reuses `Unit` with `hierarchyRole=FLOOR` (under the Building when present) |
+| wing | when creating a Wing or Location | Download header is `wing`. Creates/reuses the level-2 place under Floor (`NEIGHBORHOOD`). `neighborhood` still imports. |
 | locationName | when creating a lowest-level location | Human-readable name → `UnitSpace.name` (e.g. Room 101, Servery) |
 | locationType | when creating a location | Facility Builder preset labels (e.g. Resident Room, Servery) |
 | roomNumber | **no** (optional metadata) | max 32; blank for Servery / Dining / Office / etc. |
 | code | no | max 20 |
 | description | no | max 500 |
-| department | no | Active department name/key → location responsibility on create. An unknown name, or a department on a Floor or Neighborhood row, is left blank and warned. It does not block the import. An ambiguous name still blocks. |
+| department | no | Active department name/key → location responsibility on create. An unknown name, or a department on a Floor or Wing row, is left blank and warned. It does not block the import. An ambiguous name still blocks. |
 | customTypeLabel | no | Required when locationType is Other/Custom |
 
 ### Facility Import Terminology
@@ -118,25 +120,27 @@ Readable labels preferred; canonical enum tokens accepted when mappable. Unknown
 Headers:
 
 ```
-name,equipmentType,floor,neighborhood,space,assetCode,manufacturer,model,serialNumber,facilityAssetNumber,status,department,criticality,notes,description
+name*,equipmentType*,floor*,wing*,space,assetCode,manufacturer,model,serialNumber,facilityAssetNumber,status,department,criticality,notes,description
 ```
+
+A trailing `*` marks a column every row must fill. `neighborhood` is still accepted as an alias for `wing`.
 
 | Column | Required | Notes |
 |--------|----------|-------|
-| name | yes | min 2 |
-| equipmentType | yes | min 2 |
-| floor | yes | Human-readable Floor name |
-| neighborhood | yes | Neighborhood/Unit under that Floor |
-| space | no | Room/Space under Neighborhood |
-| assetCode | no | Auto-generated when blank |
-| serialNumber / facilityAssetNumber | no | Stable identity for skip detection |
+| name | yes (`name*`) | min 2 |
+| equipmentType | yes (`equipmentType*`) | min 2 |
+| floor | yes (`floor*`) | Human-readable Floor name |
+| wing | yes (`wing*`) | Wing under that Floor. Older files may use `neighborhood`. |
+| space | no | Room under that Wing |
+| assetCode | one of these three | Supply `assetCode`, `serialNumber`, or `facilityAssetNumber`. Any one is enough, so none of the three is marked with `*`. |
+| serialNumber / facilityAssetNumber | one of these three | Stable identity for skip detection |
 | status | no | Default OPERATIONAL (or ACTIVE legacy) |
 | department | no | Defaults from unit PRIMARY responsibility when possible |
 | criticality | no | Default ROUTINE |
 
 ### Location matching
 
-Resolves `Floor → Neighborhood → Space` by name against Facility Builder hierarchy.  
+Resolves Floor → Wing → Room by name against Facility Builder hierarchy.  
 **Never** places an asset at facility root on match failure.
 
 ### Duplicate rules
