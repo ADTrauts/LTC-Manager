@@ -192,16 +192,19 @@ test(
         /valid facility service date/,
       );
       const forecast = await read();
-      const started = Promise.withResolvers<void>();
+      let signalReviewStarted!: () => void;
+      const reviewStarted = new Promise<void>((resolve) => {
+        signalReviewStarted = resolve;
+      });
       const saving = db.$transaction(async (tx) => {
         await lockCalendarBoard(tx, board);
         const plan = await tx.operationalAssignmentPlan.create({ data: where });
         const reviewing = other.$transaction(async (concurrent) => {
-          started.resolve();
+          signalReviewStarted();
           await lockCalendarBoard(concurrent, board, { publish: true });
           return loadCalendarEstablishment(concurrent, board);
         });
-        await started.promise;
+        await reviewStarted;
         await tx.operationalAssignment.create({ data: { ...placement, planId: plan.id } });
         return { reviewing };
       });
