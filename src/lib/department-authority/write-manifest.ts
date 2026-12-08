@@ -153,6 +153,7 @@ export const WRITE_MANIFEST: WriteManifest = {
   ]),
   [`${PROTECTED}/admin/facility/builder/import-actions.ts`]: each(GOVERNANCE, [
     "getFacilityStructureTemplateAction",
+    "downloadFacilityStructureExportAction",
     "previewFacilityStructureImportAction",
     "confirmFacilityStructureImportAction",
   ]),
@@ -298,6 +299,7 @@ export const WRITE_MANIFEST: WriteManifest = {
     "reconcileOnboardingWorkbook",
   ]),
   [`${PROTECTED}/employees/csv-import-actions.ts`]: each(department("department"), [
+    "downloadEmployeeUpdateExportAction",
     "previewEmployeeCsvAction",
     "confirmEmployeeCsvAction",
   ]),
@@ -388,6 +390,7 @@ export const WRITE_MANIFEST: WriteManifest = {
   // Asset import: each row names its using Department.
   [`${PROTECTED}/assets/import-actions.ts`]: each(department("department"), [
     "getAssetImportTemplateAction",
+    "downloadAssetExportAction",
     "previewAssetImportAction",
     "confirmAssetImportAction",
   ]),

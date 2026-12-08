@@ -6,6 +6,7 @@ import { requireBulkImportAuthority } from "./authority";
 import {
   FACILITY_STRUCTURE_CSV_HEADERS,
   FACILITY_STRUCTURE_CSV_TEMPLATE,
+  exportFacilityStructureCsv,
   finalizeFacilityPlanConfirmability,
   formatFacilityLocationPreviewMeta,
   orderedFacilityCreatePlan,
@@ -14,6 +15,7 @@ import {
   resolveFacilityStructureRowIntent,
   type FacilityStructureCatalog,
 } from "./facility-structure";
+import { buildFacilityStructurePlanFromCsv } from "./facility-structure-execute";
 
 function emptyCatalog(
   overrides?: Partial<FacilityStructureCatalog>,
@@ -631,5 +633,113 @@ Science Hall,Floor 1,Labs,Lab A,Office
     assert.equal(plan.buildingsToCreate, 1);
     assert.equal(plan.floorsToCreate, 1);
     assert.equal(plan.floorsReused, 0);
+  });
+});
+
+describe("facility structure current export", () => {
+  const populated = emptyCatalog({
+    units: [
+      {
+        id: "floor-1",
+        name: "Floor 1",
+        hierarchyRole: UnitHierarchyRole.FLOOR,
+        parentUnitId: null,
+        isActive: true,
+        displayOrder: 100,
+        description: null,
+      },
+      {
+        id: "nbh-1",
+        name: "1A - Naval Park",
+        hierarchyRole: UnitHierarchyRole.NEIGHBORHOOD,
+        parentUnitId: "floor-1",
+        isActive: true,
+        displayOrder: 100,
+        description: null,
+      },
+      {
+        id: "nbh-empty",
+        name: "Empty Wing",
+        hierarchyRole: UnitHierarchyRole.NEIGHBORHOOD,
+        parentUnitId: "floor-1",
+        isActive: true,
+        displayOrder: 200,
+        description: null,
+      },
+    ],
+    spaces: [
+      {
+        id: "sp-1",
+        unitId: "nbh-1",
+        name: "Room 101",
+        spaceType: SpaceType.PATIENT_ROOM,
+        customTypeLabel: null,
+        roomNumber: "101",
+        code: null,
+        description: null,
+        isActive: true,
+        sortOrder: 100,
+      },
+      {
+        id: "sp-inactive",
+        unitId: "nbh-1",
+        name: "Closed Room",
+        spaceType: SpaceType.OFFICE,
+        customTypeLabel: null,
+        roomNumber: null,
+        code: null,
+        description: null,
+        isActive: false,
+        sortOrder: 200,
+      },
+      {
+        id: "sp-formula",
+        unitId: "nbh-1",
+        name: "Dietitian Office",
+        spaceType: SpaceType.OTHER,
+        customTypeLabel: "Special",
+        roomNumber: null,
+        code: null,
+        description: "=HACK",
+        isActive: true,
+        sortOrder: 150,
+      },
+    ],
+  });
+
+  it("exports headers only for an empty facility", () => {
+    const csv = exportFacilityStructureCsv(emptyCatalog());
+    assert.equal(csv.trim().split("\n").length, 1);
+    assert.match(csv, /^building,floor\*,wing,/);
+  });
+
+  it("exports active locations and empty wings, skips inactive, and formula-escapes cells", () => {
+    const csv = exportFacilityStructureCsv(populated, [
+      { spaceId: "sp-1", departmentId: "dept-dietary" },
+    ]);
+    assert.match(csv, /Room 101/);
+    assert.match(csv, /Empty Wing/);
+    assert.doesNotMatch(csv, /Closed Room/);
+    assert.match(csv, /'=HACK/);
+    assert.match(csv, /Dietary/);
+    const withoutFormulaDescription = {
+      ...populated,
+      spaces: populated.spaces.map((space) =>
+        space.id === "sp-formula" ? { ...space, description: null } : space,
+      ),
+    };
+    const roundTripCsv = exportFacilityStructureCsv(withoutFormulaDescription, [
+      { spaceId: "sp-1", departmentId: "dept-dietary" },
+    ]);
+    const built = buildFacilityStructurePlanFromCsv(
+      roundTripCsv,
+      withoutFormulaDescription,
+      "current.csv",
+    );
+    assert.equal(built.ok, true);
+    if (!built.ok) return;
+    assert.equal(built.plan.counts.invalidRows, 0);
+    assert.equal(built.plan.spacesToCreate, 0);
+    assert.ok(built.plan.counts.reuseCount > 0);
   });
 });

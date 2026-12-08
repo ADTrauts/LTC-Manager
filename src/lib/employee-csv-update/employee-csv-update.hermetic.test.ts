@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { FacilitySession } from "@/lib/auth";
-import { EMPLOYEE_CSV_TEMPLATE, parseEmployeeUpdateCsv } from "@/lib/employee-csv-import";
+import { EMPLOYEE_CSV_TEMPLATE, exportEmployeeUpdateCsv, parseEmployeeUpdateCsv } from "@/lib/employee-csv-import";
 import { confirmEmployeeCsv, previewEmployeeCsv, requireEmployeeCsvAuthority } from "./service";
+import { RoleKey, EmploymentType, EmployeeStatus } from "@prisma/client";
 
 const session = { uid: "actor", facilityId: "facility", role: "MANAGER", authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", sessionVersion: 0, name: "Manager", email: "manager@example.com" } as FacilitySession;
 
@@ -10,6 +11,44 @@ test("names-only and fully blank optional cells produce patches without defaults
   assert.deepEqual(parseEmployeeUpdateCsv("firstName,lastName\nJane,Doe")[0]!.values, { firstName: "Jane", lastName: "Doe" });
   assert.deepEqual(parseEmployeeUpdateCsv("employeeId,email,roleType,status,workStations\nemp_1, ,,,")[0]!.values, { employeeId: "emp_1" });
   assert.equal(EMPLOYEE_CSV_TEMPLATE.trim().split("\n").length, 1);
+});
+
+test("current employee export is headers-only when empty and includes employeeId when populated", () => {
+  assert.equal(exportEmployeeUpdateCsv([]).trim().split("\n").length, 1);
+  const csv = exportEmployeeUpdateCsv([
+    {
+      id: "emp_1",
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      phone: null,
+      roleType: RoleKey.STAFF,
+      employmentType: EmploymentType.FULL_TIME,
+      status: EmployeeStatus.ACTIVE,
+      unionMember: false,
+      onLeave: false,
+      hireDate: null,
+      jobClassification: null,
+      chrcStatus: null,
+      chrcClearedAt: null,
+      chrcNotes: null,
+      birthMonth: null,
+      birthDay: null,
+      shirtSize: null,
+      hrNotes: "=secret",
+      workStations: [],
+      primaryUnitName: "Floor 1",
+      terminationDate: null,
+      chrcOffboardingCompletedAt: null,
+      chrcOffboardingNotes: null,
+    },
+  ]);
+  assert.match(csv, /emp_1/);
+  assert.match(csv, /'=secret/);
+  const rows = parseEmployeeUpdateCsv(csv);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.values.employeeId, "emp_1");
+  assert.equal(rows[0]!.values.firstName, "Jane");
 });
 
 test("clear is distinct from blank, and explicit false remains false", () => {

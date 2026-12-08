@@ -5,6 +5,8 @@ import { requireBulkImportAuthority } from "@/lib/bulk-import/authority";
 import {
   ASSET_CSV_HEADERS,
   ASSET_CSV_TEMPLATE,
+  AssetExportError,
+  exportAssetsCsv,
 } from "@/lib/bulk-import/asset-import";
 import {
   buildAssetImportPlanFromCsv,
@@ -69,6 +71,22 @@ export async function getAssetImportTemplateAction(): Promise<string> {
   const session = await requireFacilitySession();
   requireBulkImportAuthority(session, "SUPERVISOR");
   return ASSET_CSV_TEMPLATE;
+}
+
+export async function downloadAssetExportAction(): Promise<
+  { ok: true; csv: string } | { ok: false; error: string }
+> {
+  const session = await requireFacilitySession();
+  requireBulkImportAuthority(session, "SUPERVISOR");
+  try {
+    const catalog = await loadAssetImportCatalog(prisma, session.facilityId);
+    return { ok: true, csv: exportAssetsCsv(catalog) };
+  } catch (error) {
+    if (error instanceof AssetExportError) {
+      return { ok: false, error: error.message };
+    }
+    throw error;
+  }
 }
 
 export async function previewAssetImportAction(

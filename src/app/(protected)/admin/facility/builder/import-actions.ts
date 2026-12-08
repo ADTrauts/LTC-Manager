@@ -7,6 +7,8 @@ import { buildValidationResultsCsv } from "@/lib/bulk-import/csv";
 import {
   FACILITY_STRUCTURE_CSV_HEADERS,
   FACILITY_STRUCTURE_CSV_TEMPLATE,
+  FacilityStructureExportError,
+  exportFacilityStructureCsv,
 } from "@/lib/bulk-import/facility-structure";
 import {
   buildFacilityStructurePlanFromCsv,
@@ -125,6 +127,26 @@ export async function getFacilityStructureTemplateAction(): Promise<string> {
   const session = await requireFacilitySession();
   requireBulkImportAuthority(session, "MANAGER");
   return FACILITY_STRUCTURE_CSV_TEMPLATE;
+}
+
+export async function downloadFacilityStructureExportAction(): Promise<
+  { ok: true; csv: string } | { ok: false; error: string }
+> {
+  const session = await requireFacilitySession();
+  requireBulkImportAuthority(session, "MANAGER");
+  try {
+    const catalog = await loadFacilityStructureCatalog(prisma, session.facilityId);
+    const responsibilities = await prisma.unitSpaceResponsibility.findMany({
+      where: { space: { facilityId: session.facilityId } },
+      select: { spaceId: true, departmentId: true },
+    });
+    return { ok: true, csv: exportFacilityStructureCsv(catalog, responsibilities) };
+  } catch (error) {
+    if (error instanceof FacilityStructureExportError) {
+      return { ok: false, error: error.message };
+    }
+    throw error;
+  }
 }
 
 export async function previewFacilityStructureImportAction(

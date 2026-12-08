@@ -13,6 +13,7 @@ import {
 import {
   CUSTOM_SPACE_PRESET_KEY,
   SPACE_TYPE_PRESETS,
+  findPresetForStoredSpace,
   resolveSpaceTypeFromPreset,
   type ResolvedSpaceTypeInput,
 } from "@/lib/facility-builder/space-type-presets";
@@ -24,9 +25,11 @@ import {
   normalizeHeaderKey,
   readCsvText,
   rowsToCsv,
+  rowsToExportCsv,
 } from "./csv";
 import { templateColumnNames } from "./template-columns";
 import {
+  BULK_IMPORT_MAX_ROWS,
   emptyBulkImportCounts,
   type BulkImportCounts,
   type BulkImportFieldError,
@@ -114,6 +117,132 @@ export const FACILITY_STRUCTURE_CSV_TEMPLATE = rowsToCsv(
   ],
 );
 
+function unitById(catalog: FacilityStructureCatalog): Map<string, ExistingUnitSnapshot> {
+  return new Map(catalog.units.map((unit) => [unit.id, unit]));
+}
+
+function ancestryNames(
+  catalog: FacilityStructureCatalog,
+  unitId: string | null,
+): { building: string; floor: string; neighborhood: string } {
+  const byId = unitById(catalog);
+  let building = "";
+  let floor = "";
+  let neighborhood = "";
+  let current = unitId ? byId.get(unitId) ?? null : null;
+  while (current) {
+    const kind = resolveBuilderNodeDisplayKind(current);
+    if (kind === "building" && !building) building = current.name;
+    else if (kind === "floor" && !floor) floor = current.name;
+    else if ((kind === "neighborhood" || kind === "legacy_location") && !neighborhood) {
+      neighborhood = current.name;
+    } else if (!floor && kind !== "building") {
+      // Legacy / staged units without hierarchyRole still export as the floor/wing path people typed.
+      if (!neighborhood) neighborhood = current.name;
+      else if (!floor) floor = current.name;
+    }
+    current = current.parentUnitId ? byId.get(current.parentUnitId) ?? null : null;
+  }
+  return { building, floor, neighborhood };
+}
+
+function departmentLabelForSpace(
+  catalog: FacilityStructureCatalog,
+  spaceId: string,
+  responsibilities: readonly FacilityStructureExportResponsibility[],
+): string {
+  const matches = responsibilities.filter((row) => row.spaceId === spaceId);
+  if (matches.length !== 1) return "";
+  const department = catalog.departments.find((row) => row.id === matches[0]!.departmentId);
+  return department?.name ?? "";
+}
+
+/**
+ * Live Facility structure inventory CSV using the same columns as the import template.
+ * Active places only. Empty facility → headers only. Caps at BULK_IMPORT_MAX_ROWS.
+ */
+export function exportFacilityStructureCsv(
+  catalog: FacilityStructureCatalog,
+  responsibilities: readonly FacilityStructureExportResponsibility[] = [],
+): string {
+  const headers = templateColumnNames(
+    FACILITY_STRUCTURE_CSV_HEADERS,
+    FACILITY_STRUCTURE_CSV_REQUIRED,
+  );
+  const activeUnits = catalog.units
+    .filter((unit) => unit.isActive)
+    .slice()
+    .sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
+  const activeSpaces = catalog.spaces
+    .filter((space) => space.isActive)
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+
+  const spacesByUnit = new Map<string, ExistingSpaceSnapshot[]>();
+  for (const space of activeSpaces) {
+    if (!space.unitId) continue;
+    const list = spacesByUnit.get(space.unitId) ?? [];
+    list.push(space);
+    spacesByUnit.set(space.unitId, list);
+  }
+
+  const rows: string[][] = [];
+  const coveredFloors = new Set<string>();
+  const coveredNeighborhoods = new Set<string>();
+
+  for (const space of activeSpaces) {
+    const path = ancestryNames(catalog, space.unitId);
+    if (path.floor) coveredFloors.add(path.floor);
+    if (path.neighborhood) coveredNeighborhoods.add(`${path.floor}\0${path.neighborhood}`);
+    const preset = findPresetForStoredSpace({
+      spaceType: space.spaceType,
+      customTypeLabel: space.customTypeLabel,
+    });
+    rows.push([
+      path.building,
+      path.floor,
+      path.neighborhood,
+      space.name,
+      preset.label,
+      space.roomNumber ?? "",
+      space.code ?? "",
+      space.description ?? "",
+      departmentLabelForSpace(catalog, space.id, responsibilities),
+      preset.requiresCustomLabel ? (space.customTypeLabel ?? "") : "",
+    ]);
+  }
+
+  for (const unit of activeUnits) {
+    const kind = resolveBuilderNodeDisplayKind(unit);
+    if (kind === "neighborhood" || kind === "legacy_location") {
+      const path = ancestryNames(catalog, unit.parentUnitId);
+      const floorName = path.floor;
+      const key = `${floorName}\0${unit.name}`;
+      if (coveredNeighborhoods.has(key)) continue;
+      if ((spacesByUnit.get(unit.id) ?? []).length > 0) continue;
+      coveredNeighborhoods.add(key);
+      if (floorName) coveredFloors.add(floorName);
+      rows.push([path.building, floorName, unit.name, "", "", "", "", "", "", ""]);
+    }
+  }
+
+  for (const unit of activeUnits) {
+    if (resolveBuilderNodeDisplayKind(unit) !== "floor") continue;
+    if (coveredFloors.has(unit.name)) continue;
+    const path = ancestryNames(catalog, unit.parentUnitId);
+    const children = activeUnits.filter((child) => child.parentUnitId === unit.id);
+    if (children.length > 0) continue;
+    rows.push([path.building, unit.name, "", "", "", "", "", "", "", ""]);
+  }
+
+  if (rows.length > BULK_IMPORT_MAX_ROWS) {
+    throw new FacilityStructureExportError(
+      `Too many active structure rows (${rows.length}). Maximum export is ${BULK_IMPORT_MAX_ROWS}.`,
+    );
+  }
+  return rowsToExportCsv(headers, rows);
+}
+
 /** Row intent derived from which hierarchy fields are filled. */
 export type FacilityStructureRowIntent = "floor" | "neighborhood" | "location";
 
@@ -152,6 +281,14 @@ export type FacilityStructureCatalog = {
   spaces: ExistingSpaceSnapshot[];
   departments: ExistingDepartmentSnapshot[];
 };
+
+/** Optional space-level Department responsibility used only for current-structure export. */
+export type FacilityStructureExportResponsibility = {
+  spaceId: string;
+  departmentId: string;
+};
+
+export class FacilityStructureExportError extends Error {}
 
 export type ParsedFacilityStructureRow = {
   rowNumber: number;

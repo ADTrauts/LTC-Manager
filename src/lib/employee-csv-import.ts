@@ -1,4 +1,5 @@
 import { ChrcStatus, EmployeeStatus, EmploymentType, JobClassification, RoleKey, WorkStation } from "@prisma/client";
+import { rowsToExportCsv } from "@/lib/bulk-import/csv";
 import { SHIRT_SIZE_VALUES } from "@/lib/employee-hr-labels";
 
 export class EmployeeCsvInputError extends Error {}
@@ -22,6 +23,76 @@ export const EMPLOYEE_CLEARABLE_FIELDS: ReadonlySet<EmployeeCsvField> = new Set(
   "email", "phone", "hireDate", "jobClassification", "chrcStatus", "chrcClearedAt", "chrcNotes",
   "birthMonth", "birthDay", "shirtSize", "hrNotes", "primaryUnit", "workStations",
 ]);
+
+export type EmployeeUpdateExportRow = {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string | null;
+  phone: string | null;
+  roleType: RoleKey;
+  employmentType: EmploymentType;
+  status: EmployeeStatus;
+  unionMember: boolean;
+  onLeave: boolean;
+  hireDate: Date | null;
+  jobClassification: JobClassification | null;
+  chrcStatus: ChrcStatus | null;
+  chrcClearedAt: Date | null;
+  chrcNotes: string | null;
+  birthMonth: number | null;
+  birthDay: number | null;
+  shirtSize: string | null;
+  hrNotes: string | null;
+  workStations: ReadonlyArray<{ station: WorkStation }>;
+  primaryUnitName: string | null;
+  terminationDate: Date | null;
+  chrcOffboardingCompletedAt: Date | null;
+  chrcOffboardingNotes: string | null;
+};
+
+function day(value: Date | null): string {
+  return value ? value.toISOString().slice(0, 10) : "";
+}
+
+/**
+ * Live employee inventory for the update CSV path. Includes employeeId for exact matching.
+ * Caps at EMPLOYEE_CSV_MAX_ROWS.
+ */
+export function exportEmployeeUpdateCsv(employees: readonly EmployeeUpdateExportRow[]): string {
+  if (employees.length > EMPLOYEE_CSV_MAX_ROWS) {
+    throw new EmployeeCsvInputError(
+      `Too many employees (${employees.length}). Maximum export is ${EMPLOYEE_CSV_MAX_ROWS}.`,
+    );
+  }
+  const rows = employees.map((employee) => [
+    employee.id,
+    employee.firstName,
+    employee.lastName,
+    employee.email ?? "",
+    employee.phone ?? "",
+    employee.roleType,
+    employee.employmentType,
+    employee.status,
+    employee.unionMember ? "true" : "false",
+    employee.onLeave ? "true" : "false",
+    day(employee.hireDate),
+    employee.jobClassification ?? "",
+    employee.chrcStatus ?? "",
+    day(employee.chrcClearedAt),
+    employee.chrcNotes ?? "",
+    employee.birthMonth != null ? String(employee.birthMonth) : "",
+    employee.birthDay != null ? String(employee.birthDay) : "",
+    employee.shirtSize ?? "",
+    employee.hrNotes ?? "",
+    employee.workStations.map((row) => row.station).sort().join("|"),
+    employee.primaryUnitName ?? "",
+    day(employee.terminationDate),
+    day(employee.chrcOffboardingCompletedAt),
+    employee.chrcOffboardingNotes ?? "",
+  ]);
+  return rowsToExportCsv([...EMPLOYEE_CSV_FIELDS], rows);
+}
 
 export type EmployeeUpdateValues = Partial<{
   employeeId: string; firstName: string; lastName: string; email: string | null; phone: string | null;

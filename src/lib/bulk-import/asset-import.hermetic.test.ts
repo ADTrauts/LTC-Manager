@@ -4,6 +4,7 @@ import { UnitHierarchyRole } from "@prisma/client";
 
 import {
   ASSET_CSV_TEMPLATE,
+  exportAssetsCsv,
   parseAssetImportCsv,
   planAssetImport,
   type AssetImportCatalog,
@@ -204,6 +205,63 @@ Asset B,Fridge,Floor 1,1A - Naval Park,CODE-1
     const plan = planAssetImport(parsed.rows, catalog());
     assert.equal(plan.createCount, 1);
     assert.ok(plan.rows.some((r) => r.status === "skip"));
+  });
+});
+
+describe("asset current export", () => {
+  it("exports headers only when no assets exist", () => {
+    const csv = exportAssetsCsv(catalog());
+    assert.equal(csv.trim().split("\n").length, 1);
+    assert.match(csv, /^name\*,equipmentType\*,floor\*,wing\*,/);
+  });
+
+  it("exports active assets with path names and skips retired rows; re-import skips identities", () => {
+    const populated = catalog({
+      assets: [
+        {
+          id: "a1",
+          departmentId: "d1",
+          assetCode: "TV-COOL-01",
+          name: "Walk-in Cooler",
+          equipmentType: "Refrigerator",
+          serialNumber: null,
+          facilityAssetNumber: null,
+          unitId: "n1",
+          spaceId: "sp1",
+          status: "OPERATIONAL",
+          manufacturer: null,
+          model: null,
+          criticality: "ROUTINE",
+          notes: "=NOTE",
+          description: null,
+          retiredAt: null,
+        },
+        {
+          id: "a2",
+          departmentId: "d1",
+          assetCode: "TV-OLD-01",
+          name: "Retired Oven",
+          equipmentType: "Oven",
+          serialNumber: null,
+          facilityAssetNumber: null,
+          unitId: "n1",
+          spaceId: "sp1",
+          status: "RETIRED",
+          retiredAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      ],
+    });
+    const csv = exportAssetsCsv(populated);
+    assert.match(csv, /Walk-in Cooler/);
+    assert.match(csv, /1A - Naval Park/);
+    assert.match(csv, /'=NOTE/);
+    assert.doesNotMatch(csv, /Retired Oven/);
+    const parsed = parseAssetImportCsv(csv);
+    assert.ok(parsed.ok);
+    if (!parsed.ok) return;
+    const plan = planAssetImport(parsed.rows, populated);
+    assert.equal(plan.createCount, 0);
+    assert.ok(plan.rows.every((row) => row.action === "skip" || row.status === "skip"));
   });
 });
 

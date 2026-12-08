@@ -1,9 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { confirmEmployeeCsvAction, previewEmployeeCsvAction } from "@/app/(protected)/employees/csv-import-actions";
+import { confirmEmployeeCsvAction, downloadEmployeeUpdateExportAction, previewEmployeeCsvAction } from "@/app/(protected)/employees/csv-import-actions";
 import { EMPLOYEE_CSV_TEMPLATE, EMPLOYEE_UPDATE_CONTRACT } from "@/lib/employee-csv-import";
 import type { EmployeeCsvPreview, EmployeeCsvResult } from "@/lib/employee-csv-update/types";
+
+function downloadText(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 
 export function ImportCsvForm() {
   const [file, setFile] = useState<File | null>(null);
@@ -50,8 +59,29 @@ export function ImportCsvForm() {
     <div className="space-y-6" data-testid="employee-csv-import">
       <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-semibold text-zinc-900">Update existing employees</h2>
-        <p className="mt-2 text-sm text-zinc-600">Download a template, upload, validate, review changes, then confirm. A * on a column name means that column is required on every row. This update file has no column required on every row: identify each person with employeeId, email, or both firstName and lastName. Upload and preview save nothing. Maximum 500 rows and 2 MB.</p>
-        <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(EMPLOYEE_CSV_TEMPLATE)}`} download="vssyl-employee-update-template.csv" className="mt-2 inline-block text-sm font-medium underline">Download template CSV</a>
+        <p className="mt-2 text-sm text-zinc-600">Download a blank template or the current employee list, edit, upload, validate, review changes, then confirm. Identify each person with employeeId, email, or both firstName and lastName. Upload and preview save nothing. Maximum 500 rows and 2 MB.</p>
+        <div className="mt-2 flex flex-wrap gap-4">
+          <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(EMPLOYEE_CSV_TEMPLATE)}`} download="vssyl-employee-update-template.csv" className="inline-block text-sm font-medium underline" data-testid="employee-csv-download-template">Download template CSV</a>
+          <button
+            type="button"
+            disabled={pending}
+            className="text-sm font-medium underline disabled:opacity-50"
+            data-testid="employee-csv-download-current"
+            onClick={() => {
+              setError(null);
+              setPending(true);
+              void downloadEmployeeUpdateExportAction()
+                .then((response) => {
+                  if (!response.ok) throw new Error(response.error);
+                  downloadText("vssyl-employees-current.csv", response.data);
+                })
+                .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not download current employees."))
+                .finally(() => setPending(false));
+            }}
+          >
+            Download current employees CSV
+          </button>
+        </div>
         <form onSubmit={validate} className="mt-4 space-y-3">
           <label className="block text-sm text-zinc-700">File (.csv)
             <input type="file" name="file" accept=".csv,text/csv" required disabled={pending} className="mt-1 block w-full text-sm"
