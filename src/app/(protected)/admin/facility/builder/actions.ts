@@ -50,6 +50,11 @@ import {
 import {
   planResponsibilitySync,
 } from "@/lib/facility-builder/department-responsibility-sync";
+import {
+  replaceRoomTypeDepartmentDefaults,
+  syncExclusionsAfterSpaceDepartmentCheckboxSet,
+  syncSpaceAfterRoomTypeChange,
+} from "@/lib/facility-builder/room-type-department-defaults";
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -598,7 +603,7 @@ export async function createBuilderSpaceAction(formData: FormData) {
     });
     const sortOrder = nextAppendSortOrder(siblings);
 
-    await prisma.unitSpace.create({
+    const created = await prisma.unitSpace.create({
       data: {
         unitId: null,
         parentSpaceId,
@@ -613,7 +618,17 @@ export async function createBuilderSpaceAction(formData: FormData) {
         sortOrder,
         isActive: parsed.isActive,
       },
+      select: { id: true },
     });
+    await syncSpaceAfterRoomTypeChange(
+      {
+        spaceId: created.id,
+        facilityId: session.facilityId,
+        previousFacilityRoomTypeId: null,
+        nextFacilityRoomTypeId: resolved.facilityRoomTypeId,
+      },
+      prisma,
+    );
 
     revalidateBuilderViews();
     return;
@@ -648,7 +663,7 @@ export async function createBuilderSpaceAction(formData: FormData) {
   });
   const sortOrder = nextAppendSortOrder(siblings);
 
-  await prisma.unitSpace.create({
+  const created = await prisma.unitSpace.create({
     data: {
       unitId,
       parentSpaceId,
@@ -663,7 +678,17 @@ export async function createBuilderSpaceAction(formData: FormData) {
       sortOrder,
       isActive: parsed.isActive,
     },
+    select: { id: true },
   });
+  await syncSpaceAfterRoomTypeChange(
+    {
+      spaceId: created.id,
+      facilityId: session.facilityId,
+      previousFacilityRoomTypeId: null,
+      nextFacilityRoomTypeId: resolved.facilityRoomTypeId,
+    },
+    prisma,
+  );
 
   revalidateBuilderViews();
 }
@@ -761,9 +786,10 @@ export async function createBuilderSpacesBulkAction(
       ? parsed.descriptionPrefix
       : null;
 
-  await prisma.$transaction(
-    toCreate.map((name, index) =>
-      prisma.unitSpace.create({
+  await prisma.$transaction(async (tx) => {
+    for (let index = 0; index < toCreate.length; index += 1) {
+      const name = toCreate[index]!;
+      const created = await tx.unitSpace.create({
         data: {
           unitId: parsed.unitId,
           facilityId: unit.facilityId,
@@ -776,9 +802,19 @@ export async function createBuilderSpacesBulkAction(
           sortOrder: Math.min(9999, maxSort + (index + 1) * 10),
           isActive: true,
         },
-      }),
-    ),
-  );
+        select: { id: true },
+      });
+      await syncSpaceAfterRoomTypeChange(
+        {
+          spaceId: created.id,
+          facilityId: session.facilityId,
+          previousFacilityRoomTypeId: null,
+          nextFacilityRoomTypeId: resolved.facilityRoomTypeId,
+        },
+        tx,
+      );
+    }
+  });
 
   revalidateBuilderViews();
 
@@ -815,7 +851,13 @@ export async function updateBuilderSpaceAction(formData: FormData) {
 
   const space = await prisma.unitSpace.findFirst({
     where: { id: parsed.spaceId, facilityId: session.facilityId },
-    select: { id: true, unitId: true, parentSpaceId: true, name: true },
+    select: {
+      id: true,
+      unitId: true,
+      parentSpaceId: true,
+      name: true,
+      facilityRoomTypeId: true,
+    },
   });
   if (!space) throw new Error("Space not found.");
 
@@ -886,6 +928,15 @@ export async function updateBuilderSpaceAction(formData: FormData) {
       ...(nextSortOrder != null ? { sortOrder: nextSortOrder } : {}),
     },
   });
+  await syncSpaceAfterRoomTypeChange(
+    {
+      spaceId: space.id,
+      facilityId: session.facilityId,
+      previousFacilityRoomTypeId: space.facilityRoomTypeId,
+      nextFacilityRoomTypeId: resolved.facilityRoomTypeId,
+    },
+    prisma,
+  );
   await appendPlaceNameChange(prisma, {
     facilityId: session.facilityId,
     placeKind: "SPACE",
@@ -1100,6 +1151,7 @@ export async function setBuilderSpaceDepartmentsAction(input: {
     where: { id: spaceId, facilityId: session.facilityId },
     select: {
       id: true,
+      facilityRoomTypeId: true,
       responsibilities: { select: { id: true, departmentId: true } },
     },
   });
@@ -1107,6 +1159,7 @@ export async function setBuilderSpaceDepartmentsAction(input: {
 
   await assertFacilityDepartments(session.facilityId, departmentIds);
 
+  const previousSelectedDepartmentIds = space.responsibilities.map((r) => r.departmentId);
   const plan = planResponsibilitySync({
     desiredDepartmentIds: departmentIds,
     existing: space.responsibilities.map((r) => ({
@@ -1136,6 +1189,15 @@ export async function setBuilderSpaceDepartmentsAction(input: {
         },
       });
     }
+    await syncExclusionsAfterSpaceDepartmentCheckboxSet(
+      {
+        spaceId,
+        facilityRoomTypeId: space.facilityRoomTypeId,
+        previousSelectedDepartmentIds,
+        nextSelectedDepartmentIds: departmentIds,
+      },
+      tx,
+    );
   });
 
   revalidateBuilderViews();
@@ -2144,6 +2206,7 @@ export async function createFacilityRoomTypeAction(formData: FormData) {
     description: created.description,
     isActive: created.isActive,
     roomCount: created.roomCount,
+    defaultDepartments: created.defaultDepartments,
   };
 }
 
@@ -2170,6 +2233,35 @@ export async function updateFacilityRoomTypeAction(formData: FormData) {
   );
 
   revalidateBuilderViews();
+}
+
+/**
+ * Replace department defaults for a Facility Room Type and materialize onto
+ * every current Room of that type. Future Rooms pick up defaults on create.
+ */
+export async function setFacilityRoomTypeDepartmentDefaultsAction(input: {
+  facilityRoomTypeId: string;
+  departmentIds: string[];
+}) {
+  const session = await requireFacilitySession();
+  requireAtLeastRole(session.role, "MANAGER");
+
+  const facilityRoomTypeId = z.string().cuid().parse(input.facilityRoomTypeId);
+  const departmentIds = z.array(z.string().cuid()).parse(input.departmentIds);
+
+  const result = await prisma.$transaction(async (tx) =>
+    replaceRoomTypeDepartmentDefaults(
+      {
+        facilityId: session.facilityId,
+        facilityRoomTypeId,
+        departmentIds,
+      },
+      tx,
+    ),
+  );
+
+  revalidateBuilderViews();
+  return result;
 }
 
 export type ArchiveFacilityRoomTypeResult = {

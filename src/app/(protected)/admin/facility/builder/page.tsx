@@ -86,7 +86,7 @@ export default async function FacilityBuilderPage({ searchParams }: FacilityBuil
       />
 
       {tab === "room-types" ? (
-        <RoomTypesPanel roomTypes={hierarchy.roomTypes} />
+        <RoomTypesPanel roomTypes={hierarchy.roomTypes} departments={hierarchy.departments} />
       ) : (
         <FacilityBuilderClient
           hierarchy={hierarchy}

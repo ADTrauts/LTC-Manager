@@ -36,6 +36,7 @@ export type FacilityRoomTypeView = Pick<
   | "description"
   | "isActive"
   | "roomCount"
+  | "defaultDepartments"
 >;
 
 export type SpaceView = {

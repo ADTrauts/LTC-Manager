@@ -248,6 +248,8 @@ model Department {
   employeeDepartments            EmployeeDepartment[]
   unitResponsibilities           UnitDepartmentResponsibility[]
   spaceResponsibilities          UnitSpaceResponsibility[]
+  roomTypeDepartmentDefaults     FacilityRoomTypeDepartmentDefault[]
+  spaceResponsibilityExclusions  UnitSpaceResponsibilityExclusion[]
   assets                         Asset[]
   workShifts                     WorkShift[]
   repairsRequesting              Repair[]                                @relation("RepairRequestingDepartment")
@@ -1909,12 +1911,32 @@ model FacilityRoomType {
   isActive              Boolean                            @default(true)
   archivedAt            DateTime?
   spaces                UnitSpace[]
+  /// Departments auto-assigned to Rooms of this type (materialized on UnitSpaceResponsibility).
+  departmentDefaults    FacilityRoomTypeDepartmentDefault[]
   createdAt             DateTime                           @default(now())
   updatedAt             DateTime                           @updatedAt
 
   @@unique([facilityId, displayName])
   @@index([facilityId, isActive, displayOrder])
   @@index([facilityId, baseTypeKey])
+}
+
+/// Facility Room Type → Department default responsibility.
+/// Checking a department here assigns it to every current and future Room of this type,
+/// unless that Room opts out via UnitSpaceResponsibilityExclusion.
+/// Materializes into UnitSpaceResponsibility only — never invents Logs, Coverage, Cycles, or Teams.
+model FacilityRoomTypeDepartmentDefault {
+  id                 String           @id @default(cuid())
+  facilityRoomTypeId String
+  facilityRoomType   FacilityRoomType @relation(fields: [facilityRoomTypeId], references: [id], onDelete: Cascade)
+  departmentId       String
+  department         Department       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@unique([facilityRoomTypeId, departmentId])
+  @@index([facilityRoomTypeId])
+  @@index([departmentId])
 }
 
 /// Physical sub-location within a Unit (room, service area, storage, etc.).
@@ -1943,6 +1965,8 @@ model UnitSpace {
   sortOrder                  Int                                          @default(100)
   description                String?
   responsibilities           UnitSpaceResponsibility[]
+  /// Opt-outs from Facility Room Type department defaults for this Room.
+  responsibilityExclusions   UnitSpaceResponsibilityExclusion[]
   operationalEvidenceRecords OperationalEvidenceRecord[]
   logAttachments             LogAttachment[]
   assets                     Asset[]
@@ -1963,6 +1987,22 @@ model UnitSpace {
   @@index([unitId, isActive, sortOrder])
   @@index([facilityRoomTypeId])
   @@index([parentSpaceId])
+}
+
+/// Room opted out of a Facility Room Type department default.
+/// Created when a user unchecks a type-defaulted department on the Room.
+/// Cleared when they re-check it, the Room Type changes, or the type no longer defaults that department.
+model UnitSpaceResponsibilityExclusion {
+  id           String     @id @default(cuid())
+  spaceId      String
+  space        UnitSpace  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([spaceId, departmentId])
+  @@index([spaceId])
+  @@index([departmentId])
 }
 
 /// Lifecycle for an enduring Department Team (organizational subgroup).
