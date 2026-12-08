@@ -85,7 +85,7 @@ function mockDb(options: {
 }
 
 describe("Food and Nutrition product identity", () => {
-  it("publishes Food and Nutrition, EVS, and Plant as AVAILABLE customer Products", () => {
+  it("publishes Food and Nutrition, EVS, Plant, and Cafeteria Dining as AVAILABLE customer Products", () => {
     const catalog = deriveFacilityDepartmentCatalog({
       departments: [],
       entitlements: [],
@@ -118,6 +118,13 @@ describe("Food and Nutrition product identity", () => {
           description:
             "Manage facility maintenance requests, Issues, Work Orders, Assets, and Preventive Maintenance in one operational workspace.",
         },
+        {
+          productKey: "CAFETERIA_DINING",
+          name: "Cafeteria Dining",
+          status: "AVAILABLE",
+          description:
+            "Multi-station cafeteria and business dining: dayparts, station Menus, and station staffing.",
+        },
       ],
     );
     assert.deepEqual(catalog[0]?.customerCapabilities, [
@@ -133,7 +140,7 @@ describe("Food and Nutrition product identity", () => {
     assert.equal(catalog[0]?.applicabilitySummary, "For hospitals and long-term care.");
     assert.equal(getDepartmentProduct("EVS")?.status, "AVAILABLE");
     assert.equal(getDepartmentProduct("PLANT")?.status, "AVAILABLE");
-    assert.equal(listDepartmentProducts().filter((product) => product.status === "AVAILABLE").length, 3);
+    assert.equal(listDepartmentProducts().filter((product) => product.status === "AVAILABLE").length, 4);
   });
 
   it("resolves legacy DIETARY to Food and Nutrition without a second sellable Product", () => {

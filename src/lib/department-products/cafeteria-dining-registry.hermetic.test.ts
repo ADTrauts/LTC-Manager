@@ -11,16 +11,18 @@ import {
 } from "./registry";
 import { getRolesForDepartment, isRoleValidForDepartment, OPERATIONAL_ROLE_REGISTRY } from "@/lib/scheduling/assignment-roles";
 
-describe("Cafeteria Dining Department Product (DEVELOPMENT)", () => {
-  it("is registered at DEVELOPMENT and is not customer-visible or installable", () => {
+describe("Cafeteria Dining Department Product (AVAILABLE)", () => {
+  it("is registered at AVAILABLE and is customer-visible and installable", () => {
     const product = getDepartmentProduct("CAFETERIA_DINING");
     assert.ok(product);
     assert.equal(product.name, "Cafeteria Dining");
     assert.equal(product.installationKey, "CAFETERIA");
-    assert.equal(product.status, "DEVELOPMENT");
+    assert.equal(product.status, "AVAILABLE");
     assert.equal(product.domainCapability, null);
-    assert.equal(isDepartmentProductCustomerVisible(product), false);
-    assert.equal(isDepartmentProductAvailableForInstall(product), false);
+    assert.equal(product.versionLabel, "1.0");
+    assert.equal(product.releasedOn, "2026-12-08");
+    assert.equal(isDepartmentProductCustomerVisible(product), true);
+    assert.equal(isDepartmentProductAvailableForInstall(product), true);
   });
 
   it("resolves the installed Department key CAFETERIA to the Product", () => {
@@ -28,13 +30,13 @@ describe("Cafeteria Dining Department Product (DEVELOPMENT)", () => {
     assert.equal(resolveDepartmentProductForInstallationKey("CAFETERIA")?.productKey, "CAFETERIA_DINING");
   });
 
-  it("keeps the Food and Nutrition DIETARY alias and the three AVAILABLE products unchanged", () => {
+  it("keeps Food and Nutrition, EVS, and Plant AVAILABLE alongside Cafeteria Dining", () => {
     assert.equal(getDepartmentProduct("DIETARY")?.productKey, "HEALTHCARE_FOOD_NUTRITION");
     assert.equal(getDepartmentProduct("EVS")?.productKey, "EVS");
     assert.equal(getDepartmentProduct("PLANT")?.productKey, "PLANT");
     assert.equal(
       listDepartmentProducts().filter((product) => product.status === "AVAILABLE").length,
-      3,
+      4,
     );
   });
 

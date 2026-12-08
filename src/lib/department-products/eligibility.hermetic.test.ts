@@ -38,7 +38,7 @@ describe("Department Product release visibility", () => {
     );
   });
 
-  it("returns Dietary, EVS, and Plant from the customer marketplace catalog", () => {
+  it("returns Dietary, EVS, Plant, and Cafeteria Dining from the customer marketplace catalog", () => {
     const catalog = deriveFacilityDepartmentCatalog({
       departments: [
         { id: "dept_dietary", key: "DIETARY", isActive: true },
@@ -50,7 +50,7 @@ describe("Department Product release visibility", () => {
     });
     assert.deepEqual(
       catalog.map((item) => item.productKey),
-      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT"],
+      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT", "CAFETERIA_DINING"],
     );
     assert.equal(catalog[0]?.installationKey, "DIETARY");
     assert.equal(catalog[0]?.installed, true);

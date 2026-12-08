@@ -170,10 +170,20 @@ describe("Department Product applicability", () => {
           applicabilitySummary: "For hospitals and long-term care.",
           releaseStatus: "AVAILABLE",
         },
+        {
+          productKey: "CAFETERIA_DINING",
+          industry: "OTHER",
+          industryLabel: "Other",
+          facilityTypes: ["OTHER"],
+          facilityTypeLabels: ["Other"],
+          applicabilitySummary: null,
+          releaseStatus: "AVAILABLE",
+        },
       ],
     );
     assert.equal(evs.status, "AVAILABLE");
     assert.equal(plant.status, "AVAILABLE");
+    assert.equal(getDepartmentProduct("CAFETERIA_DINING")?.status, "AVAILABLE");
 
     const catalogSource = source("src/lib/department-products/facility-catalog.ts");
     assert.doesNotMatch(catalogSource, /productAppliesToFacility/);

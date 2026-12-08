@@ -205,14 +205,23 @@ const DEPARTMENT_PRODUCTS: readonly DepartmentProduct[] = [
     releasedOn: "2026-10-07",
   },
   {
-    // Blueprint: docs/product/18_CAFETERIA_DINING.md. DEVELOPMENT only; not customer-visible.
+    // Blueprint: docs/product/18_CAFETERIA_DINING.md. Released for customer install 2026-12-08.
     productKey: "CAFETERIA_DINING",
     name: "Cafeteria Dining",
     installationKey: "CAFETERIA",
     defaultDepartmentName: "Cafeteria Dining",
     industry: "OTHER",
     facilityTypes: ["OTHER"],
-    status: "DEVELOPMENT",
+    status: "AVAILABLE",
+    shortDescription:
+      "Multi-station cafeteria and business dining: dayparts, station Menus, and station staffing.",
+    customerCapabilities: [
+      "Operating Rhythm",
+      "Records",
+      "Menus",
+      "People & Coverage",
+      "Audit / Reports",
+    ],
     sortOrder: 40,
     domainCapability: null,
     starters: {
@@ -222,8 +231,8 @@ const DEPARTMENT_PRODUCTS: readonly DepartmentProduct[] = [
       responsibilityPresets: true,
       menus: true,
     },
-    versionLabel: null,
-    releasedOn: null,
+    versionLabel: "1.0",
+    releasedOn: "2026-12-08",
   },
 ];
 
