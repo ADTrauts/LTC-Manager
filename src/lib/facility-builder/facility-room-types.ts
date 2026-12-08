@@ -76,7 +76,7 @@ export async function listFacilityRoomTypes(
     isActive: row.isActive,
     archivedAt: row.archivedAt,
     roomCount: row._count.spaces,
-    defaultDepartments: row.departmentDefaults.map((entry) => ({
+    defaultDepartments: (row.departmentDefaults ?? []).map((entry) => ({
       id: entry.department.id,
       key: entry.department.key,
       name: entry.department.name,
@@ -217,7 +217,7 @@ export async function updateFacilityRoomType(
       isActive: updated.isActive,
       archivedAt: updated.archivedAt,
       roomCount: updated._count.spaces,
-      defaultDepartments: updated.departmentDefaults.map((entry) => ({
+      defaultDepartments: (updated.departmentDefaults ?? []).map((entry) => ({
         id: entry.department.id,
         key: entry.department.key,
         name: entry.department.name,

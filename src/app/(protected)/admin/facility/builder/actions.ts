@@ -2206,6 +2206,7 @@ export async function createFacilityRoomTypeAction(formData: FormData) {
     description: created.description,
     isActive: created.isActive,
     roomCount: created.roomCount,
+    defaultDepartments: created.defaultDepartments,
   };
 }
 

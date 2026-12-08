@@ -124,8 +124,8 @@ export function RoomTypesPanel({ roomTypes, departments }: Props) {
           <p className="mt-0.5 text-sm text-zinc-600">
             Physical classifications for Rooms in this facility. Assign departments here to
             auto-assign every current and future Room of that type. A single Room can still
-            uncheck a department in Structure. Room Types do not create Logs, milestones,
-            Coverage, cleaning, or maintenance.
+            uncheck a department in Structure. A Room Type does not automatically create Logs,
+            milestones, Coverage, cleaning, or maintenance.
           </p>
         </div>
         <Button type="button" onClick={() => setCreateOpen(true)} data-testid="create-room-type-open">
