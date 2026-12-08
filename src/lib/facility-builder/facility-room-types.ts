@@ -15,6 +15,12 @@ import { roomTypeIdentity } from "./space-type-presets";
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 
+export type FacilityRoomTypeDefaultDepartment = {
+  id: string;
+  key: string;
+  name: string;
+};
+
 export type FacilityRoomTypeRow = {
   id: string;
   facilityId: string;
@@ -26,6 +32,8 @@ export type FacilityRoomTypeRow = {
   isActive: boolean;
   archivedAt: Date | null;
   roomCount: number;
+  /** Departments auto-assigned to Rooms of this type (minus per-room opt-outs). */
+  defaultDepartments: FacilityRoomTypeDefaultDepartment[];
 };
 
 function normalizeDisplayName(name: string): string {
@@ -47,6 +55,12 @@ export async function listFacilityRoomTypes(
     },
     include: {
       _count: { select: { spaces: { where: { isActive: true } } } },
+      departmentDefaults: {
+        orderBy: { department: { sortOrder: "asc" } },
+        select: {
+          department: { select: { id: true, key: true, name: true } },
+        },
+      },
     },
     orderBy: [{ displayOrder: "asc" }, { displayName: "asc" }],
   });
@@ -62,7 +76,16 @@ export async function listFacilityRoomTypes(
     isActive: row.isActive,
     archivedAt: row.archivedAt,
     roomCount: row._count.spaces,
+    defaultDepartments: row.departmentDefaults.map((entry) => ({
+      id: entry.department.id,
+      key: entry.department.key,
+      name: entry.department.name,
+    })),
   }));
+}
+
+function emptyDefaultDepartments(): FacilityRoomTypeDefaultDepartment[] {
+  return [];
 }
 
 export async function createFacilityRoomType(
@@ -103,6 +126,7 @@ export async function createFacilityRoomType(
       isActive: created.isActive,
       archivedAt: created.archivedAt,
       roomCount: created._count.spaces,
+      defaultDepartments: emptyDefaultDepartments(),
     };
   } catch (error) {
     if (
@@ -157,6 +181,12 @@ export async function updateFacilityRoomType(
       },
       include: {
         _count: { select: { spaces: { where: { isActive: true } } } },
+        departmentDefaults: {
+          orderBy: { department: { sortOrder: "asc" } },
+          select: {
+            department: { select: { id: true, key: true, name: true } },
+          },
+        },
       },
     });
 
@@ -187,6 +217,11 @@ export async function updateFacilityRoomType(
       isActive: updated.isActive,
       archivedAt: updated.archivedAt,
       roomCount: updated._count.spaces,
+      defaultDepartments: updated.departmentDefaults.map((entry) => ({
+        id: entry.department.id,
+        key: entry.department.key,
+        name: entry.department.name,
+      })),
     };
   } catch (error) {
     if (

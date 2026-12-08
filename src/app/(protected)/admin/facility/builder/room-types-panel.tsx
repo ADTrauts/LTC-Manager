@@ -12,21 +12,30 @@ import type { FacilityRoomTypeView } from "@/lib/facility-builder/load-facility-
 import {
   archiveFacilityRoomTypeAction,
   createFacilityRoomTypeAction,
+  setFacilityRoomTypeDepartmentDefaultsAction,
   updateFacilityRoomTypeAction,
 } from "./actions";
 
+type DepartmentOption = { id: string; key: string; name: string };
+
 type Props = {
   roomTypes: FacilityRoomTypeView[];
+  departments: DepartmentOption[];
 };
 
 /**
- * Facility Room Type catalog — reusable room classifications for Structure.
+ * Facility Room Type catalog — reusable room classifications for Structure,
+ * plus optional department defaults for Rooms of each type.
  */
-export function RoomTypesPanel({ roomTypes }: Props) {
+export function RoomTypesPanel({ roomTypes, departments }: Props) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [createOpen, setCreateOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  /** Optimistic default dept ids while a Room Type drawer save is in flight. */
+  const [draftDefaultDepartmentIds, setDraftDefaultDepartmentIds] = useState<string[] | null>(
+    null,
+  );
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(
     null,
   );
@@ -34,6 +43,18 @@ export function RoomTypesPanel({ roomTypes }: Props) {
 
   const activeTypes = roomTypes.filter((row) => row.isActive);
   const editing = editingId ? activeTypes.find((r) => r.id === editingId) ?? null : null;
+  const editingDefaultIds =
+    draftDefaultDepartmentIds ?? editing?.defaultDepartments.map((dept) => dept.id) ?? [];
+
+  function openEditor(id: string) {
+    setDraftDefaultDepartmentIds(null);
+    setEditingId(id);
+  }
+
+  function closeEditor() {
+    setDraftDefaultDepartmentIds(null);
+    setEditingId(null);
+  }
 
   function refreshAfter(action: () => Promise<void>) {
     setError(null);
@@ -44,6 +65,36 @@ export function RoomTypesPanel({ roomTypes }: Props) {
         router.refresh();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Something went wrong.");
+      }
+    });
+  }
+
+  function toggleDefaultDepartment(departmentId: string, checked: boolean) {
+    if (!editing) return;
+    const selected = new Set(editingDefaultIds);
+    if (checked) selected.add(departmentId);
+    else selected.delete(departmentId);
+    const departmentIds = [...selected];
+    setDraftDefaultDepartmentIds(departmentIds);
+
+    startTransition(async () => {
+      try {
+        setError(null);
+        const result = await setFacilityRoomTypeDepartmentDefaultsAction({
+          facilityRoomTypeId: editing.id,
+          departmentIds,
+        });
+        setMessage({
+          tone: "success",
+          text:
+            result.roomCount === 0
+              ? "Department defaults saved. New rooms of this type will get these assignments."
+              : `Department defaults saved and applied to ${result.roomCount} room${result.roomCount === 1 ? "" : "s"}.`,
+        });
+        router.refresh();
+      } catch (err) {
+        setDraftDefaultDepartmentIds(null);
+        setError(err instanceof Error ? err.message : "Could not update department defaults.");
       }
     });
   }
@@ -71,10 +122,10 @@ export function RoomTypesPanel({ roomTypes }: Props) {
         <div>
           <h2 className="text-base font-semibold text-zinc-900">Room Types</h2>
           <p className="mt-0.5 text-sm text-zinc-600">
-            Physical classifications for Rooms in this facility. Use them to describe rooms and to
-            find rooms when configuring operations. A Room Type does not automatically create Logs,
-            milestones, Coverage, cleaning, or maintenance. Renaming a type does not break room
-            assignments.
+            Physical classifications for Rooms in this facility. Assign departments here to
+            auto-assign every current and future Room of that type. A single Room can still
+            uncheck a department in Structure. Room Types do not create Logs, milestones,
+            Coverage, cleaning, or maintenance.
           </p>
         </div>
         <Button type="button" onClick={() => setCreateOpen(true)} data-testid="create-room-type-open">
@@ -85,7 +136,7 @@ export function RoomTypesPanel({ roomTypes }: Props) {
       {activeTypes.length === 0 ? (
         <EmptyState
           title="No Room Types yet"
-          description="Add physical categories such as Servery or Kitchen, then assign them to Rooms in Structure. Types describe rooms; they do not configure operations by themselves."
+          description="Add physical categories such as Servery or Kitchen, then assign them to Rooms in Structure. Optionally check departments so every Room of that type is assigned automatically."
           action={
             <Button type="button" onClick={() => setCreateOpen(true)}>
               Add Room Type
@@ -110,13 +161,18 @@ export function RoomTypesPanel({ roomTypes }: Props) {
                 {row.description ? (
                   <p className="mt-1 text-xs text-zinc-600">{row.description}</p>
                 ) : null}
+                <p className="mt-1 text-xs text-zinc-600" data-testid="facility-room-type-defaults">
+                  {row.defaultDepartments.length === 0
+                    ? "No department defaults"
+                    : `Auto-assign: ${row.defaultDepartments.map((dept) => dept.name).join(", ")}`}
+                </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="secondary"
                   size="compact"
-                  onClick={() => setEditingId(row.id)}
+                  onClick={() => openEditor(row.id)}
                 >
                   Edit
                 </Button>
@@ -149,7 +205,7 @@ export function RoomTypesPanel({ roomTypes }: Props) {
                             text: `"${label}" could not be archived or deleted.`,
                           });
                         }
-                        setEditingId(null);
+                        closeEditor();
                         router.refresh();
                       } catch (err) {
                         setError(err instanceof Error ? err.message : "Archive/delete failed.");
@@ -220,57 +276,99 @@ export function RoomTypesPanel({ roomTypes }: Props) {
 
       <Drawer
         open={Boolean(editing)}
-        onClose={() => setEditingId(null)}
+        onClose={closeEditor}
         title={editing ? `Edit ${editing.displayName}` : "Edit Room Type"}
         size="md"
         data-testid="edit-room-type-drawer"
       >
         {editing ? (
-          <form
-            className="space-y-3"
-            action={async (formData) => {
-              refreshAfter(async () => {
-                await updateFacilityRoomTypeAction(formData);
-                setEditingId(null);
-              });
-            }}
-          >
-            <input type="hidden" name="id" value={editing.id} />
-            <TextInput
-              name="displayName"
-              label="Name"
-              required
-              maxLength={80}
-              defaultValue={editing.displayName}
-            />
-            <Select
-              name="baseTypeKey"
-              label="Base type"
-              required
-              defaultValue={editing.baseTypeKey}
+          <div className="space-y-6">
+            <form
+              className="space-y-3"
+              action={async (formData) => {
+                refreshAfter(async () => {
+                  await updateFacilityRoomTypeAction(formData);
+                  closeEditor();
+                });
+              }}
             >
-              {FACILITY_BASE_TYPES.map((base) => (
-                <option key={base.key} value={base.key}>
-                  {base.label}
-                </option>
-              ))}
-            </Select>
-            <TextInput
-              name="description"
-              label="Description"
-              helper="Optional"
-              maxLength={500}
-              defaultValue={editing.description ?? ""}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={isPending}>
-                Save
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setEditingId(null)}>
-                Cancel
-              </Button>
-            </div>
-          </form>
+              <input type="hidden" name="id" value={editing.id} />
+              <TextInput
+                name="displayName"
+                label="Name"
+                required
+                maxLength={80}
+                defaultValue={editing.displayName}
+              />
+              <Select
+                name="baseTypeKey"
+                label="Base type"
+                required
+                defaultValue={editing.baseTypeKey}
+              >
+                {FACILITY_BASE_TYPES.map((base) => (
+                  <option key={base.key} value={base.key}>
+                    {base.label}
+                  </option>
+                ))}
+              </Select>
+              <TextInput
+                name="description"
+                label="Description"
+                helper="Optional"
+                maxLength={500}
+                defaultValue={editing.description ?? ""}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={isPending}>
+                  Save
+                </Button>
+                <Button type="button" variant="secondary" onClick={closeEditor}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+
+            <section
+              className="space-y-3 border-t border-zinc-200 pt-4"
+              data-testid="room-type-department-defaults"
+            >
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900">Auto-assign departments</h3>
+                <p className="mt-1 text-xs text-zinc-600">
+                  Checked departments are assigned to every current Room of this type and to
+                  Rooms created later. To leave one Room out, open that Room in Structure and
+                  uncheck the department there.
+                </p>
+              </div>
+              {departments.length === 0 ? (
+                <p className="text-sm text-zinc-500">No departments are available in this facility.</p>
+              ) : (
+                <ul className="space-y-2" role="list">
+                  {departments.map((dept) => {
+                    const checked = editingDefaultIds.includes(dept.id);
+                    return (
+                      <li key={dept.id}>
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-800">
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400"
+                            checked={checked}
+                            disabled={isPending}
+                            data-testid={`room-type-default-dept-${dept.key}`}
+                            onChange={(event) =>
+                              toggleDefaultDepartment(dept.id, event.target.checked)
+                            }
+                          />
+                          <span>{dept.name}</span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          </div>
         ) : null}
       </Drawer>
     </div>

@@ -149,6 +149,7 @@ export const WRITE_MANIFEST: WriteManifest = {
     "updateFacilityVocabularyAction",
     "createFacilityRoomTypeAction",
     "updateFacilityRoomTypeAction",
+    "setFacilityRoomTypeDepartmentDefaultsAction",
     "archiveFacilityRoomTypeAction",
   ]),
   [`${PROTECTED}/admin/facility/builder/import-actions.ts`]: each(GOVERNANCE, [
