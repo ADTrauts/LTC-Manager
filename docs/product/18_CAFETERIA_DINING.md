@@ -1,7 +1,7 @@
 # 18 — Cafeteria Dining
 
 **Status:** Department Product blueprint (accepted design discussion, November 24, 2026)  
-**Release status:** **DEVELOPMENT.** Registered in `src/lib/department-products/registry.ts` as `CAFETERIA_DINING` (install key `CAFETERIA`). Not customer-visible, not offered for sale, not installable by customers. Not AVAILABLE until the Dashboard declaration, the release gate, and a Product-owner release decision are complete. Follow the [implementation guide](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md).  
+**Release status:** **AVAILABLE** as of December 8, 2026. Registered in `src/lib/department-products/registry.ts` as `CAFETERIA_DINING` (install key `CAFETERIA`), versionLabel `1.0`. Customer-visible and installable. Industry metadata remains `OTHER` / `OTHER` so it can install beside Food and Nutrition at a Healthcare facility. Follow the [implementation guide](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md).  
 **Platform contract:** [13 — Department Product](./13_DEPARTMENT_PRODUCT.md)  
 **Builder contract:** [16 — Department Builder Architecture](./16_DEPARTMENT_BUILDER_ARCHITECTURE.md)  
 **Dashboard declaration:** required before AVAILABLE — [Department Dashboard Contract](../dashboard/DEPARTMENT_DASHBOARD_CONTRACT.md)  
@@ -104,4 +104,4 @@ Do not stretch `HEALTHCARE_FOOD_NUTRITION` to cover cafeteria station retail. Do
 5. Follow [NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md](./NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md).  
 6. Do not mark AVAILABLE without the Dashboard release gate and Product-owner release decision.
 
-Steps 1 and 2 are done: the keys are confirmed and the Product is registered at DEVELOPMENT with station roles for the `CAFETERIA` install key. Step 3 (station roles) is in the same change. Still open: the cafeteria Rhythm starter, the Dashboard declaration, the write-manifest review for any new Department write, and the release decision.
+Steps 1–6 for first release are done for the Product owner release decision of December 8, 2026: keys, DEVELOPMENT registration, station roles, Rhythm starter, Dashboard declaration (`locations.runtime`, `cycles.published`, `coverage.planned`, `menus`), and AVAILABLE. New Department writes still use existing Operating Rhythm / shared-engine paths; classify any later Product-specific writes in the write manifest. Catering and a facility calendar remain out of scope.

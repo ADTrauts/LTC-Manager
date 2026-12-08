@@ -134,7 +134,7 @@ describe("Facility Department Product catalog", () => {
     });
     assert.deepEqual(
       catalog.map((item) => item.productKey),
-      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT"],
+      ["HEALTHCARE_FOOD_NUTRITION", "EVS", "PLANT", "CAFETERIA_DINING"],
     );
     assert.equal(
       catalog.every((item) => item.availableToAdd && !item.installed && !item.licensed),
