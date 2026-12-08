@@ -1,6 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useState, useSyncExternalStore } from "react";
+import { downloadFacilityStructureExportAction } from "@/app/(protected)/admin/facility/builder/import-actions";
+import { downloadAssetExportAction } from "@/app/(protected)/assets/import-actions";
 import { safeCsvCell, templateCsv, type Dataset } from "@/lib/setup-imports/public-contract";
 import type { Operation, Outcome, Preview, Results } from "@/lib/setup-imports/contract";
 import { previewSetupImportAction, confirmSetupImportAction, reconcileSetupImportAction, sendSetupActivationAction, sendPendingSetupActivationsAction } from "@/app/(protected)/employees/bulk-setup/actions";
@@ -57,10 +59,30 @@ export function SetupImportWorkspace({ facilityId, actorKey, datasets, initialDa
       <label className={equipmentOnly ? "sr-only" : "block"}>CSV dataset<select className="app-input ml-2" value={dataset} disabled={busy} onChange={e => { setDataset(e.target.value as Dataset); setPreview(null); setResults(null); setFile(null); setAccounts([]); setUnknown(false); setError(null); }}>{datasets.map(d => <option key={d} value={d}>{names[d]}</option>)}</select></label>
       <p className="text-sm text-zinc-600">{intro}</p>
       <label className={equipmentOnly ? "block text-sm font-medium text-zinc-800" : "block"}>{equipmentOnly ? "Department" : "Department scope"}{equipmentOnly ? <span className="mt-1 block font-normal text-zinc-500">Leave this open unless every row belongs to one Department.</span> : null}<select value={scope} disabled={busy || Boolean(preview || results)} onChange={e => setScope(e.target.value)} className={equipmentOnly ? "app-input mt-2 block w-full font-normal" : "app-input ml-2"}><option value="">{equipmentOnly ? "Every Department you can register" : "Authorized Facility installations"}</option>{departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-      <button type="button" className="app-button" onClick={() => download(`${dataset}-v1.csv`, templateCsv(dataset))}>Download CSV template</button>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="app-button" data-testid="setup-import-download-template" onClick={() => download(`${dataset}-v1.csv`, templateCsv(dataset))}>Download CSV template</button>
+        {dataset === "assets" || dataset === "locations" ? (
+          <button
+            type="button"
+            className="app-button"
+            disabled={busy}
+            data-testid="setup-import-download-current"
+            onClick={() => void run(async () => {
+              const result = dataset === "assets"
+                ? await downloadAssetExportAction()
+                : await downloadFacilityStructureExportAction();
+              if (!result.ok) throw new Error(result.error);
+              download(dataset === "assets" ? "assets-current.csv" : "facility-structure-current.csv", result.csv);
+            })}
+          >
+            {dataset === "assets" ? "Download current assets CSV" : "Download current facility CSV"}
+          </button>
+        ) : null}
+        {dataset === "workforce" ? <Link className="app-button inline-flex items-center" href="/employees/import">Current employees / update CSV</Link> : null}
+      </div>
       <label className={equipmentOnly ? "block text-sm font-medium text-zinc-800" : "block"}>CSV file<input key={dataset} type="file" className={equipmentOnly ? "mt-2 block w-full text-sm font-normal" : "mt-2 block"} accept=".csv,text/csv" disabled={busy} onChange={e => { setFile(e.target.files?.[0] || null); setPreview(null); setResults(null); setAccounts([]); setUnknown(false); }} /></label>
       <button type="button" disabled={!file || busy} className="app-button app-accent-button text-white" onClick={() => void doPreview()}>Preview CSV — no mutations</button>
-      <p className="text-sm text-zinc-500">{equipmentOnly ? "UTF-8 CSV, up to 2 MB and 2,000 rows. The template has headers only. Extra columns and formulas are rejected." : "UTF-8 CSV only, 2 MB; workforce 500 rows, other datasets 2,000. Templates contain headers only. For a combined XLSX, use the onboarding workbook. Unknown/credential/lifecycle columns and formulas are rejected."}</p>
+      <p className="text-sm text-zinc-500">{equipmentOnly ? "UTF-8 CSV, up to 2 MB and 2,000 rows. The template has headers only. Current CSV is the live registry; append new rows and re-upload. Extra columns and formulas are rejected." : "UTF-8 CSV only, 2 MB; workforce 500 rows, other datasets 2,000. Templates contain headers only. Current facility/asset CSV is live inventory at download time. For a combined XLSX, use the onboarding workbook. Unknown/credential/lifecycle columns and formulas are rejected."}</p>
     </div>
     {error ? <p role="alert" className="rounded border border-red-300 p-3">{error}</p> : null}
     {busy ? <p role="status">Working… results are recorded per row.</p> : null}

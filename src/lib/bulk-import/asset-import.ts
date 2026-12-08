@@ -13,9 +13,10 @@ import {
   type HierarchyRoleValue,
 } from "@/lib/facility-builder/builder-display";
 
-import { cellAt, mapHeadersWithAliases, readCsvText, rowsToCsv } from "./csv";
+import { cellAt, mapHeadersWithAliases, readCsvText, rowsToCsv, rowsToExportCsv } from "./csv";
 import { templateColumnNames } from "./template-columns";
 import {
+  BULK_IMPORT_MAX_ROWS,
   emptyBulkImportCounts,
   type BulkImportCounts,
   type BulkImportFieldError,
@@ -120,6 +121,12 @@ export type AssetCatalogAsset = {
   unitId: string;
   spaceId: string | null;
   status: string;
+  manufacturer?: string | null;
+  model?: string | null;
+  criticality?: string | null;
+  notes?: string | null;
+  description?: string | null;
+  retiredAt?: Date | null;
 };
 
 export type AssetImportCatalog = {
@@ -131,6 +138,74 @@ export type AssetImportCatalog = {
   assets: AssetCatalogAsset[];
   assetOpsEnabled: boolean;
 };
+
+export class AssetExportError extends Error {}
+
+function assetPathNames(
+  catalog: AssetImportCatalog,
+  unitId: string,
+  spaceId: string | null,
+): { floor: string; neighborhood: string; space: string } {
+  const byId = new Map(catalog.units.map((unit) => [unit.id, unit]));
+  let floor = "";
+  let neighborhood = "";
+  let current = byId.get(unitId) ?? null;
+  while (current) {
+    const kind = resolveBuilderNodeDisplayKind(current);
+    if ((kind === "neighborhood" || kind === "legacy_location") && !neighborhood) {
+      neighborhood = current.name;
+    } else if (kind === "floor" && !floor) {
+      floor = current.name;
+    } else if (!floor && kind !== "building") {
+      if (!neighborhood) neighborhood = current.name;
+      else if (!floor) floor = current.name;
+    }
+    current = current.parentUnitId ? byId.get(current.parentUnitId) ?? null : null;
+  }
+  const space = spaceId
+    ? catalog.spaces.find((row) => row.id === spaceId)?.name ?? ""
+    : "";
+  return { floor, neighborhood, space };
+}
+
+/**
+ * Live Asset registry inventory CSV using the same columns as the import template.
+ * Active (non-retired) assets only. Empty facility → headers only.
+ */
+export function exportAssetsCsv(catalog: AssetImportCatalog): string {
+  const headers = templateColumnNames(ASSET_CSV_HEADERS, ASSET_CSV_REQUIRED);
+  const departmentById = new Map(catalog.departments.map((row) => [row.id, row.name]));
+  const active = catalog.assets
+    .filter((asset) => !asset.retiredAt)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name) || a.assetCode.localeCompare(b.assetCode));
+  if (active.length > BULK_IMPORT_MAX_ROWS) {
+    throw new AssetExportError(
+      `Too many active assets (${active.length}). Maximum export is ${BULK_IMPORT_MAX_ROWS}.`,
+    );
+  }
+  const rows = active.map((asset) => {
+    const path = assetPathNames(catalog, asset.unitId, asset.spaceId);
+    return [
+      asset.name,
+      asset.equipmentType,
+      path.floor,
+      path.neighborhood,
+      path.space,
+      asset.assetCode,
+      asset.manufacturer ?? "",
+      asset.model ?? "",
+      asset.serialNumber ?? "",
+      asset.facilityAssetNumber ?? "",
+      asset.status,
+      asset.departmentId ? departmentById.get(asset.departmentId) ?? "" : "",
+      asset.criticality ?? "",
+      asset.notes ?? "",
+      asset.description ?? "",
+    ];
+  });
+  return rowsToExportCsv(headers, rows);
+}
 
 export type ParsedAssetImportRow = {
   rowNumber: number;

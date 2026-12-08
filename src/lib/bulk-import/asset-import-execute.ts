@@ -93,6 +93,12 @@ export async function loadAssetImportCatalog(
         unitId: true,
         spaceId: true,
         status: true,
+        manufacturer: true,
+        model: true,
+        criticality: true,
+        notes: true,
+        description: true,
+        retiredAt: true,
       },
     }),
   ]);

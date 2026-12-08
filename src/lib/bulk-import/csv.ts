@@ -40,12 +40,29 @@ export function escapeCsvCell(value: string): string {
   return value;
 }
 
+/**
+ * Neutralize spreadsheet-active leading characters before CSV quoting.
+ * Used for live facility inventory exports (not blank templates).
+ */
+export function formulaSafeCell(value: string): string {
+  const text = value ?? "";
+  return /^[=+@\-\t\r]/.test(text) ? `'${text}` : text;
+}
+
 export function rowsToCsv(headers: string[], rows: string[][]): string {
   const lines = [headers.map(escapeCsvCell).join(",")];
   for (const row of rows) {
     lines.push(row.map((c) => escapeCsvCell(c ?? "")).join(","));
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** Same as rowsToCsv, with formula-safe cell neutralization for exports. */
+export function rowsToExportCsv(headers: string[], rows: string[][]): string {
+  return rowsToCsv(
+    headers.map(formulaSafeCell),
+    rows.map((row) => row.map((cell) => formulaSafeCell(cell ?? ""))),
+  );
 }
 
 export type ReadCsvTextResult =

@@ -62,6 +62,10 @@ type Props = {
   description: string;
   templateFileName: string;
   templateCsv: string;
+  /** Optional live inventory download beside the blank/sample template. */
+  currentExportFileName?: string;
+  currentExportLabel?: string;
+  onDownloadCurrentExport?: () => Promise<string>;
   instructions: React.ReactNode;
   testIdPrefix: string;
   onPreview: (file: File) => Promise<BulkImportPreviewModel>;
@@ -90,6 +94,9 @@ export function BulkImportWizard({
   description,
   templateFileName,
   templateCsv,
+  currentExportFileName,
+  currentExportLabel = "Download current CSV",
+  onDownloadCurrentExport,
   instructions,
   testIdPrefix,
   onPreview,
@@ -101,6 +108,7 @@ export function BulkImportWizard({
   const [preview, setPreview] = useState<BulkImportPreviewModel | null>(null);
   const [summary, setSummary] = useState<BulkImportCompletionSummary | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
   const close = onClose ?? (() => {});
@@ -109,6 +117,27 @@ export function BulkImportWizard({
   const validationHref = preview?.validationCsv
     ? `data:text/csv;charset=utf-8,${encodeURIComponent(preview.validationCsv)}`
     : null;
+
+  function downloadText(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = name;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleCurrentExport() {
+    if (!onDownloadCurrentExport || !currentExportFileName) return;
+    setExportError(null);
+    startTransition(() => {
+      void onDownloadCurrentExport()
+        .then((text) => downloadText(currentExportFileName, text))
+        .catch((error) => {
+          setExportError(error instanceof Error ? error.message : "Could not download current CSV.");
+        });
+    });
+  }
 
   function resetToUpload() {
     setPreview(null);
@@ -199,14 +228,35 @@ export function BulkImportWizard({
         <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm" data-testid={`${testIdPrefix}-step-template`}>
           <h3 className="text-sm font-semibold text-zinc-900">Step 1 — Download Template</h3>
           <div className="mt-3 space-y-3 text-sm text-zinc-700">{instructions}</div>
-          <a
-            href={templateHref}
-            download={templateFileName}
-            className="mt-4 inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-700"
-            data-testid={`${testIdPrefix}-download-template`}
-          >
-            Download CSV template
-          </a>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <a
+              href={templateHref}
+              download={templateFileName}
+              className="inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-4 text-sm font-medium text-white hover:bg-zinc-700"
+              data-testid={`${testIdPrefix}-download-template`}
+            >
+              Download CSV template
+            </a>
+            {onDownloadCurrentExport && currentExportFileName ? (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={handleCurrentExport}
+                className="inline-flex min-h-10 items-center rounded-md border border-zinc-300 bg-white px-4 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                data-testid={`${testIdPrefix}-download-current`}
+              >
+                {currentExportLabel}
+              </button>
+            ) : null}
+          </div>
+          {exportError ? (
+            <p role="alert" className="mt-3 text-sm text-red-700" data-testid={`${testIdPrefix}-export-error`}>
+              {exportError}
+            </p>
+          ) : null}
+          <p className="mt-3 text-sm text-zinc-600">
+            The template is blank or sample rows for first-time entry. Current CSV is the live facility inventory at download time; append new rows and re-upload—existing exact matches are reused.
+          </p>
           <div className="mt-4">
             <button
               type="button"

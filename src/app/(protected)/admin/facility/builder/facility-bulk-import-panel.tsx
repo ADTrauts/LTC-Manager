@@ -14,6 +14,7 @@ import type { BulkImportCompletionSummary } from "@/lib/bulk-import/types";
 
 import {
   confirmFacilityStructureImportAction,
+  downloadFacilityStructureExportAction,
   previewFacilityStructureImportAction,
 } from "./import-actions";
 
@@ -61,12 +62,21 @@ export function FacilityBulkImportPanel({ onClose, onImported }: Props) {
     onClose();
   }
 
+  async function onDownloadCurrentExport(): Promise<string> {
+    const result = await downloadFacilityStructureExportAction();
+    if (!result.ok) throw new Error(result.error);
+    return result.csv;
+  }
+
   return (
     <BulkImportWizard
       title="Bulk Import — Facility Structure"
       description="Create Floors, Wings, and Locations from a CSV. A * on a column name means that column is required on every row. Existing exact hierarchy is reused; nothing is deleted or moved."
       templateFileName="ltc-facility-structure-import-template.csv"
       templateCsv={FACILITY_STRUCTURE_CSV_TEMPLATE}
+      currentExportFileName="ltc-facility-structure-current.csv"
+      currentExportLabel="Download current facility CSV"
+      onDownloadCurrentExport={onDownloadCurrentExport}
       testIdPrefix="facility-bulk-import"
       onPreview={onPreview}
       onConfirm={onConfirm}
