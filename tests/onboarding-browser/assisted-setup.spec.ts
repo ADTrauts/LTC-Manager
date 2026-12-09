@@ -84,12 +84,12 @@ test("assisted setup resumes across browsers and starts only with an explicit Im
     await expect(returning.getByRole("heading", { name: "Start the lists" })).toBeVisible();
     // Checkout return takes priority over both the saved and in-tab preference.
     await returning.goto("/setup?checkout=canceled");
-    await expect(returning.getByRole("heading", { name: "Which Products should this facility run?" })).toBeVisible();
+    await expect(returning.getByRole("heading", { name: "Set up billing" })).toBeVisible();
     await expect(returning).toHaveURL(/\/setup$/);
     await returning.reload();
-    await expect(returning.getByRole("heading", { name: "Which Products should this facility run?" })).toBeVisible();
+    await expect(returning.getByRole("heading", { name: "Set up billing" })).toBeVisible();
     await returning.goto("/setup?checkout=success");
-    await expect(returning.getByRole("heading", { name: "Map the building now?" })).toBeVisible();
+    await expect(returning.getByRole("heading", { name: "Acknowledge setup" })).toBeVisible();
     expect(await db.implementationEngagement.count({ where: { facilityId: f.facility.id } })).toBe(1);
     expect(await db.supportTicket.count({ where: { facilityId: f.facility.id } })).toBe(1);
     expect(await db.department.count({ where: { facilityId: f.facility.id } })).toBe(0);
