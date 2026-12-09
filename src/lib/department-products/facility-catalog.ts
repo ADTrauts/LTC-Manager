@@ -27,6 +27,7 @@ export type FacilityDepartmentRecord = {
   id: string;
   key: string;
   isActive: boolean;
+  trialInstalledAt?: Date | null;
 };
 
 export type FacilityEntitlementRecord = {
@@ -65,6 +66,10 @@ export function deriveFacilityDepartmentCatalog(input: {
   entitlements: readonly FacilityEntitlementRecord[];
   billingStatus?: BillingStatusForEntitlement;
   entitlementsEnforced?: boolean;
+  /** Facility trial window is open. Trial-marked Departments use it; other rows ignore it. */
+  trialOpen?: boolean;
+  /** Guided setup is still incomplete. Trial-marked Departments stay usable for the builders. */
+  setupAccess?: boolean;
 }): FacilityDepartmentCatalogItem[] {
   const products = (input.products ?? listDepartmentProducts()).filter((product) =>
     isDepartmentProductCustomerVisible(product),
@@ -83,6 +88,9 @@ export function deriveFacilityDepartmentCatalog(input: {
       billingStatus,
       entitlementsEnforced,
       installed,
+      trialInstalled: Boolean(department?.trialInstalledAt),
+      trialOpen: input.trialOpen === true,
+      setupAccess: input.setupAccess === true,
     });
     const operability = evaluateCustomerDepartmentOperability({
       productKey: product.productKey,

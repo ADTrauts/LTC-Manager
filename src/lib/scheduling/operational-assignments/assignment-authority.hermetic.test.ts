@@ -44,6 +44,7 @@ function departmentStore(
   rows: Array<{ id: string; facilityId: string; key: string; isActive?: boolean }>,
 ) {
   return {
+    facility: { findUnique: async () => ({ onboardingCompletedAt: new Date("2026-01-01T00:00:00Z") }) },
     facilityBilling: { findUnique: async () => null },
     facilityDepartmentEntitlement: { findMany: async () => [] },
     department: {

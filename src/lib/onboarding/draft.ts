@@ -1,4 +1,4 @@
-export const SETUP_GUIDE_STEPS = ["site", "products", "building", "equipment", "people", "finish"] as const;
+export const SETUP_GUIDE_STEPS = ["site", "products", "building", "equipment", "people", "billing", "finish"] as const;
 
 export type SetupGuideStep = (typeof SETUP_GUIDE_STEPS)[number] | `department:${string}`;
 
@@ -32,7 +32,7 @@ export function guidePath(selectedKeys: readonly string[], licensedOrInstalled: 
   for (const key of [...selectedKeys, ...licensedOrInstalled]) {
     if (!departmentKeys.includes(key)) departmentKeys.push(key);
   }
-  return ["site", "products", "building", "equipment", ...departmentKeys.map(departmentStep), "people", "finish"];
+  return ["site", "products", "building", "equipment", ...departmentKeys.map(departmentStep), "people", "billing", "finish"];
 }
 
 export function guideIndex(path: readonly SetupGuideStep[], step: SetupGuideStep): number {
@@ -86,7 +86,7 @@ export function readSetupDraft(
   return { version: 5, facilityId, step, reached, selectedKeys, approach };
 }
 
-/** Checkout continues in order. Success opens the building when the guide has not passed Products. A later guide stays where it reached. A canceled checkout stays on Products. */
+/** Checkout continues in order. Success opens Finish when the guide has not passed Billing. A later guide stays where it reached. A canceled checkout stays on Billing. */
 export function guideArrival(
   draft: SetupDraft,
   path: readonly SetupGuideStep[],
@@ -97,12 +97,12 @@ export function guideArrival(
   if (guideIndex(path, reached) < guideIndex(path, step)) reached = step;
 
   if (checkout === "canceled") {
-    step = "products";
+    step = "billing";
     if (guideIndex(path, reached) < guideIndex(path, step)) reached = step;
   } else if (checkout === "success" || checkout === "updated") {
-    if (guideIndex(path, reached) <= guideIndex(path, "products")) {
-      step = "building";
-      reached = "building";
+    if (guideIndex(path, reached) <= guideIndex(path, "billing")) {
+      step = "finish";
+      reached = "finish";
     } else {
       step = reached;
     }

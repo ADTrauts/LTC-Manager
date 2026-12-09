@@ -44,6 +44,7 @@ const stepLabels: Record<string, string> = {
   building: "Building",
   equipment: "Equipment",
   people: "People",
+  billing: "Billing",
   finish: "Finish",
 };
 
@@ -167,6 +168,20 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
       advance("products");
     });
   }
+  async function saveProducts() {
+    await withFeedback(async () => {
+      await request("/api/onboarding/state", { expectedFacilityId: facilityId, selectedProductKeys: selected });
+      await refresh();
+      advance("building");
+    });
+  }
+  async function startTrial() {
+    await withFeedback(async () => {
+      await request("/api/onboarding/state", { expectedFacilityId: facilityId, startTrial: true });
+      await refresh();
+      router.push("/dashboard");
+    });
+  }
   async function invite(data: FormData) {
     await sendInvitations(String(data.get("emails") ?? "").split(/[,;\n]/).map((value) => value.trim()).filter(Boolean), false);
   }
@@ -236,7 +251,6 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
         const label = stepLabels[item] ?? state.catalog.find((product) => product.productKey === productKeyFromDepartmentStep(item))?.name ?? "Department";
         const chip = "inline-flex items-center rounded border px-3 py-2 leading-5";
         if (item === step) return <li key={item} className="flex"><span aria-current="step" className={`${chip} border-zinc-900 bg-zinc-900 text-white`}>{label}</span></li>;
-        if (item === "finish" && step === "people") return <li key={item} className="flex"><button type="button" className={`${chip} border-zinc-300 bg-white`} onClick={() => advance("finish")}>{label}</button></li>;
         if (!canOpenGuideStep(path, reached, item)) return <li key={item} className="flex"><span className={`${chip} border-zinc-200 text-zinc-400`}>{label}</span></li>;
         return <li key={item} className="flex"><button type="button" className={`${chip} border-zinc-300 bg-white`} onClick={() => openReached(item)}>{label}</button></li>;
       })}
@@ -248,7 +262,7 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
       <div className="grid gap-3 sm:grid-cols-2">
         <button type="button" disabled={busy} className="rounded border border-zinc-200 bg-white p-4 text-left hover:border-zinc-900" onClick={() => void chooseApproach("self")}>
           <span className="block font-semibold text-zinc-950">Self setup</span>
-          <span className="mt-1 block text-sm text-zinc-600">You set up the facility. The next questions cover the site, products, building, equipment, and people.</span>
+          <span className="mt-1 block text-sm text-zinc-600">You set up the facility. The next questions cover the site, products, building, equipment, people, and billing.</span>
         </button>
         <button type="button" disabled={busy} className="rounded border border-zinc-200 bg-white p-4 text-left hover:border-zinc-900" onClick={() => void chooseApproach("vssyl")}>
           <span className="block font-semibold text-zinc-950">Vssyl setup</span>
@@ -289,15 +303,10 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
       </form> : null}
       {step === "products" ? <div className="space-y-4">
         <h2 className="text-lg font-semibold">Which Products should this facility run?</h2>
-        <p className="text-sm">Choose none, one, or several. A choice does not license or install anything.</p>
+        <p className="text-sm">Choose none, one, or several. Continuing with a Product adds that Department so Facility Builder, Assets, and Employees can use it. Licensing waits until Billing. With none selected, the later Department questions stay off and those builders stay facility-wide until you add one.</p>
         <p role="status" className={selected.length === 0 ? "rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950" : "text-sm font-medium text-zinc-800"}>
           {selected.length === 0 ? "No Products selected." : `${selected.length} ${selected.length === 1 ? "Product" : "Products"} selected.`}
         </p>
-        <aside aria-label="Licensing and installation" className="space-y-2 text-sm">
-          <p>{statusCopy[state.commercialStatus]}</p>
-          {checkout === "canceled" ? <p>Checkout was canceled. Check current Billing before starting another checkout.</p> : null}
-          {checkoutOutcome ? <p role="status">{["SYNCHRONIZED", "ALREADY_MATCHES"].includes(checkoutOutcome) ? "Subscription checked. Current licensing and installation are shown here." : "Payment or installation needs review. Use Billing to check or retry synchronization without another checkout or charge."}</p> : null}
-        </aside>
         <div className="grid gap-3">{state.catalog.filter((product) => product.releaseStatus === "AVAILABLE").map((product) => {
           const checked = selected.includes(product.productKey);
           const settled = product.installed && product.licensed;
@@ -305,16 +314,7 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
           if (settled) return <div key={product.productKey} className="rounded border border-zinc-200 bg-zinc-100 p-4 text-zinc-500" data-testid={`setup-product-settled-${product.productKey}`}>{body}</div>;
           return <label key={product.productKey} className={`flex items-start gap-3 rounded border p-4 ${checked ? "border-zinc-900 bg-zinc-50" : "border-zinc-200 bg-white"}`}><input type="checkbox" className="mt-1 h-5 w-5" checked={checked} onChange={() => saveDraft({ selectedKeys: checked ? selected.filter((key) => key !== product.productKey) : [...selected, product.productKey] })} />{body}</label>;
         })}</div>
-        {canLicense ? <form action={activeSubscription ? addAction : checkoutAction} className="space-y-3" aria-label="License selected Products">
-          <input type="hidden" name="expectedFacilityId" value={facilityId} /><input type="hidden" name="returnTo" value="setup" /><input type="hidden" name="setupPath" value="SELF_SERVE" />
-          {(activeSubscription ? newKeys : selected).map((key) => <input key={key} type="hidden" name="departmentKey" value={key} />)}
-          {!activeSubscription ? <label className="block">Billing interval<select name="interval" className="app-input ml-2" defaultValue="ANNUAL"><option value="ANNUAL">Annual</option><option value="MONTHLY">Monthly</option></select></label> : null}
-          <LicenseSubmit label={activeSubscription ? "Add these Products to the subscription" : "License at checkout"} />
-          {checkoutState.error || addState.error ? <p role="alert">{checkoutState.error ?? addState.error}</p> : null}
-        </form> : null}
-        {!state.stripeBillingReady && selected.length > 0 ? <p>Billing is not configured here. This choice is saved. Nothing is licensed.</p> : null}
-        {suspended && selected.length > 0 ? <p>Resolve the current subscription in Billing before adding Products. This choice is saved. Nothing new is licensed.</p> : null}
-        <button className={selected.length === 0 ? "app-button app-accent-button text-white" : "app-button"} type="button" onClick={() => advance("building")}>{selected.length > 0 ? "Not now" : "Continue with no Products"}</button>
+        <button className="app-button app-accent-button text-white" type="button" disabled={busy} onClick={() => void saveProducts()}>{busy ? "Saving…" : selected.length > 0 ? "Continue" : "Continue with no Products"}</button>
       </div> : null}
       {step === "building" ? <div className="space-y-4">
         <h2 className="text-lg font-semibold">Map the building now?</h2>
@@ -339,7 +339,28 @@ export function SetupWizard({ initial, checkoutOutcome, checkout, returned, file
         </form>
         <ul aria-label="Manager invitation results">{invitationResults.map((row) => <li key={row.email}>{row.email}: {row.error ?? row.deliveryStatus}</li>)}</ul>
         <ul aria-label="Manager invitations" className="divide-y">{state.managerInvites.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-3"><span>{row.email} — {row.state.replaceAll("_", " ").toLowerCase()}{row.expiresAt ? `; expires ${new Date(row.expiresAt).toLocaleDateString()}` : " (historical notice; no grant inferred)"}</span>{row.state !== "ACCEPTED" ? <button type="button" disabled={busy} className="app-button" onClick={() => void sendInvitations([row.email], true)}>Retry invitation for {row.email}</button> : null}</li>)}</ul>
-        <button className="app-button app-accent-button text-white" type="button" onClick={() => advance("finish")}>Continue</button>
+        <button className="app-button app-accent-button text-white" type="button" onClick={() => advance()}>Continue</button>
+      </div> : null}
+      {step === "billing" ? <div className="space-y-4">
+        <h2 className="text-lg font-semibold">Set up billing</h2>
+        <p className="text-sm">Checkout licenses the Products you chose. You can instead use the facility for 7 days. That trial can be used once. When it ends, Billing is the only open page until a subscription is active. Your data stays saved.</p>
+        <aside aria-label="Licensing and installation" className="space-y-2 text-sm">
+          <p>{statusCopy[state.commercialStatus]}</p>
+          {checkout === "canceled" ? <p>Checkout was canceled. Check current Billing before starting another checkout.</p> : null}
+          {checkoutOutcome ? <p role="status">{["SYNCHRONIZED", "ALREADY_MATCHES"].includes(checkoutOutcome) ? "Subscription checked. Current licensing and installation are shown here." : "Payment or installation needs review. Use Billing to check or retry synchronization without another checkout or charge."}</p> : null}
+        </aside>
+        {canLicense ? <form action={activeSubscription ? addAction : checkoutAction} className="space-y-3" aria-label="License selected Products">
+          <input type="hidden" name="expectedFacilityId" value={facilityId} /><input type="hidden" name="returnTo" value="setup" /><input type="hidden" name="setupPath" value="SELF_SERVE" />
+          {(activeSubscription ? newKeys : selected).map((key) => <input key={key} type="hidden" name="departmentKey" value={key} />)}
+          {!activeSubscription ? <label className="block">Billing interval<select name="interval" className="app-input ml-2" defaultValue="ANNUAL"><option value="ANNUAL">Annual</option><option value="MONTHLY">Monthly</option></select></label> : null}
+          <LicenseSubmit label={activeSubscription ? "Add these Products to the subscription" : "License at checkout"} />
+          {checkoutState.error || addState.error ? <p role="alert">{checkoutState.error ?? addState.error}</p> : null}
+        </form> : null}
+        {!state.stripeBillingReady && selected.length > 0 ? <p>Billing is not configured here. Nothing is licensed.</p> : null}
+        {suspended && selected.length > 0 ? <p>Resolve the current subscription in Billing before adding Products. Nothing new is licensed.</p> : null}
+        {state.billingStatus === "UNMANAGED" && !state.trial.used ? <button type="button" className="app-button" disabled={busy} onClick={() => void startTrial()}>{busy ? "Saving…" : "Use the app for 7 days"}</button> : null}
+        {state.trial.used ? <p>This facility already used its 7-day trial.{state.trial.open && state.trial.endsAt ? ` It runs until ${new Date(state.trial.endsAt).toLocaleDateString()}.` : " Set up billing to keep using the facility."}</p> : null}
+        {state.billingStatus !== "UNMANAGED" || state.trial.used ? <button className="app-button app-accent-button text-white" type="button" onClick={() => advance("finish")}>Continue</button> : null}
       </div> : null}
       {step === "finish" ? <div className="space-y-4">
         <h2 className="text-lg font-semibold">Acknowledge setup</h2>
@@ -364,12 +385,13 @@ function downloadCsv(name: string, text: string) {
 }
 
 function DepartmentQuestion({ product, lead, facilityId, facilityOrganizationId, facilityOrganizationLabel, serviceDateKey, busy, onContinue, onRefresh }: { product: CatalogProduct; lead: Workspace["leadership"][number] | null; facilityId: string; facilityOrganizationId: string; facilityOrganizationLabel: string; serviceDateKey: string; busy: boolean; onContinue: () => void; onRefresh: () => void }) {
-  const ready = Boolean(product.operable && product.departmentId && lead);
+  const ready = Boolean(product.installed && product.departmentActive && product.departmentId && lead);
   return <div className="space-y-4">
     <h2 className="text-lg font-semibold">Who runs {product.name}?</h2>
     <p className="text-sm">They know this Department best. They set it up after you finish.</p>
-    {ready && lead && product.departmentId ? <SetupDepartmentLead lead={lead} facilityId={facilityId} facilityOrganizationId={facilityOrganizationId} facilityOrganizationLabel={facilityOrganizationLabel} serviceDateKey={serviceDateKey} busy={busy} onSaved={onRefresh} /> : <p className="text-sm">{product.licensed && !product.installed ? "This Product is licensed and installation is pending. Retry synchronization in Billing, then come back." : product.installed && !product.departmentActive ? "This Department is installed and disabled. Review Department administration before naming a head." : "This Product is not licensed yet. Open Billing when you are ready. The choice stays saved."}</p>}
-    {!ready ? <Link className="underline" href={product.installed ? "/admin/departments" : "/admin/billing"}>{product.installed ? "Review Department access" : "Review Billing"}</Link> : null}
+    {ready && lead && product.departmentId ? <SetupDepartmentLead lead={lead} facilityId={facilityId} facilityOrganizationId={facilityOrganizationId} facilityOrganizationLabel={facilityOrganizationLabel} serviceDateKey={serviceDateKey} busy={busy} onSaved={onRefresh} /> : <p className="text-sm">{product.licensed && !product.installed ? "This Product is licensed and installation is pending. Retry synchronization in Billing, then come back." : product.installed && !product.departmentActive ? "This Department is installed and disabled. Review Department administration before naming a head." : "This Department is not installed yet. Go back to Products and continue with it selected."}</p>}
+    {product.licensed && !product.installed ? <Link className="underline" href="/admin/billing">Review Billing</Link> : null}
+    {product.installed && !product.departmentActive ? <Link className="underline" href="/admin/departments">Review Department access</Link> : null}
     <button type="button" className="app-button" disabled={busy} onClick={onRefresh}>Refresh saved configuration and access</button>
     <button type="button" className="app-button" onClick={onContinue}>Continue</button>
   </div>;

@@ -28,6 +28,8 @@ Department row
 
 Checkout validates AVAILABLE registry keys. DEVELOPMENT products cannot be purchased. It does not require Department rows to exist first. Installation does not create entitlements. Price remains count-based (`ltc_*` lookup keys). Department-level Stripe price identity is not bound in this phase. Do not charge separately for Industry.
 
+Guided setup may install a chosen Department before checkout. That path is the [pre-subscription trial](#pre-subscription-trial-december-9-2026). It does not create an entitlement.
+
 Do **not** charge per administrator, supervisor, employee, PIN user, room, or routine log.
 
 `showInEmployeeApp`, `Department.isActive`, and `DIETARY_*` / `EVS_*` / `PLANT_*` flags are **not** licenses. Those flags retire. An installed, licensed Department gets everything its Product includes ([Foundation amendment](./01_PRODUCT_CONSTITUTION.md#foundation-amendment--october-20-2026), LEG-D20).
@@ -117,6 +119,16 @@ Production onboarding is operator-assisted. Harbor OWNER **provisions a Facility
 ## Enforcement
 
 Entitlement tables may exist while `BILLING_ENTITLEMENTS_ENABLED` is off. Existing facilities stay `UNMANAGED` (grandfathered) for **AVAILABLE** installed products. DEVELOPMENT products stay hidden regardless of this flag. Do not hide Food and Nutrition behind purchase until that flag is an explicit product launch.
+
+## Pre-subscription trial (December 9, 2026)
+
+The product owner accepted one guided-setup trial. It is separate from Stripe `trialing`, which still maps to ACTIVE, and it is not past-due grace.
+
+Guided setup asks for Departments before Facility Builder, Assets, and Employees. Continuing with one or more AVAILABLE Products installs those Department rows and marks `Department.trialInstalledAt`. An empty choice installs nothing. That mark is not a license. Enforcement-off grandfathering does not keep a trial-marked Department open. While guided setup is still incomplete, those Departments stay usable in the builders. The 7-day clock does not start until billing is skipped.
+
+Billing is the last guided-setup question. Checkout still creates `FacilityDepartmentEntitlement` and clears `trialInstalledAt` on the same Department row. Skipping checkout records one 7-day window on `FacilityBilling.trialStartedAt` and `trialEndsAt`, then acknowledges guided setup. The clock starts then. A facility gets one trial; the timestamps stay after the window ends.
+
+While the window is open and the facility is not past due, unpaid, paused, or canceled, trial-marked Departments are operable. When the window ends and the subscription is not ACTIVE or PAST_DUE, the customer app opens only Billing, sign-out, and facility switching. Customer API writes outside billing and auth are refused. Saved structure, assets, people, and Department data stay. Console access is unchanged. PAST_DUE keeps the retain-access rule below.
 
 ## Subscription transitions and setup acknowledgement (ONB-02, October 17, 2026)
 
