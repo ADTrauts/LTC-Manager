@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import type { AppRole } from "@/lib/access";
+import { hasAtLeastRole, type AppRole } from "@/lib/access";
 import type { AppJwtPayload, FacilitySession } from "@/lib/auth";
 import {
   createAccountSessionToken,
@@ -23,6 +23,12 @@ import {
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { resolveDefaultHomePath } from "@/lib/nav-zones";
 import { incompleteFacilityAdministratorSetupDestination } from "@/lib/onboarding/facility-administrator-setup";
+import {
+  BILLING_TRIAL_ENDED_CODE,
+  BILLING_TRIAL_ENDED_MESSAGE,
+  customerTrialLockApplies,
+  trialLockAllowsPath,
+} from "@/lib/onboarding/trial-access";
 import { prisma } from "@/lib/prisma";
 import { FACILITY_OPERATIONS_PAUSED_MESSAGE, facilityOperationsAreSuspended, facilityPauseAllowsMutation } from "@/lib/facility-operations-suspension";
 import { authorizeHarborRequest, rejectRetiredHarborWorkRequest } from "@/lib/harbor-console/proxy-gate";
@@ -255,6 +261,40 @@ async function continueFacilityRequest(
   return nextFacilityResponse(request);
 }
 
+function expiredTrialPage(): NextResponse {
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Billing required</title><main style="font-family:sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem"><h1>Billing setup is required</h1><p>${BILLING_TRIAL_ENDED_MESSAGE}</p><p>A Facility Administrator finishes this in Billing.</p><p><a href="/access">Switch Facility</a></p><form method="post" action="/api/auth/logout"><button type="submit">Sign out</button></form></main></html>`;
+  return new NextResponse(html, {
+    status: 403,
+    headers: { "content-type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+async function expiredTrialResponse(request: NextRequest, session: AppJwtPayload): Promise<NextResponse | null> {
+  if (!session.facilityId) return null;
+  const billing = await prisma.facilityBilling.findUnique({
+    where: { facilityId: session.facilityId },
+    select: { status: true, trialEndsAt: true },
+  });
+  if (!customerTrialLockApplies({
+    trialEndsAt: billing?.trialEndsAt ?? null,
+    billingStatus: billing?.status ?? null,
+    now: new Date(),
+  })) return null;
+  const { pathname } = request.nextUrl;
+  if (trialLockAllowsPath(pathname)) return null;
+  if (isApiPathname(pathname) || !["GET", "HEAD"].includes(request.method)) {
+    return NextResponse.json(
+      { error: BILLING_TRIAL_ENDED_MESSAGE, code: BILLING_TRIAL_ENDED_CODE },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const role = session.role as AppRole | undefined;
+  if (role && hasAtLeastRole(role, "FACILITY_ADMINISTRATOR") && isFacilityScopedSession(session)) {
+    return NextResponse.redirect(new URL("/admin/billing", request.url));
+  }
+  return expiredTrialPage();
+}
+
 function nextFacilityResponse(request: NextRequest) {
   if (request.nextUrl.searchParams.get("onboarding") !== "workspace") return NextResponse.next();
   const headers = new Headers(request.headers);
@@ -338,6 +378,11 @@ export async function proxy(request: NextRequest) {
         await facilityOperationsAreSuspended(prisma, session.facilityId)) {
       return NextResponse.json({ error: FACILITY_OPERATIONS_PAUSED_MESSAGE, code: "FACILITY_OPERATIONS_PAUSED" },
         { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (isFacilityScopedSession(session) || isPartnerFacilitySession(session)) {
+      const trialLock = await expiredTrialResponse(request, session);
+      if (trialLock) return trialLock;
     }
 
     if (isPartnerFacilitySession(session)) {

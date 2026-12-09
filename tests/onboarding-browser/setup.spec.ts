@@ -29,15 +29,15 @@ for (const width of [1280, 768]) test(`journey acknowledgement grants no operati
   await expect(page.getByRole("heading", { name: "Set up your Vssyl" })).toBeVisible();
   await page.getByRole("checkbox", { name: /I confirm this is the timezone/ }).check();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByRole("complementary", { name: "Licensing and installation" })).toContainText("A saved card grants no license");
+  await expect(page.getByRole("heading", { name: "Which Products should this facility run?" })).toBeVisible();
   await mkdir("tmp/onb02-browser", { recursive: true });
   await page.screenshot({ path: `tmp/onb02-browser/setup-${width}.png`, fullPage: true });
   await page.getByRole("button", { name: "Continue with no Products", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByText("does not license a Product")).toBeVisible();
-  await page.getByRole("button", { name: "Finish setup", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "Licensing and installation" })).toContainText("A saved card grants no license");
+  await page.getByRole("button", { name: "Use the app for 7 days" }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   const before = await db.facility.findUniqueOrThrow({ where: { id: f.facility.id } });
   expect(before.onboardingCompletedAt).not.toBeNull();
@@ -48,7 +48,10 @@ for (const width of [1280, 768]) test(`journey acknowledgement grants no operati
   const state = await (await context.request.get("/api/onboarding/state")).json();
   expect(state.commercialStatus).toBe("NOT_LICENSED"); expect(state.catalog.every((item: { operable: boolean }) => !item.operable)).toBe(true);
   expect(await db.department.count({ where: { facilityId: f.facility.id } })).toBe(0);
-  expect(await db.facilityBilling.count({ where: { facilityId: f.facility.id } })).toBe(0);
+  const billing = await db.facilityBilling.findUniqueOrThrow({ where: { facilityId: f.facility.id } });
+  expect(billing.status).toBe("UNMANAGED");
+  expect(billing.trialStartedAt).not.toBeNull();
+  expect(billing.stripeSubscriptionId).toBeNull();
   expect(errors).toEqual([]);
 });
 

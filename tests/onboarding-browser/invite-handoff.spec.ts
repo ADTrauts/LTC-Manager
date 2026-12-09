@@ -48,7 +48,7 @@ test("Facility Administrator account invitation opens and resumes guided setup",
     await page.getByRole("button", { name: "Not now", exact: true }).click();
   }
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("button", { name: "Finish setup", exact: true }).click();
+  await page.getByRole("button", { name: "Use the app for 7 days", exact: true }).click();
   await page.waitForURL((url) => url.pathname === "/dashboard");
   const dashboard = page.getByTestId("dashboard-v2");
   await expect(dashboard).toBeVisible();

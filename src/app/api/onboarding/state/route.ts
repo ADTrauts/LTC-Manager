@@ -7,6 +7,7 @@ import { isValidIanaTimezone } from "@/lib/operational-time/resolve-facility-tim
 import { requirePasswordSession } from "@/lib/credential-policy";
 import { requireFacilitySession } from "@/lib/facility-context";
 import { normalizeOnboardingStep, ONBOARDING_STEPS } from "@/lib/onboarding";
+import { DepartmentProductInstallError, installTrialDepartmentProducts, SetupTrialError, startSetupTrial } from "@/lib/onboarding/trial";
 import { saveFacilityOnboarding } from "@/lib/onboarding/transitions";
 import { prisma } from "@/lib/prisma";
 import { trackEvent } from "@/lib/telemetry";
@@ -21,6 +22,8 @@ const updateStateSchema = z.object({
   step: z.enum(ONBOARDING_STEPS).optional(),
   completeOnboarding: z.boolean().optional(),
   setupPath: z.enum(["SELF_SERVE", "ASSISTED"]).optional(),
+  selectedProductKeys: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+  startTrial: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -46,7 +49,41 @@ export async function PATCH(request: Request) {
   if (data.expectedFacilityId && data.expectedFacilityId !== session.facilityId) return NextResponse.json({ error: "Facility changed. Reload setup before saving." }, { status: 409 });
   if (data.confirmEntry && (!data.timezone || !data.facilityName)) return NextResponse.json({ error: "Confirm the site name and timezone." }, { status: 400 });
 
-  const updated = await saveFacilityOnboarding(prisma, {
+  if (data.selectedProductKeys) {
+    try {
+      await installTrialDepartmentProducts(prisma, { facilityId: session.facilityId, productKeys: data.selectedProductKeys });
+    } catch (exception) {
+      if (exception instanceof DepartmentProductInstallError) {
+        return NextResponse.json({ error: exception.message }, { status: 400 });
+      }
+      throw exception;
+    }
+  }
+
+  const productSelectionOnly = Boolean(data.selectedProductKeys) &&
+    data.timezone == null && data.confirmEntry == null && data.facilityName == null &&
+    data.managementCompanyName == null && data.billingEmail == null && data.step == null &&
+    data.completeOnboarding == null && data.setupPath == null && data.startTrial !== true;
+
+  if (data.startTrial) {
+    try {
+      await startSetupTrial(prisma, session.facilityId);
+    } catch (exception) {
+      if (exception instanceof SetupTrialError) {
+        return NextResponse.json({ error: exception.message }, { status: 409 });
+      }
+      throw exception;
+    }
+  }
+
+  const updated = productSelectionOnly || data.startTrial ? await prisma.facility.findUniqueOrThrow({
+    where: { id: session.facilityId },
+    select: {
+      id: true, displayName: true, managementCompanyName: true, billingEmail: true,
+      timezone: true, onboardingEntryConfirmedAt: true,
+      onboardingCurrentStep: true, onboardingStartedAt: true, onboardingCompletedAt: true,
+    },
+  }) : await saveFacilityOnboarding(prisma, {
     facilityId: session.facilityId,
     timezone: data.timezone, confirmEntry: data.confirmEntry,
     facilityName: data.facilityName,
@@ -75,7 +112,7 @@ export async function PATCH(request: Request) {
 const eventSchema = z.object({
   expectedFacilityId: z.string().cuid(),
   event: z.enum(["viewed", "step_viewed", "left"]),
-  step: z.string().regex(/^(site|products|building|equipment|people|finish|department:[A-Z0-9_]+)$/),
+  step: z.string().regex(/^(site|products|building|equipment|people|billing|finish|department:[A-Z0-9_]+)$/),
   elapsedMs: z.number().min(0).max(86_400_000).optional(),
 });
 export async function POST(request: Request) {

@@ -88,8 +88,8 @@ for (const width of [1280, 768]) test(`prefilled zero-Department entry and canon
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByText("does not license a Product")).toBeVisible();
-  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect(page.getByRole("heading", { name: "Set up billing" })).toBeVisible();
+  await page.getByRole("button", { name: "Use the app for 7 days" }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   expect(errors).toEqual([]);
 });
@@ -108,7 +108,7 @@ test("two AVAILABLE selections persist through back/reload; each licensed Depart
   await page.getByRole("button", { name: "Products", exact: true }).click();
   await expect(page.getByRole("checkbox", { name: /Facility Plant Operations/ })).toBeChecked();
   await applyFacilitySubscription({ facilityId: f.facility.id, status: "ACTIVE", departmentKeys: ["DIETARY", "PLANT"] }, db);
-  await page.getByRole("button", { name: "Not now", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await page.getByRole("button", { name: "Not now", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Who runs Food and Nutrition?" })).toBeVisible();

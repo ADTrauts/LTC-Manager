@@ -83,16 +83,27 @@ export function resolveCommercialEntitlement(input: {
   billingStatus: BillingStatusForEntitlement;
   entitlementsEnforced: boolean;
   installed: boolean;
+  /** Guided-setup install. It is not grandfathered free access when the trial window is closed. */
+  trialInstalled?: boolean;
+  /** True only while this facility's one pre-subscription trial window is open. */
+  trialOpen?: boolean;
+  /** Guided setup is still incomplete, so builders can use a trial install before the clock starts. */
+  setupAccess?: boolean;
 }): boolean {
   if (!input.releaseStatus || input.releaseStatus === "DEVELOPMENT") {
     return false;
   }
-  if (["INCOMPLETE", "CANCELED", "UNPAID", "PAUSED"].includes(input.billingStatus ?? "") ||
+  if (["CANCELED", "UNPAID", "PAUSED"].includes(input.billingStatus ?? "") ||
       input.entitlementStatus === "REVOKED") return false;
   if (input.entitlementStatus === "ACTIVE") {
+    if (input.billingStatus === "INCOMPLETE") return false;
     return input.billingStatus === "PAST_DUE" ? input.installed : true;
   }
-  if (input.billingStatus === "PAST_DUE") return false;
+  if (input.trialInstalled) {
+    const openForSetup = Boolean(input.trialOpen) || Boolean(input.setupAccess);
+    return openForSetup && input.installed && input.releaseStatus === "AVAILABLE";
+  }
+  if (input.billingStatus === "INCOMPLETE" || input.billingStatus === "PAST_DUE") return false;
   if (!input.entitlementsEnforced && input.installed && input.releaseStatus === "AVAILABLE") return true;
   return false;
 }

@@ -5,6 +5,7 @@ import { loadCurrentOperatorsForFacilityDepartments, organizationDisplayLabel } 
 import { resolveFacilityClassification } from "@/lib/facility-classification";
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time/service-date";
 import { onboardingCommercialStatus } from "./status";
+import { trialAccessOpen } from "./trial-access";
 import { listSetupManagerInvitations } from "./manager-invitations";
 
 export async function loadSetupWorkspace(db: PrismaClient, session: FacilitySession) {
@@ -18,7 +19,7 @@ export async function loadSetupWorkspace(db: PrismaClient, session: FacilitySess
   });
   const [catalog, billing, managerInvites, locations, rooms, firstUnit, firstRoom] = await Promise.all([
     loadFacilityDepartmentCatalog(db, session.facilityId),
-    db.facilityBilling.findUnique({ where: { facilityId: session.facilityId }, select: { status: true, setupPath: true } }),
+    db.facilityBilling.findUnique({ where: { facilityId: session.facilityId }, select: { status: true, setupPath: true, trialStartedAt: true, trialEndsAt: true } }),
     listSetupManagerInvitations(db, session.facilityId),
     db.unit.count({ where: { facilityId: session.facilityId, isActive: true } }),
     db.unitSpace.count({ where: { facilityId: session.facilityId, isActive: true } }),
@@ -65,6 +66,16 @@ export async function loadSetupWorkspace(db: PrismaClient, session: FacilitySess
     managerInvites, catalog, leadership, serviceDateKey: toServiceDateKey(getFacilityServiceDate(facility.timezone)),
     billingStatus: billing?.status ?? "UNMANAGED",
     setupPath: billing?.setupPath ?? null,
+    trial: {
+      startedAt: billing?.trialStartedAt ?? null,
+      endsAt: billing?.trialEndsAt ?? null,
+      open: trialAccessOpen({
+        trialEndsAt: billing?.trialEndsAt ?? null,
+        billingStatus: billing?.status ?? null,
+        now: new Date(),
+      }),
+      used: Boolean(billing?.trialStartedAt),
+    },
     commercialStatus: onboardingCommercialStatus({ billingStatus: billing?.status ?? null, catalog }),
     structure: { locations, rooms, firstConfigurationAt },
     stripeBillingReady: Boolean(process.env.STRIPE_SECRET_KEY?.trim() && process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim()),

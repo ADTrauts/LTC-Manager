@@ -183,6 +183,71 @@ describe("Entitlement and operability", () => {
     );
   });
 
+  it("keeps an open trial Department operable and does not grandfather it after the window closes", () => {
+    assert.equal(
+      resolveCommercialEntitlement({
+        releaseStatus: "AVAILABLE",
+        entitlementStatus: null,
+        billingStatus: "UNMANAGED",
+        entitlementsEnforced: true,
+        installed: true,
+        trialInstalled: true,
+        trialOpen: true,
+      }),
+      true,
+    );
+    assert.equal(
+      resolveCommercialEntitlement({
+        releaseStatus: "AVAILABLE",
+        entitlementStatus: null,
+        billingStatus: "UNMANAGED",
+        entitlementsEnforced: false,
+        installed: true,
+        trialInstalled: true,
+        trialOpen: false,
+      }),
+      false,
+    );
+    assert.equal(
+      resolveCommercialEntitlement({
+        releaseStatus: "AVAILABLE",
+        entitlementStatus: "ACTIVE",
+        billingStatus: "ACTIVE",
+        entitlementsEnforced: true,
+        installed: true,
+        trialInstalled: true,
+        trialOpen: false,
+      }),
+      true,
+    );
+    const catalog = deriveFacilityDepartmentCatalog({
+      departments: [{ id: "dept_plant", key: "PLANT", isActive: true, trialInstalledAt: new Date("2026-12-09T00:00:00Z") }],
+      entitlements: [],
+      billingStatus: "UNMANAGED",
+      entitlementsEnforced: true,
+      trialOpen: true,
+    });
+    assert.equal(catalog.find((item) => item.productKey === "PLANT")?.operable, true);
+    assert.equal(catalog.find((item) => item.productKey === "PLANT")?.licensed, false);
+    const closed = deriveFacilityDepartmentCatalog({
+      departments: [{ id: "dept_plant", key: "PLANT", isActive: true, trialInstalledAt: new Date("2026-12-01T00:00:00Z") }],
+      entitlements: [],
+      billingStatus: "UNMANAGED",
+      entitlementsEnforced: false,
+      trialOpen: false,
+    });
+    assert.equal(closed.find((item) => item.productKey === "PLANT")?.operable, false);
+    const duringSetup = deriveFacilityDepartmentCatalog({
+      departments: [{ id: "dept_plant", key: "PLANT", isActive: true, trialInstalledAt: new Date("2026-12-09T00:00:00Z") }],
+      entitlements: [],
+      billingStatus: "UNMANAGED",
+      entitlementsEnforced: true,
+      trialOpen: false,
+      setupAccess: true,
+    });
+    assert.equal(duringSetup.find((item) => item.productKey === "PLANT")?.operable, true);
+  });
+
   it("grandfathers unmanaged installed AVAILABLE products when entitlements are not enforced", () => {
     assert.equal(
       resolveCommercialEntitlement({

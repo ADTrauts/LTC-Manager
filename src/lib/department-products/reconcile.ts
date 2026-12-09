@@ -75,5 +75,9 @@ async function linkEntitlementsToInstalledDepartments(input: {
       },
       data: { departmentId: row.id },
     });
+    await input.prisma.department.updateMany({
+      where: { id: row.id, trialInstalledAt: { not: null } },
+      data: { trialInstalledAt: null },
+    });
   }
 }

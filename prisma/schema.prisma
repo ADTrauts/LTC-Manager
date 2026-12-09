@@ -285,6 +285,8 @@ model Department {
   notifications                  Notification[]
   employeeOperationalRoleQualifications EmployeeOperationalRoleQualification[]
   coverageEpisodes               CoverageEpisode[]
+  /// Guided setup installed this Department before a subscription. Cleared when an ACTIVE entitlement is linked. Not a license.
+  trialInstalledAt               DateTime?
   createdAt                      DateTime                                @default(now())
   updatedAt                      DateTime                                @updatedAt
 
@@ -734,6 +736,9 @@ model FacilityBilling {
   setupPath               BillingSetupPath                @default(SELF_SERVE)
   stripeSubscriptionId    String?
   licensedDepartmentCount Int?
+  /// One pre-subscription trial for this facility. These stay set after the window ends.
+  trialStartedAt          DateTime?
+  trialEndsAt             DateTime?
   entitlements            FacilityDepartmentEntitlement[]
   createdAt               DateTime                        @default(now())
   updatedAt               DateTime                        @updatedAt

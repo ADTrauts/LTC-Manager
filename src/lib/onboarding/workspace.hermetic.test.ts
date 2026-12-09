@@ -17,7 +17,7 @@ test("malformed, legacy and out-of-date draft data fails closed", () => {
   for (const raw of [null, "{", "null", JSON.stringify({ version: 3, facilityId: "a", view: "builders", selectedKeys: ["PLANT"] }), JSON.stringify({ version: 4, facilityId: "a", step: "bogus", reached: "bogus", selectedKeys: "PLANT" })]) {
     const draft = readSetupDraft(raw, "a", ["PLANT"], "site"); assert.equal(draft.step, "site"); assert.deepEqual(draft.selectedKeys, []);
   }
-  assert.deepEqual(guidePath([], []), ["site", "products", "building", "equipment", "people", "finish"]);
+  assert.deepEqual(guidePath([], []), ["site", "products", "building", "equipment", "people", "billing", "finish"]);
 });
 test("delivery, expiry and acceptance are distinct from historical notice rows", () => {
   const now = new Date("2026-10-17T00:00:00Z"), expiresAt = new Date(+now + 1000);

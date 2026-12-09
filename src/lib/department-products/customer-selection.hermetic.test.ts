@@ -34,11 +34,13 @@ function mockInstallDb(options: {
   const operators = new Map<string, { id: string }>();
   const facilityId = options.facilityId === undefined ? "fac_1" : options.facilityId;
   const entitlementLinks: Array<{ departmentKey: string; departmentId: string }> = [];
+  const clearedTrialIds: string[] = [];
 
   return {
     created,
     existing,
     entitlementLinks,
+    clearedTrialIds,
     prisma: {
       facility: {
         findUnique: async ({ where }: { where: { id: string } }) => {
@@ -73,6 +75,10 @@ function mockInstallDb(options: {
                 item.key === where.facilityId_key.key,
             ) ?? null
           );
+        },
+        updateMany: async ({ where }: { where: { id: string } }) => {
+          clearedTrialIds.push(where.id);
+          return { count: 1 };
         },
         create: async ({
           data,
@@ -200,7 +206,7 @@ describe("Published Department Product selection", () => {
   });
 
   it("installs only Dietary after a successful Dietary license", async () => {
-    const { prisma, created, existing } = mockInstallDb({ facilityId: "fac_terrace" });
+    const { prisma, created, existing, clearedTrialIds } = mockInstallDb({ facilityId: "fac_terrace" });
     const installed = await installDepartmentsForActiveEntitlements({
       facilityId: "fac_terrace",
       productKeys: ["DIETARY"],
@@ -218,6 +224,7 @@ describe("Published Department Product selection", () => {
       existing.some((row) => row.key === "EVS" || row.key === "PLANT"),
       false,
     );
+    assert.deepEqual(clearedTrialIds, installed.map((row) => row.id));
   });
 
   it("installs EVS when AVAILABLE and skips it while DEVELOPMENT", async () => {

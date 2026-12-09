@@ -6,6 +6,8 @@ import type { AuthKind } from "@/lib/auth";
 import { isBillingEntitlementsEnabled } from "@/lib/feature-flags";
 import { prisma as prismaClient } from "@/lib/prisma";
 
+import { trialAccessOpen } from "@/lib/onboarding/trial-access";
+
 import {
   departmentProductReleaseStatus,
   evaluateCustomerDepartmentOperability,
@@ -27,16 +29,17 @@ export type FacilityDepartmentAccessRow = {
   isActive: boolean;
   showInEmployeeApp: boolean;
   sortOrder: number;
+  trialInstalledAt?: Date | null;
 };
 
 export async function loadFacilityDepartmentCatalog(
   prisma: CatalogDbClient,
   facilityId: string,
 ): Promise<FacilityDepartmentCatalogItem[]> {
-  const [departments, entitlements, billing] = await Promise.all([
+  const [departments, entitlements, billing, facility] = await Promise.all([
     prisma.department.findMany({
       where: { facilityId },
-      select: { id: true, key: true, isActive: true },
+      select: { id: true, key: true, isActive: true, trialInstalledAt: true },
     }),
     prisma.facilityDepartmentEntitlement.findMany({
       where: { facilityId },
@@ -44,7 +47,11 @@ export async function loadFacilityDepartmentCatalog(
     }),
     prisma.facilityBilling.findUnique({
       where: { facilityId },
-      select: { status: true },
+      select: { status: true, trialEndsAt: true },
+    }),
+    prisma.facility.findUnique({
+      where: { id: facilityId },
+      select: { onboardingCompletedAt: true },
     }),
   ]);
 
@@ -53,6 +60,12 @@ export async function loadFacilityDepartmentCatalog(
     entitlements,
     billingStatus: (billing?.status ?? null) as BillingStatusForEntitlement,
     entitlementsEnforced: isBillingEntitlementsEnabled(),
+    trialOpen: trialAccessOpen({
+      trialEndsAt: billing?.trialEndsAt ?? null,
+      billingStatus: billing?.status ?? null,
+      now: new Date(),
+    }),
+    setupAccess: !facility?.onboardingCompletedAt,
   });
 }
 
@@ -64,8 +77,10 @@ async function queryFacilityDepartmentAccessContext(
   entitlements: Array<{ departmentKey: string; status: "ACTIVE" | "REVOKED" }>;
   billingStatus: BillingStatusForEntitlement;
   entitlementsEnforced: boolean;
+  trialOpen: boolean;
+  setupAccess: boolean;
 }> {
-  const [departments, entitlements, billing] = await Promise.all([
+  const [departments, entitlements, billing, facility] = await Promise.all([
     db.department.findMany({
       where: { facilityId },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -76,6 +91,7 @@ async function queryFacilityDepartmentAccessContext(
         isActive: true,
         showInEmployeeApp: true,
         sortOrder: true,
+        trialInstalledAt: true,
       },
     }),
     db.facilityDepartmentEntitlement.findMany({
@@ -84,7 +100,11 @@ async function queryFacilityDepartmentAccessContext(
     }),
     db.facilityBilling.findUnique({
       where: { facilityId },
-      select: { status: true },
+      select: { status: true, trialEndsAt: true },
+    }),
+    db.facility.findUnique({
+      where: { id: facilityId },
+      select: { onboardingCompletedAt: true },
     }),
   ]);
 
@@ -93,6 +113,12 @@ async function queryFacilityDepartmentAccessContext(
     entitlements,
     billingStatus: (billing?.status ?? null) as BillingStatusForEntitlement,
     entitlementsEnforced: isBillingEntitlementsEnabled(),
+    trialOpen: trialAccessOpen({
+      trialEndsAt: billing?.trialEndsAt ?? null,
+      billingStatus: billing?.status ?? null,
+      now: new Date(),
+    }),
+    setupAccess: !facility?.onboardingCompletedAt,
   };
 }
 
@@ -108,6 +134,8 @@ export async function loadFacilityDepartmentAccessContext(
   entitlements: Array<{ departmentKey: string; status: "ACTIVE" | "REVOKED" }>;
   billingStatus: BillingStatusForEntitlement;
   entitlementsEnforced: boolean;
+  trialOpen: boolean;
+  setupAccess: boolean;
 }> {
   if (db === prismaClient) return queryFacilityDepartmentAccessContextForRequest(facilityId);
   return queryFacilityDepartmentAccessContext(db, facilityId);
@@ -119,6 +147,9 @@ export function isDepartmentRowCustomerOperable(input: {
   entitlementStatus: "ACTIVE" | "REVOKED" | null;
   billingStatus: BillingStatusForEntitlement;
   entitlementsEnforced: boolean;
+  trialInstalled?: boolean;
+  trialOpen?: boolean;
+  setupAccess?: boolean;
 }): boolean {
   const product = getDepartmentProduct(input.key);
   const releaseStatus = product?.status ?? departmentProductReleaseStatus(input.key);
@@ -128,6 +159,9 @@ export function isDepartmentRowCustomerOperable(input: {
     billingStatus: input.billingStatus,
     entitlementsEnforced: input.entitlementsEnforced,
     installed: true,
+    trialInstalled: input.trialInstalled,
+    trialOpen: input.trialOpen,
+    setupAccess: input.setupAccess,
   });
   return evaluateCustomerDepartmentOperability({
     productKey: product?.productKey ?? input.key,
@@ -138,12 +172,14 @@ export function isDepartmentRowCustomerOperable(input: {
   }).operable;
 }
 
-export function selectCustomerOperableDepartments<T extends { key: string; isActive: boolean }>(
+export function selectCustomerOperableDepartments<T extends { key: string; isActive: boolean; trialInstalledAt?: Date | null }>(
   departments: readonly T[],
   input: {
     entitlements: readonly { departmentKey: string; status: "ACTIVE" | "REVOKED" }[];
     billingStatus: BillingStatusForEntitlement;
     entitlementsEnforced: boolean;
+    trialOpen?: boolean;
+    setupAccess?: boolean;
   },
 ): T[] {
   return departments.filter((department) => {
@@ -157,6 +193,9 @@ export function selectCustomerOperableDepartments<T extends { key: string; isAct
       entitlementStatus,
       billingStatus: input.billingStatus,
       entitlementsEnforced: input.entitlementsEnforced,
+      trialInstalled: Boolean(department.trialInstalledAt),
+      trialOpen: input.trialOpen === true,
+      setupAccess: input.setupAccess === true,
     });
   });
 }
@@ -204,5 +243,8 @@ export async function isCustomerDepartmentAccessAllowed(
     key: department.key, isActive: department.isActive,
     entitlementStatus: matchEntitlementStatusForProduct(context.entitlements, product),
     billingStatus: context.billingStatus, entitlementsEnforced: context.entitlementsEnforced,
+    trialInstalled: Boolean(department.trialInstalledAt),
+    trialOpen: context.trialOpen,
+    setupAccess: context.setupAccess,
   });
 }
