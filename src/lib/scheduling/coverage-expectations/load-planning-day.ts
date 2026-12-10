@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
+import { publishedCycleWindow } from "@/lib/operational-cycles/calendar-day";
+import { coverageForCalendarDay } from "./calendar-coverage";
 import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { cycleAppliesToSpace, cycleAppliesToUnit } from "@/lib/operational-cycles/resolve-operational-cycle";
@@ -20,7 +21,7 @@ export async function loadPlanningCoverageDay(
   next.setUTCDate(next.getUTCDate() + 1);
   const [versions, cycles, spaces, unitsWithoutRooms, shiftCallOffs, timezone] = await Promise.all([
     client.operationalAssignmentTemplate.findMany({
-      where: { facilityId, departmentId, status: "PUBLISHED", isActive: true },
+      where: { facilityId, departmentId, status: { in: ["PUBLISHED", "RETIRED"] } },
       include: {
         department: { select: { key: true } },
         workShift: { select: { name: true } },
@@ -53,15 +54,12 @@ export async function loadPlanningCoverageDay(
     }),
     input.facilityTimezone ?? loadFacilityTimezone(client, facilityId),
   ]);
-  const templates = selectRuntimeCoverageTemplates(versions, serviceDateKey);
+  const templates = coverageForCalendarDay(selectRuntimeCoverageTemplates(versions, serviceDateKey), versions, cycles);
   const items = flattenCoverageTemplateItems(templates);
   const byStableKey = buildCyclesByStableKey(cycles);
   const periods = cycles.filter(cycle => cycle.nodeKind === "PERIOD");
   const windows = new Map(periods.map(cycle => {
-    const window = cycle.startLocal && cycle.endLocal ? resolveCycleWindowInstants({
-      facilityTimezone: timezone, operationalDateKey: serviceDateKey,
-      startLocal: cycle.startLocal, endLocal: cycle.endLocal, overnight: cycle.overnight,
-    }) : null;
+    const window = publishedCycleWindow(cycle, serviceDateKey, timezone);
     return [cycle.stableKey, { startsAt: window?.startsAt ?? null, endsAt: window?.endsAt ?? null }] as const;
   }));
 

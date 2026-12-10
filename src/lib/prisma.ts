@@ -8,7 +8,7 @@ const globalForPrisma = globalThis as unknown as {
 let prismaSingleton: PrismaClient | undefined;
 
 /** Bump when schema relations must force a fresh client after `prisma generate`. */
-const PRISMA_CLIENT_EPOCH = "facility-date-context-v1";
+const PRISMA_CLIENT_EPOCH = "department-calendar-decisions-v1";
 
 function createPrismaClient() {
   return new PrismaClient({
@@ -35,6 +35,7 @@ function missingRequiredDelegates(client: PrismaClient): string[] {
     "harborFacilitySuspensionAuditDetail",
     "customerRecordExportRequest",
     "customerRecordExportEvent",
+    "departmentCalendarDecision",
     "facilityDateOccurrence",
     "facilityDateRevision",
     "facilityDateDrafter",

@@ -230,6 +230,7 @@ model Facility {
 
 /// Facility operational department (Dietary, EVS, Plant, etc.).
 model Department {
+  calendarDecisions DepartmentCalendarDecision[]
   id                             String                                  @id @default(cuid())
   facilityId                     String
   facility                       Facility                                @relation(fields: [facilityId], references: [id], onDelete: Cascade)
@@ -949,6 +950,7 @@ model MenuOperationalCycleApplicability {
 }
 
 model User {
+  calendarDecisions DepartmentCalendarDecision[]
   facilityDateRevisions                      FacilityDateRevision[]
   facilityDateDraftGrantsGiven               FacilityDateDrafter[]
   offboardingRequests CustomerOffboardingRequest[]
@@ -5955,6 +5957,7 @@ model FacilityDateOccurrence {
 
 /// Immutable editions. The stable occurrence and revision number identify a historical basis.
 model FacilityDateRevision {
+  calendarDecisions DepartmentCalendarDecision[]
   occurrenceId      String                @db.Uuid
   number            Int
   action            FacilityDateAction
@@ -5986,4 +5989,38 @@ model FacilityDateDrafter {
 
   @@id([facilityId, userId])
   @@unique([userId, facilityId])
+}
+
+enum DepartmentCalendarAction {
+  ACTIVATE
+  REVISE
+  WITHDRAW
+  REVIEW_REQUIRED
+  RETAIN
+}
+
+/// Append-only, one serial history per Department service date. A review keeps the original basis.
+model DepartmentCalendarDecision {
+  id                 String                   @id @default(cuid())
+  facilityId         String
+  departmentId       String
+  serviceDate        DateTime                 @db.Date
+  number             Int
+  action             DepartmentCalendarAction
+  occurrenceId       String                   @db.Uuid
+  occurrenceRevision Int
+  sourceChange       Int?
+  operatorPeriodId   String?
+  actorUserId        String
+  recordedAt         DateTime                 @default(now())
+  reason             String
+  boardState         String
+  boardFingerprint   String
+  snapshot           Json
+  department         Department               @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  actor              User                     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  source             FacilityDateRevision     @relation(fields: [occurrenceId, occurrenceRevision], references: [occurrenceId, number], onDelete: Restrict)
+
+  @@unique([departmentId, serviceDate, number], map: "calendar_decision_edition")
+  @@index([facilityId, occurrenceId], map: "calendar_decision_source")
 }

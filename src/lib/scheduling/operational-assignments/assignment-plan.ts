@@ -14,6 +14,7 @@ export type AssignmentPlanView = {
   reopenedByName: string | null;
   reopenedAt: string | null;
   reopenReason: string | null;
+  updatedAt: string;
   lastChangedAt: string | null;
   coverageAcknowledgedAt: string | null;
 };
@@ -74,6 +75,7 @@ export async function loadAssignmentPlanView(
       confirmedAt: true,
       reopenedAt: true,
       reopenReason: true,
+      updatedAt: true,
       lastChangedAt: true,
       coverageAcknowledgedAt: true,
       confirmedByUser: { select: { displayName: true } },
@@ -92,6 +94,7 @@ export async function loadAssignmentPlanView(
     reopenedByName: plan.reopenedByUser?.displayName ?? null,
     reopenedAt: plan.reopenedAt?.toISOString() ?? null,
     reopenReason: plan.reopenReason,
+    updatedAt: plan.updatedAt.toISOString(),
     lastChangedAt: plan.lastChangedAt?.toISOString() ?? null,
     coverageAcknowledgedAt: plan.coverageAcknowledgedAt?.toISOString() ?? null,
   };

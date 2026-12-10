@@ -178,7 +178,7 @@ export async function materializeKeyTimeDayExpectations(
     serviceDate,
   });
 
-  if (!createIfMissing || await facilityOperationsAreSuspended(client, input.facilityId)) {
+  if (!createIfMissing || operationalDateKey !== todayKey || await facilityOperationsAreSuspended(client, input.facilityId)) {
     return { operationalDateKey, created: 0, timings: existing };
   }
 

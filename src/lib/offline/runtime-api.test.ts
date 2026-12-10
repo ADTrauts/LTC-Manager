@@ -9,6 +9,7 @@ import test, { after } from "node:test";
 import { randomUUID, createHmac } from "node:crypto";
 
 import type { PrismaClient } from "@prisma/client";
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 
 const TEST_DATABASE_URL =
   process.env.OFFLINE_RUNTIME_TEST_DATABASE_URL ?? process.env.VERIFY_DATABASE_URL;
@@ -119,7 +120,7 @@ test("processSyncCommand accepts idempotent offline ready command", { skip }, as
     facilityId: fx.facilityId,
     departmentId: fx.dietaryDepartmentId,
     unitId: fx.unitId,
-    operationalDate: "2026-08-05",
+    operationalDate: toServiceDateKey(getFacilityServiceDate("America/New_York")),
     mealType: meal.mealType,
     occurredAt: new Date().toISOString(),
     locallyRecordedAt: new Date().toISOString(),
@@ -132,6 +133,13 @@ test("processSyncCommand accepts idempotent offline ready command", { skip }, as
     expectedServerRevision: "test",
     deviceTimezoneOffsetMinutes: 240,
   };
+
+  const stale = await fx.processSyncCommand({
+    session, command: { ...command, operationalDate: "2020-01-01" },
+    deviceFacilityId: fx.facilityId, deviceBoundUnitId: fx.unitId,
+  }, fx.db);
+  assert.equal(stale.reasonCode, "SERVICE_DATE_CHANGED");
+  assert.equal(await fx.db.operationalCycleKeyPointActual.count({ where: { facilityId: fx.facilityId } }), 0);
 
   const first = await fx.processSyncCommand(
     { session, command, deviceFacilityId: fx.facilityId, deviceBoundUnitId: fx.unitId },
@@ -170,7 +178,7 @@ test("duplicate different command creates conflict review", { skip }, async () =
     facilityId: fx.facilityId,
     departmentId: fx.dietaryDepartmentId,
     unitId: fx.unitId,
-    operationalDate: "2026-08-05",
+    operationalDate: toServiceDateKey(getFacilityServiceDate("America/New_York")),
     mealType: meal.mealType,
     occurredAt: new Date().toISOString(),
     locallyRecordedAt: new Date().toISOString(),

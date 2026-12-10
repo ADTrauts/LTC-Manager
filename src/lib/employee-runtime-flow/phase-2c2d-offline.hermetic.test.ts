@@ -74,11 +74,12 @@ function sampleBundle(partial?: Partial<OfflineRuntimeBundle>): OfflineRuntimeBu
 }
 
 test("bundle compatibility: missing jobFlowItemContext falls back safely", () => {
-  const legacy = sampleBundle();
+  const legacy = sampleBundle({ offlineAuthorizedUntil: "2026-08-17T19:00:00.000Z" });
   assert.equal(legacy.jobFlowItemContext, undefined);
   assert.deepEqual(readOfflineJobFlowItems(legacy), []);
   const scope = validateBundleForOfflineCommand({
     bundle: legacy,
+    now: new Date("2026-08-17T14:00:00.000Z"),
     facilityId: "fac1",
     unitId: "unit1",
     actorRef: "employee:emp1",

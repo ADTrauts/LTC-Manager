@@ -13,8 +13,8 @@ import {
 import {
   isApplicableWeekday,
   isStructurallyOvernight,
-  resolveCycleWindowInstants,
 } from "./cycle-windows";
+import { publishedCycleWindow } from "./calendar-day";
 import type {
   CycleUnitScope,
   OperationalCycleContext,
@@ -62,7 +62,7 @@ function comparePrimaryPreference(
 type LocationParticipation = Pick<
   OperationalCycleDefinition,
   "locationMode" | "unitIds" | "spaceIds" | "locationInheritFromParent" |
-  "parentStableKey" | "nodeKind" | "stableKey" | "keyTimeGroups"
+  "parentStableKey" | "nodeKind" | "stableKey" | "keyTimeGroups" | "calendarApproval"
 >;
 
 export function cycleAppliesToUnit(
@@ -74,6 +74,9 @@ export function cycleAppliesToUnit(
   if (!owner) return false;
   if (owner.nodeKind !== "KEY_TIME" && owner.locationMode === "ALL_DEPARTMENT_UNITS") return true;
   if (owner.locationMode !== "EXPLICIT_UNITS") return false;
+  if (owner.calendarApproval && unit.spaceIds?.length) {
+    return unit.spaceIds.some(id => owner.spaceIds.includes(id));
+  }
   if (owner.nodeKind !== "KEY_TIME" && owner.unitIds.includes(unit.id)) return true;
   const assignedSpaces = owner.nodeKind === "KEY_TIME"
     ? owner.keyTimeGroups.flatMap(group => group.spaceIds)
@@ -256,13 +259,7 @@ export function resolveOperationalCycle(input: {
   for (const cycle of scoped) {
     if (cycle.nodeKind === "KEY_TIME") continue;
     if (!cycle.startLocal?.trim() || !cycle.endLocal?.trim()) continue;
-    const window = resolveCycleWindowInstants({
-      operationalDateKey: input.operationalDateKey,
-      startLocal: cycle.startLocal,
-      endLocal: cycle.endLocal,
-      overnight: cycle.overnight,
-      facilityTimezone: input.facilityTimezone,
-    });
+    const window = publishedCycleWindow(cycle, input.operationalDateKey, input.facilityTimezone);
     if (!window) continue;
     occurrences.push(toOccurrence(cycle, window, hierarchy, published));
   }

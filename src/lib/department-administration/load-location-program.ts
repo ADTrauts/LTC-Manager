@@ -16,6 +16,10 @@ import {
 } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { selectRuntimeCoverageTemplates } from "@/lib/scheduling/coverage-expectations";
+import { coverageForCalendarDay } from "@/lib/scheduling/coverage-expectations/calendar-coverage";
+import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
+import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
+import { cycleAppliesToSpace } from "@/lib/operational-cycles/resolve-operational-cycle";
 
 import type { DepartmentActionableLocation } from "./department-locations";
 import { loadDepartmentSpaceNotes } from "./department-space-notes";
@@ -55,7 +59,7 @@ async function loadProgramsForDepartmentRooms(input: {
   facilityId: string;
   department: { id: string; name: string };
   rooms: readonly ProgramRoomInput[];
-  runtime?: { operationalDateKey: string; cycleIds: string[] };
+  runtime?: { operationalDateKey: string; cycles: readonly OperationalCycleDefinition[] };
 }): Promise<Record<string, LocationProgram>> {
   const spaceIds = input.rooms.map((room) => room.spaceId);
   const logsEnabled = isCanonicalLogsEnabled();
@@ -65,11 +69,15 @@ async function loadProgramsForDepartmentRooms(input: {
     getFacilityServiceDate(await loadFacilityTimezone(prisma, input.facilityId)),
   );
   const serviceDate = facilityLocalDateToServiceDate(serviceDateKey);
+  const periods = input.runtime?.cycles.filter(cycle => cycle.nodeKind === "PERIOD") ?? [];
+  const approved = periods.find(cycle => cycle.calendarApproval)?.calendarApproval;
+  const calendarScoped = !!approved || periods.some(cycle => cycle.calendarScopeAdjusted);
+  const byKey = buildCyclesByStableKey(periods);
   const periodWhere = {
     facilityId: input.facilityId,
     departmentId: input.department.id,
     nodeKind: "PERIOD" as const,
-    ...(input.runtime ? { id: { in: input.runtime.cycleIds } } : { status: "PUBLISHED" as const }),
+    ...(input.runtime ? { id: { in: periods.map(cycle => cycle.id) } } : { status: "PUBLISHED" as const }),
   };
   const [spaces, attachments, assets, coverageTemplates, periodCycles, menus] = await Promise.all([
     spaceIds.length
@@ -133,7 +141,7 @@ async function loadProgramsForDepartmentRooms(input: {
         effectiveFrom: true,
         effectiveTo: true,
         items: {
-          where: spaceIds.length ? { spaceId: { in: spaceIds } } : { id: "__none__" },
+          where: {OR: [{spaceId: {in: spaceIds}}, {id: {in: approved?.coverageItemIds ?? []}}]},
           select: {
             id: true,
             roleKey: true,
@@ -168,7 +176,7 @@ async function loadProgramsForDepartmentRooms(input: {
   ]);
 
   const placementRows =
-    spaceIds.length > 0
+    spaceIds.length > 0 && !calendarScoped
       ? await prisma.departmentOperationalCycleLocation.findMany({
           where: {
             spaceId: { in: spaceIds },
@@ -192,7 +200,9 @@ async function loadProgramsForDepartmentRooms(input: {
   );
 
   const cycleLabelByKey = new Map(periodCycles.map((cycle) => [cycle.stableKey, cycle.label]));
-  const runtimeCoverage = selectRuntimeCoverageTemplates(coverageTemplates, serviceDateKey);
+  const runtimeCoverage = coverageForCalendarDay(
+    selectRuntimeCoverageTemplates(coverageTemplates, serviceDateKey), coverageTemplates, periods,
+  );
   const coverageBySpace = new Map<
     string,
     Array<{ id: string; roleLabel: string; requiredCount: number; cycleLabel: string | null }>
@@ -202,7 +212,11 @@ async function loadProgramsForDepartmentRooms(input: {
       if (!item.spaceId) continue;
       const labels = item.applicableOperationalCycleStableKeys.length
         ? item.applicableOperationalCycleStableKeys
-            .filter((key) => !input.runtime || cycleLabelByKey.has(key))
+            .filter((key) => {
+              if (!input.runtime) return true;
+              const period = byKey.get(key);
+              return !!period && (!calendarScoped || cycleAppliesToSpace(period, item.spaceId!, byKey));
+            })
             .map((key) => cycleLabelByKey.get(key) ?? key)
         : [null];
       const list = coverageBySpace.get(item.spaceId) ?? [];
@@ -228,7 +242,11 @@ async function loadProgramsForDepartmentRooms(input: {
     requiredCount: number | null;
     grain: "TOTAL" | "PER_ROOM";
   }> = [];
-  const cyclePlacements = placementRows
+  const cyclePlacements = calendarScoped ? periods.map(cycle => ({
+    cycleStableKey: cycle.stableKey, label: cycle.label,
+    startLocal: cycle.startLocal, endLocal: cycle.endLocal,
+    spaceIds: spaceIds.filter(id => cycleAppliesToSpace(cycle, id, byKey)),
+  })) : placementRows
     .filter((row) => row.spaceId)
     .map((row) => ({
       cycleStableKey: row.cycle.stableKey,
@@ -332,7 +350,7 @@ export async function loadLocationProgramsForRuntimeSpaces(input: {
   facilityId: string;
   spaces: readonly RuntimeProgramSpaceRow[];
   operationalDateKey: string;
-  runModelsByDepartmentId: ReadonlyMap<string, { cycles: readonly { id: string }[] }>;
+  runModelsByDepartmentId: ReadonlyMap<string, { cycles: readonly OperationalCycleDefinition[] }>;
 }): Promise<Map<string, LocationProgram>> {
   const programs = new Map<string, LocationProgram>();
   const byDepartment = new Map<string, RuntimeProgramSpaceRow[]>();
@@ -379,7 +397,7 @@ export async function loadLocationProgramsForRuntimeSpaces(input: {
         },
         runtime: {
           operationalDateKey: input.operationalDateKey,
-          cycleIds: (input.runModelsByDepartmentId.get(departmentId)?.cycles ?? []).map((cycle) => cycle.id),
+          cycles: input.runModelsByDepartmentId.get(departmentId)?.cycles ?? [],
         },
         rooms: rooms.map((space) => ({
           spaceId: space.spaceId,

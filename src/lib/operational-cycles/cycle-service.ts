@@ -2,6 +2,7 @@ import type { DepartmentOperationalCycle, Prisma, PrismaClient } from "@prisma/c
 import { randomBytes } from "node:crypto";
 
 import type { FacilitySession } from "@/lib/auth";
+import { assertRhythmChildSafe } from "@/lib/calendar-activation/obligations";
 import { operatorPeriodIdForCreate } from "@/lib/department-authority/operator-period";
 import {
   facilityLocalDateToServiceDate,
@@ -1004,6 +1005,8 @@ export async function publishCycle(
   const authority = await resolveCycleAuthority(session, input.facilityId, input.departmentId);
   requireCyclePublish(authority);
 
+  // Match Calendar's facility → Department lock order, including a first approval.
+  await client.$queryRaw`SELECT "id" FROM "Facility" WHERE "id" = ${input.facilityId} FOR KEY SHARE`;
   await client.$queryRaw`
     SELECT "id" FROM "Department"
     WHERE "id" = ${input.departmentId} AND "facilityId" = ${input.facilityId}
@@ -1111,6 +1114,8 @@ export async function publishCycle(
   if (!validation.valid) {
     throw new Error(validation.errors.map((e) => e.message).join(" "));
   }
+
+  await assertRhythmChildSafe(client, input, mapped);
 
   // Retire prior published versions of the same stableKey prospectively.
   const priorPublished = await client.departmentOperationalCycle.findMany({
@@ -1428,6 +1433,8 @@ export async function scheduleDraftPublications(
     throw new Error("effectiveFrom must be YYYY-MM-DD.");
   }
 
+  // Take the same lock order before the batch holds any draft rows.
+  await client.$queryRaw`SELECT "id" FROM "Facility" WHERE "id" = ${input.facilityId} FOR KEY SHARE`;
   await client.$queryRaw`
     SELECT "id" FROM "Department"
     WHERE "id" = ${input.departmentId} AND "facilityId" = ${input.facilityId}

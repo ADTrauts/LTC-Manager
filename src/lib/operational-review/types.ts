@@ -284,12 +284,14 @@ export type ReviewAttachmentSegmentFact = LogAttachmentForResolve & {
 };
 
 export type ReviewWaiverFact = {
+  departmentId?: string;
   requirementKey: string;
   operationalDateKey: string;
   reason: string;
 };
 
 export type ReviewEvidenceRecordFact = LogHistorySubmission & {
+  departmentId?: string;
   logAttachmentId: string | null;
   attachmentStableKey: string | null;
   catalogStableKey: string | null;
@@ -305,7 +307,7 @@ export type ReviewEvidenceRecordFact = LogHistorySubmission & {
   } | null;
 };
 
-export type ReviewCoverageTemplateFact = CoverageTemplateVersionRow;
+export type ReviewCoverageTemplateFact = CoverageTemplateVersionRow & { departmentId?: string };
 
 export type ReviewAssignmentFact = CoverageAssignmentActual & {
   departmentId: string;
@@ -383,7 +385,7 @@ export type OperationalReviewDayFacts = {
   assignments: ReviewAssignmentFact[];
   plans: ReviewPlanFact[];
   cycles: ReviewCycleFact[];
-  publishedCyclesForLogs: PublishedCycleForLogs[];
+  publishedCyclesForLogs: Array<PublishedCycleForLogs & { departmentId?: string }>;
   serveryMilestoneActuals: ReviewServeryMilestoneActual[];
   keyTimeActuals: ReviewKeyTimeActual[];
   scheduledPresence: ReviewScheduleFact[];

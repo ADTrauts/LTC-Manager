@@ -13,6 +13,7 @@ import {
   type OfflineDeviceContext,
 } from "./local-store";
 import { nextRetryAfterIso } from "./queue-policy";
+import { isBundleExpired } from "./bundle-validation";
 import type {
   OfflineCommandEnvelope,
   OfflineCommandType,
@@ -103,6 +104,7 @@ export async function queueOfflineMilestoneCommand(input: {
   occurredAt?: Date;
 }): Promise<OfflineQueuedCommand> {
   const now = new Date();
+  if (isBundleExpired(input.bundle, now)) throw new Error("Reconnect to load the current service date.");
   const occurredAt = input.occurredAt ?? now;
   const envelope: OfflineCommandEnvelope = {
     clientCommandId: generateClientCommandId(),
@@ -338,7 +340,8 @@ export async function getOfflineRuntimeSnapshot() {
     probeConnectivity(),
   ]);
   return {
-    bundle,
+    // A stale display is suppressed without removing pending encrypted commands.
+    bundle: bundle && !isBundleExpired(bundle) ? bundle : null,
     pendingCount,
     conflictCount,
     probeOnline,

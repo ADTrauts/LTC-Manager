@@ -6,6 +6,7 @@ import type {
   PrismaClient,
 } from "@prisma/client";
 import { randomBytes } from "node:crypto";
+import { assertRecordBindingSafe } from "@/lib/calendar-activation/obligations";
 
 import { catalogFormsWhereForViewer } from "@/lib/department-authority/catalog-forms";
 import type { DepartmentAccessSession } from "@/lib/department-authority/resolve";
@@ -90,8 +91,13 @@ export async function loadLogAttachmentForFacility(
   });
 }
 
-export async function createLogAttachment(client: Db, input: CreateLogAttachmentInput) {
+export async function createLogAttachment(client: Db, input: CreateLogAttachmentInput): Promise<UpdateLogAttachmentResult> {
   requireFlag();
+  // A Cycle binding and its Calendar dependency must commit together, even
+  // when a direct caller has not already opened an authoring transaction.
+  if (input.cycleStableKeys?.length && "$transaction" in client) {
+    return client.$transaction(tx => createLogAttachment(tx, input));
+  }
 
   const ownerWhere = input.session
     ? await catalogFormsWhereForViewer(client, input.session, input.facilityId, input.departmentId)
@@ -148,6 +154,13 @@ export async function createLogAttachment(client: Db, input: CreateLogAttachment
 
   const cycleStableKeys = input.cycleStableKeys ?? [];
   const allowAdHoc = input.allowAdHoc ?? timingMode === "AD_HOC";
+
+  if (timingMode === "OPERATIONAL_CYCLE" && catalog.purposeType !== "PROCEDURE") {
+    await assertRecordBindingSafe(client, {
+      facilityId: input.facilityId, departmentId: input.departmentId, ...target,
+      cycleStableKeys, fromKey: input.effectiveFromKey, toKey: input.effectiveToKey ?? null,
+    });
+  }
 
   if (timingMode === "OPERATIONAL_CYCLE" && cycleStableKeys.length === 0) {
     // Allowed to create, but Needs Setup until cycles selected (derived at resolve time).
@@ -639,6 +652,12 @@ export async function updateLogAttachment(
     }
 
     const nextStatus = input.status ?? existing.status;
+    if (timingMode === "OPERATIONAL_CYCLE" && nextStatus === "ACTIVE") {
+      await assertRecordBindingSafe(tx, {
+        facilityId: input.facilityId, departmentId, targetKind, assetId, spaceId, unitId, cycleStableKeys,
+        fromKey: nextFromKey, toKey: input.effectiveToKey === undefined ? existingToKey : input.effectiveToKey,
+      });
+    }
     const timingChanged =
       existingSnap.timingMode !== nextSnap.timingMode ||
       JSON.stringify(existingSnap.dailyWindows) !== JSON.stringify(nextSnap.dailyWindows) ||

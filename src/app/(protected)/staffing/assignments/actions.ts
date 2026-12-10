@@ -1,5 +1,6 @@
 "use server";
 
+import { lockCalendarBoard, requireReviewedCalendarBoard } from "@/lib/calendar-activation/establishment";
 import { revalidatePath } from "next/cache";
 import {
   OperationalAssignmentSource,
@@ -121,6 +122,7 @@ const lifecycleSchema = z.object({
 });
 
 const planSchema = z.object({
+  expectedPlanUpdatedAt: z.string().datetime(),
   departmentId: z.string().min(1),
   serviceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   acknowledgeCoverageGaps: z.enum(["true", "false"]).optional(),
@@ -284,6 +286,8 @@ export async function createAssignmentAction(formData: FormData) {
 
   const attentionOutboxIds: string[] = [];
   await prisma.$transaction(async (tx) => {
+    const board = { facilityId: session.facilityId, departmentId: parsed.departmentId, serviceDateKey: parsed.serviceDate };
+    await requireReviewedCalendarBoard(tx, board, formData.get("expectedCalendarDecision"));
     await lockEmployeeAssignmentDay(tx, parsed.employeeId, parsed.serviceDate);
     const eligibilityReason = await requireAssignmentEligibility(tx, { facilityId: session.facilityId,
       departmentId: parsed.departmentId, employeeId: parsed.employeeId, roleKey: effectiveRoleKey,
@@ -518,11 +522,13 @@ export async function editAssignmentAction(formData: FormData) {
 
   let attentionOutboxIds: string[] = [];
   await prisma.$transaction(async (tx) => {
+    await lockCalendarBoard(tx, { facilityId: session.facilityId, departmentId: assignment.departmentId, serviceDateKey });
     await lockEmployeeAssignmentDay(tx, assignment.employeeId, serviceDateKey);
     const current = await tx.operationalAssignment.findUnique({
-      where: { id: assignment.id }, select: { updatedAt: true },
+      where: { id: assignment.id }, select: { updatedAt: true, plan: { select: { status: true } } },
     });
-    if (current?.updatedAt.getTime() !== assignment.updatedAt.getTime()) {
+    if (!current || current.updatedAt.getTime() !== assignment.updatedAt.getTime() ||
+      current.plan?.status !== assignment.plan?.status || current.plan?.status === "CLOSED") {
       throw new Error("Assignment changed. Refresh the board before editing.");
     }
     const coverageBefore = await loadCoverageSlotSnapshot(tx, {
@@ -661,6 +667,7 @@ export async function reassignAction(formData: FormData) {
 export async function confirmAssignmentPlanAction(formData: FormData) {
   const session = await requireFacilitySession();
   const parsed = planSchema.parse({
+    expectedPlanUpdatedAt: formData.get("expectedPlanUpdatedAt"),
     departmentId: formData.get("departmentId"),
     serviceDate: formData.get("serviceDate"),
     acknowledgeCoverageGaps: opt(formData.get("acknowledgeCoverageGaps")),
@@ -669,12 +676,16 @@ export async function confirmAssignmentPlanAction(formData: FormData) {
 
   const actorUserId = sessionUserIdForFk(session);
   const overlaps = await prisma.$transaction(async (tx) => {
-    const plan = await ensureAssignmentPlan(tx, {
-      facilityId: session.facilityId,
-      departmentId: parsed.departmentId,
-      serviceDateKey: parsed.serviceDate,
-      actorUserId,
+    const board = { facilityId: session.facilityId, departmentId: parsed.departmentId, serviceDateKey: parsed.serviceDate };
+    await requireReviewedCalendarBoard(tx, board, formData.get("expectedCalendarDecision"));
+    const plan = await tx.operationalAssignmentPlan.findUnique({
+      where: { facilityId_departmentId_serviceDate: { facilityId: session.facilityId,
+        departmentId: parsed.departmentId, serviceDate: facilityLocalDateToServiceDate(parsed.serviceDate) } },
     });
+    if (!plan || plan.updatedAt.toISOString() !== parsed.expectedPlanUpdatedAt ||
+      (plan.status !== "DRAFT" && plan.status !== "REOPENED")) {
+      throw new Error("The staffing decision changed. Reload and review Coverage before confirming.");
+    }
 
     const active = await tx.operationalAssignment.findMany({
       where: {
@@ -792,6 +803,7 @@ export async function confirmAssignmentPlanAction(formData: FormData) {
 export async function reopenAssignmentPlanAction(formData: FormData) {
   const session = await requireFacilitySession();
   const parsed = planSchema.parse({
+    expectedPlanUpdatedAt: formData.get("expectedPlanUpdatedAt"),
     departmentId: formData.get("departmentId"),
     serviceDate: formData.get("serviceDate"),
     reopenReason: opt(formData.get("reopenReason")),
@@ -801,45 +813,42 @@ export async function reopenAssignmentPlanAction(formData: FormData) {
 
   const actorUserId = sessionUserIdForFk(session);
   const serviceDate = facilityLocalDateToServiceDate(parsed.serviceDate);
-  const plan = await prisma.operationalAssignmentPlan.findUnique({
-    where: {
-      facilityId_departmentId_serviceDate: {
-        facilityId: session.facilityId,
-        departmentId: parsed.departmentId,
-        serviceDate,
+  await prisma.$transaction(async (tx) => {
+    const where = { facilityId: session.facilityId, departmentId: parsed.departmentId, serviceDate };
+    await lockCalendarBoard(tx, { ...where, serviceDateKey: parsed.serviceDate });
+    const plan = await tx.operationalAssignmentPlan.findUnique({
+      where: { facilityId_departmentId_serviceDate: where },
+    });
+    if (!plan || plan.updatedAt.toISOString() !== parsed.expectedPlanUpdatedAt) {
+      throw new Error("The staffing decision changed. Reload and review the plan before reopening.");
+    }
+    if (plan.status !== "CONFIRMED" && plan.status !== "CLOSED") {
+      throw new Error("Only confirmed or closed plans can be reopened.");
+    }
+    const now = new Date();
+    await tx.operationalAssignmentPlan.update({
+      where: { id: plan.id },
+      data: {
+        status: "REOPENED",
+        reopenedByUserId: actorUserId,
+        reopenedAt: now,
+        reopenReason: parsed.reopenReason,
+        lastChangedByUserId: actorUserId,
+        lastChangedAt: now,
       },
-    },
-  });
-  if (!plan) throw new Error("Assignment plan not found.");
-  if (plan.status !== "CONFIRMED" && plan.status !== "CLOSED") {
-    throw new Error("Only confirmed or closed plans can be reopened.");
-  }
-
-  await prisma.operationalAssignmentPlan.update({
-    where: { id: plan.id },
-    data: {
-      status: "REOPENED",
-      reopenedByUserId: actorUserId,
-      reopenedAt: new Date(),
-      reopenReason: parsed.reopenReason,
-      lastChangedByUserId: actorUserId,
-      lastChangedAt: new Date(),
-    },
-  });
-
-  await recordAssignmentEvent({
-    planId: plan.id,
-    facilityId: session.facilityId,
-    departmentId: parsed.departmentId,
-    serviceDate,
-    eventType: "PLAN_REOPENED",
-    actorUserId,
-    actorRole: session.role,
-    authMethod: session.authMethod,
-    fromStatus: plan.status,
-    toStatus: "REOPENED",
-    summary: "Assignment plan reopened",
-    reason: parsed.reopenReason,
+    });
+    await recordAssignmentEvent({
+      ...where, client: tx,
+      planId: plan.id,
+      eventType: "PLAN_REOPENED",
+      actorUserId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      fromStatus: plan.status,
+      toStatus: "REOPENED",
+      summary: "Assignment plan reopened",
+      reason: parsed.reopenReason,
+    });
   });
 
   revalidateAssignmentViews();

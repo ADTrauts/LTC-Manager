@@ -18,6 +18,9 @@ export function planningAssignmentTemplates(day: PlanningCoverageDay): TemplateV
   return day.templates.flatMap(template => {
     const revision = createHash("sha256");
     revision.update(JSON.stringify([template.id, template.version, day.facilityId, day.departmentId, day.serviceDateKey, day.timezone]));
+    for (const cycle of day.cycles.values()) {
+      if (cycle.calendarApproval) revision.update(JSON.stringify(["calendar", cycle.calendarApproval.id]));
+    }
     const items = template.items.flatMap(item => Array.from(roomsByItem.get(item.id) ?? [], ([key, spaces]) => {
       const cycle = key === null ? undefined : day.cycles.get(key);
       const window = key === null ? undefined : day.windows.get(key);
@@ -28,6 +31,7 @@ export function planningAssignmentTemplates(day: PlanningCoverageDay): TemplateV
         unitId: item.unitId, unitName: item.unit?.name ?? null,
         spaceId: item.spaceId, spaceName: item.space?.name ?? null, spaceUnitId: item.space?.unitId ?? null,
         startsAtLocal: item.startsAtLocal, endsAtLocal: item.endsAtLocal, sortOrder: item.sortOrder, notes: item.notes,
+        governingTimezone: cycle?.calendarApproval?.timezone,
         applicableSpaceIds: spaces, cycleStableKey: key, cycleStartsAt: window?.startsAt?.toISOString() ?? null,
         cycleEndsAt: window?.endsAt?.toISOString() ?? null,
       };

@@ -13,6 +13,7 @@ export type AssignmentEventType =
   | "CANCELLED"
   | "PLAN_CONFIRMED"
   | "PLAN_REOPENED"
+  | "CALENDAR_REVISED"
   | "PLAN_CLOSED"
   | "OVERRIDE"
   | "CALL_OFF_AFFECTED"
