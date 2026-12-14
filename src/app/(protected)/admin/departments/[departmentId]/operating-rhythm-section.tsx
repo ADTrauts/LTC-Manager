@@ -72,6 +72,7 @@ export async function OperatingRhythmSection({
       canManage={cycleAuthority.canManage}
       canPublish={cycleAuthority.canPublish}
       showMeal={hasDietaryDomainCapabilities(departmentKey)}
+      todayKey={todayKey}
       nextDayKey={nextOperationalDayKey(todayKey)}
       allowImmediateTesting={isImmediatePublishTestingOverrideEnabled()}
     />
