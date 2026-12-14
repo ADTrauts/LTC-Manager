@@ -572,6 +572,121 @@ test("an earlier upcoming Key Point wins over a later adjusted Key Point", () =>
   assert.notEqual(next.sourceId, "key-point:2026-12-14:exp-adjusted");
 });
 
+test("an elapsed untracked marker does not take the next slot from Second side", () => {
+  const evaluatedAt = new Date("2026-12-14T17:08:00.000Z");
+  const marker = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Morning marker",
+    statusKey: "upcoming",
+    cycleStableKey: "am",
+    serviceDate: DATE,
+    expectationId: "exp-am",
+    expectedLocal: "07:00",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("07:00", DATE, "America/New_York"),
+  });
+  const second = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Second side",
+    statusKey: "upcoming",
+    cycleStableKey: "second",
+    serviceDate: DATE,
+    expectationId: "exp-second",
+    expectedLocal: "12:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("12:30", DATE, "America/New_York"),
+  });
+  const adjusted = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Adjusted Key Point",
+    statusKey: "adjusted",
+    cycleStableKey: "adjusted",
+    serviceDate: DATE,
+    expectationId: "exp-adjusted",
+    expectedLocal: "14:30",
+    adjustedLocal: "14:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("14:30", DATE, "America/New_York"),
+  });
+  const assignment = {
+    id: "shift",
+    roleKey: "SERVER",
+    roleLabel: "Server",
+    unitId: "u",
+    unitName: "2C",
+    status: "ACTIVE" as const,
+    startsAt: null,
+    endsAt: null,
+  };
+  const alone = resolveEmployeeNextAction({
+    items: [marker],
+    currentAssignment: assignment,
+    upcomingAssignment: null,
+    locationNext: null,
+    evaluatedAt,
+  });
+  assert.equal(alone.kind, "none");
+  assert.notEqual(alone.sourceId, "key-point:2026-12-14:exp-am");
+  const next = resolveEmployeeNextAction({
+    items: [adjusted, marker, second],
+    currentAssignment: assignment,
+    upcomingAssignment: null,
+    locationNext: null,
+    evaluatedAt,
+  });
+  assert.equal(next.label, "Second side");
+  assert.equal(next.sourceId, "key-point:2026-12-14:exp-second");
+});
+
+test("a required overdue Key Point still precedes a later upcoming point", () => {
+  const evaluatedAt = new Date("2026-12-14T17:08:00.000Z");
+  const overdue = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Morning start",
+    statusKey: "overdue",
+    cycleStableKey: "morning",
+    serviceDate: DATE,
+    expectationId: "exp-morning",
+    expectedLocal: "07:00",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("07:00", DATE, "America/New_York"),
+  });
+  const second = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Second side",
+    statusKey: "upcoming",
+    cycleStableKey: "second",
+    serviceDate: DATE,
+    expectationId: "exp-second",
+    expectedLocal: "12:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("12:30", DATE, "America/New_York"),
+  });
+  const next = resolveEmployeeNextAction({
+    items: [second, overdue],
+    currentAssignment: {
+      id: "shift",
+      roleKey: "SERVER",
+      roleLabel: "Server",
+      unitId: "u",
+      unitName: "2C",
+      status: "ACTIVE",
+      startsAt: null,
+      endsAt: null,
+    },
+    upcomingAssignment: null,
+    locationNext: null,
+    evaluatedAt,
+  });
+  assert.equal(next.label, "Morning start");
+  assert.equal(next.sourceId, "key-point:2026-12-14:exp-morning");
+});
+
 test("an unassigned employee does not receive another person's Key Point as next work", () => {
   const flow = composeEmployeeRuntimeFlow({
     operationalAssignmentsEnabled: true,

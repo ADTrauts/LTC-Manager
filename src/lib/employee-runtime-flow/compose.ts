@@ -283,6 +283,7 @@ export function composeEmployeeRuntimeFlow(
     currentAssignment: input.currentAssignment,
     upcomingAssignment: input.upcomingAssignment,
     locationNext,
+    evaluatedAt: states.find((state) => state.asOf?.now)?.asOf.now ?? null,
   });
 
   return {

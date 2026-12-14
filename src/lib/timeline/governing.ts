@@ -7,8 +7,7 @@ import { toServiceDateKey } from "@/lib/operational-time";
  * The Key Point version that governs one service date.
  * A published version wins over a retired sibling that still overlaps the date.
  * A retired version remains governing when it is the only version effective that day.
- * Drafts are excluded. When the caller passed no Key Point definitions, timings stay
- * as already scoped.
+ * Drafts are excluded.
  */
 export function governingKeyTimeCycles(
   cycles: readonly OperationalCycleDefinition[],
@@ -40,21 +39,35 @@ export function governingKeyTimeCycles(
   return governing;
 }
 
+/**
+ * An empty cycle list means the caller already scoped the timings.
+ * A supplied catalog with no Key Point definitions is authoritative: stored
+ * expectations for a missing definition do not stay active.
+ * A timing whose cycle is absent is not treated as published.
+ * The governing definition supplies occurrence tracking when the stored row has none.
+ */
 export function selectGoverningKeyPointTimings(input: {
   cycles: readonly OperationalCycleDefinition[];
   timings: readonly KeyTimeDayTiming[];
   serviceDate?: string;
 }): KeyTimeDayTiming[] {
+  if (input.cycles.length === 0) return [...input.timings];
   const keyTimes = input.cycles.filter((cycle) => cycle.nodeKind === "KEY_TIME");
-  if (keyTimes.length === 0) return [...input.timings];
+  if (keyTimes.length === 0) return [];
   const governing = new Map(
     governingKeyTimeCycles(input.cycles, input.serviceDate).map((cycle) => [cycle.id, cycle] as const),
   );
-  return input.timings.filter((row) => {
+  const selected: KeyTimeDayTiming[] = [];
+  for (const row of input.timings) {
     const cycle = governing.get(row.cycleId);
-    if (!cycle) return false;
+    if (!cycle) continue;
     const group = cycle.keyTimeGroups.find((item) => item.id === row.keyTimeGroupId);
-    if (!group) return false;
-    return group.spaceIds.includes(row.spaceId);
-  });
+    if (!group || !group.spaceIds.includes(row.spaceId)) continue;
+    if (row.occurrenceTracking == null && cycle.occurrenceTracking) {
+      selected.push({ ...row, occurrenceTracking: cycle.occurrenceTracking });
+    } else {
+      selected.push(row);
+    }
+  }
+  return selected;
 }

@@ -152,6 +152,7 @@ test("a past missing required Key Point stays overdue and a future one does not"
     cycleStatus: "PUBLISHED",
   });
   assert.equal(past?.ownerStatus, "overdue");
+  assert.equal(past?.ownerStatusLabel, "Overdue 1200 min");
   assert.equal(past?.mode, "historical");
   assert.equal(past?.executionOpen, true);
   assert.equal(past?.acceptsCompletion, false);
@@ -378,4 +379,50 @@ test("a superseded expectation is not governing beside the published version", (
     serviceDate: "2026-12-13",
   });
   assert.deepEqual(historical.map((row) => row.expectationId), ["exp-v3"]);
+});
+
+test("a supplied catalog with no Key Point definitions drops a stored expectation", () => {
+  const period = keyPointCycle({ id: "day", version: 1, status: "PUBLISHED" });
+  period.nodeKind = "PERIOD";
+  period.keyTimeGroups = [];
+  const stored = timing({ expectationId: "exp-am", spaceId: "s7", cycleId: "am", keyTimeGroupId: "am-g" });
+  assert.deepEqual(
+    selectGoverningKeyPointTimings({ cycles: [period], timings: [stored], serviceDate: TODAY }),
+    [],
+  );
+  assert.equal(
+    selectGoverningKeyPointTimings({ cycles: [], timings: [stored], serviceDate: TODAY })[0]?.expectationId,
+    "exp-am",
+  );
+});
+
+test("the governing definition supplies occurrence tracking the stored row omitted", () => {
+  const cycle = keyPointCycle({ id: "am", version: 1, status: "PUBLISHED" });
+  cycle.occurrenceTracking = "NONE";
+  cycle.keyTimeGroups = [{ id: "am-g", dueLocal: "07:00", spaceIds: ["s7"] }];
+  const [row] = selectGoverningKeyPointTimings({
+    cycles: [cycle],
+    timings: [timing({
+      expectationId: "exp-am",
+      spaceId: "s7",
+      cycleId: "am",
+      keyTimeGroupId: "am-g",
+      configuredDueLocal: "07:00",
+      expectedToday: "07:00",
+    })],
+    serviceDate: TODAY,
+  });
+  assert.equal(row?.occurrenceTracking, "NONE");
+  const projected = projectEstablishedKeyPoint({
+    timing: row!,
+    serviceDate: TODAY,
+    todayKey: TODAY,
+    timeZone: ZONE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+    cycleStatus: "PUBLISHED",
+  });
+  assert.equal(projected?.ownerStatus, "upcoming");
+  assert.equal(projected?.ownerStatusLabel, "Due 7:00 AM");
+  assert.equal(projected?.acceptsCompletion, false);
 });

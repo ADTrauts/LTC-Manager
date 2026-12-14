@@ -4,7 +4,7 @@
  */
 
 import type { EvidenceRequirement, EvidenceRequirementState } from "@/lib/operational-evidence/types";
-import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
+import { resolveFacilityWindowInstants } from "@/lib/operational-time/local-window";
 import type { LogRequirementProductState } from "@/lib/logs-architecture/types";
 import type { RuntimeEvidenceItem, RuntimeLocationState } from "@/lib/runtime-location-state";
 
@@ -67,19 +67,21 @@ export function collectHarborEvidence(
     for (const item of state.evidence.items) {
       const presented = presentHarborEvidenceItem(item, spaceId);
       if (!presented) continue;
-      if (!presented.window.startsAt && presented.window.start) {
-        presented.window.startsAt = parseFacilityLocalScheduledStartOnDate(
-          presented.window.start,
-          serviceDate,
-          timeZone,
-        );
-      }
-      if (!presented.window.endsAt && presented.window.end) {
-        presented.window.endsAt = parseFacilityLocalScheduledStartOnDate(
-          presented.window.end,
-          serviceDate,
-          timeZone,
-        );
+      if (
+        presented.window.start &&
+        presented.window.end &&
+        (!presented.window.startsAt || !presented.window.endsAt)
+      ) {
+        const resolved = resolveFacilityWindowInstants({
+          operationalDateKey: serviceDate,
+          startLocal: presented.window.start,
+          endLocal: presented.window.end,
+          facilityTimezone: timeZone,
+        });
+        if (resolved) {
+          if (!presented.window.startsAt) presented.window.startsAt = resolved.startsAt;
+          if (!presented.window.endsAt) presented.window.endsAt = resolved.endsAt;
+        }
       }
       items.push(presented);
     }

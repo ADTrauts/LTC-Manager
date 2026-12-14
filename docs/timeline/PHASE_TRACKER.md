@@ -40,7 +40,13 @@ A future Key Point is mode `forecast`, status upcoming, label `Due …`, and doe
 
 The onboarding workbook failure in that Verify run (`SQL workbook: repeatedly failed early rows cannot starve unattempted work`) is not a Timeline change. `src/lib/onboarding-workbook` is unchanged from `origin/main`, and the Database integration job on the merge that created that main ([pull request #76](https://github.com/ADTrauts/LTC-Manager/pull/76)) passed. The failure recorded zero injected early rollbacks and a failed row instead of a committed one.
 
-Local hermetic suite after the closure: 3896 tests, 3531 passed, 0 failed, 365 skipped. ESLint reported no errors on the touched source. Signed-in browser verification is still outstanding.
+Local hermetic suite after the first closure: 3896 tests, 3531 passed, 0 failed, 365 skipped. GitHub Verify on `2876a151` succeeded.
+
+A later read-only diagnostic on that commit failed 7 of 9 Key Point checks, plus an overnight record window. The stored expectation row does not carry occurrence tracking, so Run treated a NONE or OPTIONAL marker as required and overdue. Employee Next then selected that elapsed marker ahead of Second side. A cycle catalog with no Key Point definitions still kept a stored expectation active. A prior date reused today's clock difference, so yesterday at noon read "Overdue 8 min." A local-only 10 PM–1 AM record window ended on the same facility date as its start.
+
+After the correction the same diagnostic passes all 9 checks and the overnight window. The hermetic suite is 3909 tests, 3544 passed, 0 failed, 365 skipped. NONE stays visible as "Due 7:00 AM" with no completion control. OPTIONAL stays recordable and does not become next. Second side at 12:30 stays next, with occurrence `key-point:2026-12-14:exp-side`. A stored expectation with no applicable definition is not active work. Yesterday at noon is "Overdue 1448 min" and read-only. Tomorrow at noon stays "Due 12:00 PM" and read-only. A supplied Harbor instant is kept. The v3/v4 governing case remains.
+
+Signed-in browser verification of the 2C completion is still outstanding. The existing browser fixtures do not seed that Key Point day, and the process on port 3000 does not answer.
 
 ## Next phase
 

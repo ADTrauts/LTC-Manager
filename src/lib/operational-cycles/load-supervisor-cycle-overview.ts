@@ -499,7 +499,7 @@ export async function loadSupervisorCycleOverview(input: {
         statusLabel: entry.ownerStatusLabel,
         statusKey: entry.ownerStatus,
         canAdjust: Boolean(canAdjust && writable && !timing.actualDueLocal),
-        canComplete: Boolean(writable && hasAtLeastRole(input.session.role as AppRole, "STAFF")),
+        canComplete: Boolean(entry.acceptsCompletion && hasAtLeastRole(input.session.role as AppRole, "STAFF")),
       }];
     });
     rooms.sort((a, b) => a.spaceName.localeCompare(b.spaceName));

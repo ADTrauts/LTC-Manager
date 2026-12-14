@@ -471,7 +471,7 @@ function presentKeyTimeView(input: {
     statusKey: entry.ownerStatus as KeyTimeStatusKey,
     statusLabel: entry.ownerStatusLabel,
     canAdjust: input.canAdjust && writable && !input.timing.actualDueLocal,
-    canComplete: input.canComplete && writable,
+    canComplete: input.canComplete && entry.acceptsCompletion,
   };
 }
 
@@ -580,6 +580,8 @@ export function presentLocationRunOperation(input: {
   }
 
   const keyTimes = scopedTimings.flatMap((timing) => {
+    const status = cycleStatus.get(timing.cycleId);
+    if (!status && input.cycles.length > 0) return [];
     const view = presentKeyTimeView({
       timing,
       nowLocalHhMm: input.nowLocalHhMm,
@@ -588,7 +590,7 @@ export function presentLocationRunOperation(input: {
       serviceDate: input.operationalDateKey,
       todayKey,
       timeZone: input.facilityTimezone,
-      cycleStatus: cycleStatus.get(timing.cycleId) ?? "PUBLISHED",
+      cycleStatus: status ?? "PUBLISHED",
     });
     return view ? [view] : [];
   });

@@ -87,7 +87,7 @@ function employeeKeyTimeCard(input: {
     ...input.timing,
     status: { key: entry.ownerStatus, label: entry.ownerStatusLabel } as KeyTimeStatus,
     canAdjust: input.canAdjust && writable && !input.timing.actualDueLocal,
-    canComplete: input.canComplete && writable,
+    canComplete: input.canComplete && entry.acceptsCompletion,
   };
 }
 

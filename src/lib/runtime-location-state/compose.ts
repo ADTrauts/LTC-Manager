@@ -387,6 +387,7 @@ function composeMilestones(input: {
 
   for (const timing of timings) {
     const cycle = cycleById.get(timing.cycleId);
+    if (!cycle && (input.model?.cycles.length ?? 0) > 0) continue;
     const entry = projectEstablishedKeyPoint({
       timing: {
         ...timing,

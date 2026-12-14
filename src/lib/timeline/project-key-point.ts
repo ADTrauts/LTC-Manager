@@ -23,6 +23,29 @@ export function timelineModeForServiceDate(
   return "operational";
 }
 
+function overdueLabelForEarlierDate(input: {
+  expectedLocal: string;
+  serviceDate: string;
+  todayKey: string;
+  nowLocalHhMm: string;
+  timeZone?: string | null;
+}): string {
+  if (!input.timeZone) return "Overdue";
+  const dueAt = parseFacilityLocalScheduledStartOnDate(
+    input.expectedLocal,
+    input.serviceDate,
+    input.timeZone,
+  );
+  const nowAt = parseFacilityLocalScheduledStartOnDate(
+    input.nowLocalHhMm,
+    input.todayKey,
+    input.timeZone,
+  );
+  if (!dueAt || !nowAt) return "Overdue";
+  const minutes = Math.round((nowAt.getTime() - dueAt.getTime()) / 60000);
+  return minutes > 0 ? `Overdue ${minutes} min` : "Overdue";
+}
+
 function readOnlyStatusLabel(input: {
   configuredDueLocal: string;
   adjustedDueLocal?: string | null;
@@ -57,6 +80,7 @@ export function resolveOperationalKeyPointStatus(input: {
   occurrenceTracking?: KeyPointTracking | null;
   serviceDate: string;
   todayKey: string;
+  timeZone?: string | null;
 }): KeyTimeStatus {
   const described = describeKeyTimeStatus(input);
   const expected = expectedKeyTimeToday(input);
@@ -65,7 +89,13 @@ export function resolveOperationalKeyPointStatus(input: {
   if (input.serviceDate < input.todayKey) {
     return {
       key: "overdue",
-      label: described.key === "overdue" ? described.label : "Overdue",
+      label: overdueLabelForEarlierDate({
+        expectedLocal: expected,
+        serviceDate: input.serviceDate,
+        todayKey: input.todayKey,
+        nowLocalHhMm: input.nowLocalHhMm,
+        timeZone: input.timeZone,
+      }),
     };
   }
   if (input.serviceDate > input.todayKey) {
@@ -150,10 +180,11 @@ export function projectEstablishedKeyPoint(input: {
     occurrenceTracking: input.timing.occurrenceTracking,
     serviceDate: input.serviceDate,
     todayKey: input.todayKey,
+    timeZone: input.timeZone,
   });
   const effectiveLocal = expectedKeyTimeToday(input.timing);
   const closed = isKeyPointExecutionClosed(status.key);
-  const required = (input.timing.occurrenceTracking ?? "REQUIRED") === "REQUIRED";
+  const tracking = input.timing.occurrenceTracking ?? "REQUIRED";
   return {
     identity: {
       ownerKind: "OPERATING_RHYTHM_KEY_POINT",
@@ -184,7 +215,7 @@ export function projectEstablishedKeyPoint(input: {
     mode,
     executionOpen: mode === "forecast" ? false : !closed,
     reviewRequired: keyPointReviewRequired(status.key),
-    acceptsCompletion: mode === "operational" && !closed && required,
+    acceptsCompletion: mode === "operational" && !closed && tracking !== "NONE",
     label: input.timing.cycleLabel,
   };
 }
