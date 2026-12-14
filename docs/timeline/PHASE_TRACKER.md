@@ -65,7 +65,7 @@ Signed-in dietary pilot, CI gate, disposable databases, and a free port:
 
 Hermetic suite after this pass: 3916 tests, 3551 passed, 0 failed, 365 skipped. ESLint reported no errors on the touched files.
 
-Remaining for this phase: GitHub Verify on the new commit, then final approval of pull request #77. TL-02, CAL-05, and the visual redesign stay outside this pass.
+GitHub Verify on `40c7f718` succeeded: pull request run [49407742614](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407742614) and push run [49407731841](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407731841). Pull request #77 stays open for final approval. TL-02, CAL-05, and the visual redesign stay outside this pass.
 
 ## Next phase
 
