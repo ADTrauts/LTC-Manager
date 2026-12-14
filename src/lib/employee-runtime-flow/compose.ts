@@ -201,6 +201,7 @@ function earliestLocationNext(
         spaceId: state.identity.location.spaceId,
         label: state.next.label,
         at: state.next.at,
+        ...(state.next.kind === "key_time" ? { keyPointSourceId: state.next.sourceId } : {}),
       };
     }
   }

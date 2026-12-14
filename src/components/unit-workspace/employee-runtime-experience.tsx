@@ -115,10 +115,10 @@ export function EmployeeRuntimeExperience({ view, extras }: Props) {
         ) : null}
       </section>
 
-      {view.next ? (
+      {view.next || view.locationNext ? (
         <Card title="Next" testId="employee-runtime-next">
-          <p className="text-base font-semibold text-zinc-900">{view.next.label}</p>
-          {view.next.href ? <ActionLink href={view.next.href}>Start</ActionLink> : null}
+          {view.next ? <p className="text-base font-semibold text-zinc-900">{view.next.label}</p> : null}
+          {view.next?.href ? <ActionLink href={view.next.href}>Start</ActionLink> : null}
           {view.locationNext ? (
             <p className="text-sm text-zinc-600" data-testid="employee-runtime-location-next">
               Location next: {view.locationNext.label}

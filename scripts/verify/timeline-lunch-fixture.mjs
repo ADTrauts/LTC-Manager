@@ -33,6 +33,16 @@ function localMinutes(timeZone, now) {
   return hour * 60 + minute;
 }
 
+// Pick once, before the disposable pilot calculates service dates. Keep its
+// clock away from rollover, including the pre-test build and DST transition.
+export function pilotTimeZone(preferred, now) {
+  for (const zone of new Set([preferred || "America/New_York", "America/New_York", "Pacific/Honolulu"])) {
+    const minutes = localMinutes(zone, now);
+    if (minutes >= 3 * 60 && minutes < 22 * 60) return zone;
+  }
+  throw Error("No suitable time zone for the disposable dietary pilot");
+}
+
 function roomName(index) {
   return `Timeline Lunch ${String(index + 1).padStart(2, "0")}`;
 }

@@ -237,6 +237,14 @@ test("a later informational marker stays visible and does not take Second side o
   assert.equal(row.flow.items.find((item) => item.label === "Service marker")?.acceptsCompletion, false);
 });
 
+test("a lone NONE marker stays in Location Next without an employee action", async () => {
+  const row = await readCase([{ ...first, label: "Service marker", due: "12:15" }]);
+  assert.equal(row.run.keyTimes[0]?.canComplete, false);
+  assert.equal(row.view.locationNext?.label, "Service marker");
+  assert.equal(row.flow.next.kind, "none");
+  assert.equal(row.view.next, null);
+});
+
 test("an elapsed OPTIONAL marker can be recorded and does not displace Second side", async () => {
   const row = await readCase([{ ...first, tracking: "OPTIONAL", due: "08:00" }, second, last]);
   assert.equal(row.groups.every((group) => group.overdue === 0), true);

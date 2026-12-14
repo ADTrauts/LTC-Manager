@@ -135,6 +135,9 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     });
     expect(destination.pathname).toBe(`/unit/${fx.unitId}`);
     expect(destination.searchParams.get("space")).toBe(fx.assignedSpaceId);
+    await start.click();
+    await expect(staff.page).toHaveURL(here.href);
+    await expect(next.locator("p").first()).toHaveText("Lunch start");
 
     await expectCanonicalOfflinePreparation(staff.page);
     const markerOffered = await staff.page.getByTestId("space-key-time-actual").evaluateAll((buttons) =>
@@ -222,8 +225,14 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
 
     await loginPassword(supervisor.page, accounts.supervisorEmail);
     await supervisor.page.goto("/staffing/cycles", { waitUntil: "domcontentloaded" });
-    await expect(supervisor.page.getByText("16/17 rooms complete").first()).toBeVisible({ timeout: 25_000 });
-    const markerGroup = supervisor.page.locator("div.rounded-xl").filter({ hasText: "Service marker" });
+    const groups = supervisor.page.getByTestId("supervisor-key-time-groups");
+    const lunchGroup = groups.locator("div.rounded-xl").filter({ hasText: "Lunch start" });
+    await expect(lunchGroup).toContainText("16/17 rooms complete", { timeout: 25_000 });
+    const rooms = lunchGroup.getByTestId("supervisor-key-time-room");
+    await expect(rooms).toHaveCount(17);
+    await expect(rooms.filter({ hasText: /overdue/i })).toHaveCount(1);
+    const markerGroup = groups.locator("div.rounded-xl").filter({ hasText: "Service marker" });
+    await expect(markerGroup).toBeVisible();
     await expect(markerGroup.getByTestId("complete-key-time")).toHaveCount(0);
 
     await loginPassword(manager.page, accounts.gmEmail);
@@ -231,6 +240,9 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     const timeline = manager.page.getByTestId("dashboard-card-timeline");
     await expect(timeline).toContainText("Lunch start");
     await expect(timeline).toContainText("16 of 17");
+    // These two fields are built together in the fixture. The queued command
+    // target above is the expectation id. The dated Employee Next key is
+    // asserted on flow.next.sourceId in the hermetic eligibility test.
     expect(fx.occurrenceKey).toBe(`key-point:${fx.serviceDateKey}:${fx.assignedExpectationId}`);
   } finally {
     await staff.context.close();

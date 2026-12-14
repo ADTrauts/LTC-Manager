@@ -52,7 +52,20 @@ At 12:08, a 12:15 informational NONE marker stays on the operational Timeline an
 
 Signed-in browser certification used the dietary pilot runner, a disposable database, and a free port. The permanent fixture is `scripts/verify/timeline-lunch-fixture.mjs`, and the regression is `tests/dietary-pilot/timeline-lunch.spec.ts`. Chromium signed in as STAFF on the assigned room, SUPERVISOR at `/staffing/cycles`, and GM at `/dashboard`. The employee recorded Lunch start once through the prepared space control and left the Assignment active. After reload there was one actual for that room, 16 of 17 Lunch starts complete, and the remaining room overdue. Employee Next was Second side. The dated occurrence is `key-point:{serviceDate}:{expectationId}`. The informational marker had no completion control. Replaying the completion did not add another actual. The Employee Next Start link returned to the same assigned space. The recording control on that page is the prepared Key Time action.
 
-Hermetic suite after this pass: 3913 tests, 3548 passed, 0 failed, 365 skipped. The dietary pilot production build typechecked the application before the browser run. ESLint reported no errors on the touched Timeline files.
+Hermetic suite after that pass: 3913 tests, 3548 passed, 0 failed, 365 skipped. The dietary pilot production build typechecked the application before the browser run. ESLint reported no errors on the touched Timeline files.
+
+A lone informational NONE marker, with no competing required Key Point, stays Location Next and does not become an employee action. The Next card can show "Location next: Service marker" without a Start link. Required work, voluntary OPTIONAL recording, and a location event that is not that marker still keep Start. The selector uses the dated source identity. When Second side is also present, the hermetic case still asserts `flow.next.sourceId` is `key-point:2026-12-14:exp-side`. The lone-marker case asserts `flow.next.kind` is `none` and the employee view has no next action.
+
+The disposable dietary pilot chooses its facility clock once, after the database guard. During the day it stays on America/New_York. When that local clock is outside 03:00–22:00 it uses Pacific/Honolulu for the synthetic facility only. `DIETARY_PILOT_CLOCK` supplies the instant for that choice and is unset in ordinary runs. Production time, the scheduler, and real facility data stay unchanged. A permanent test samples 5,760 minutes across a winter day, a summer day, and both 2026 US daylight-saving days.
+
+Signed-in dietary pilot, CI gate, disposable databases, and a free port:
+
+- America/New_York (`ltc_verify_tl01a_fallback`): production build typechecked, 11 passed, and the tablet Lunch case skipped. Chromium clicked Start and remained on the assigned space (`sameScreen=true`). The Lunch start group had 17 rooms and exactly one overdue room. The Service marker group was present and had no completion control. Replay and the assigned-room actual count stayed at one. The queued command target was the assigned expectation id. The formatted occurrence comparison in the spec uses two fixture fields. The dated Employee Next key is the hermetic `flow.next.sourceId` assertion, not a value read from the page.
+- Pacific/Honolulu (`ltc_verify_tl01a_honolulu`, clock `2026-01-15T04:30:00.000Z`): the same 11 passed and one skip. Start again stayed on the assigned space. Each database was dropped after the run.
+
+Hermetic suite after this pass: 3916 tests, 3551 passed, 0 failed, 365 skipped. ESLint reported no errors on the touched files.
+
+Remaining for this phase: GitHub Verify on the new commit, then final approval of pull request #77. TL-02, CAL-05, and the visual redesign stay outside this pass.
 
 ## Next phase
 
