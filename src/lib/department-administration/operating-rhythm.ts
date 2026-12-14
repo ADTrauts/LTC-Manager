@@ -38,6 +38,8 @@ export type OperatingRhythmChildView = {
   spaceIds: string[];
   overnight: boolean;
   effectiveTo: string | null;
+  expectedMilestones: string[];
+  milestoneTimes: Array<{ unitId: string; milestone: string; configuredTime: string }>;
   /** Explicit room groups. Empty space ids are not a saved location. */
   keyPointGrain: "DEPARTMENT" | "LOCATION";
   keyTimeGroups: OperatingRhythmKeyTimeGroupView[];
@@ -60,8 +62,15 @@ export type OperatingRhythmRootView = {
   draftEffectiveTo: string | null;
   draftUnitIds: string[];
   draftSpaceIds: string[];
+  draftExpectedMilestones: string[];
+  draftMilestoneTimes: Array<{ unitId: string; milestone: string; configuredTime: string }>;
   mealType: string | null;
   scheduledEffectiveFrom: string | null;
+  /** Times drawn on the day column: the draft when one exists, otherwise the live or scheduled window. */
+  windowStartLocal: string | null;
+  windowEndLocal: string | null;
+  windowOvernight: boolean;
+  daysOfWeek: number[];
   children: OperatingRhythmChildView[];
 };
 
@@ -87,6 +96,7 @@ export function presentOperatingRhythmRoots(
     const draft = rootDrafts.find((row) => row.stableKey === stableKey) ?? null;
     const live = rootCurrent.find((row) => row.stableKey === stableKey) ?? null;
     const upcoming = rootScheduled.find((row) => row.stableKey === stableKey) ?? null;
+    const drawn = draft ?? live ?? upcoming;
     const childCandidates = canonicalRows.filter(
       (row) =>
         row.parentStableKey === stableKey &&
@@ -133,6 +143,12 @@ export function presentOperatingRhythmRoots(
         spaceIds: row.spaceIds,
         overnight: row.overnight,
         effectiveTo: row.effectiveTo ? toServiceDateKey(row.effectiveTo) : null,
+        expectedMilestones: [...row.expectedMilestones],
+        milestoneTimes: row.milestoneTimes.map((time) => ({
+          unitId: time.unitId,
+          milestone: time.milestone,
+          configuredTime: time.configuredTime,
+        })),
         keyPointGrain: row.keyPointGrain ?? "LOCATION",
         keyTimeGroups: (row.keyTimeGroups ?? []).map((group) => ({
           dueLocal: group.dueLocal,
@@ -157,8 +173,18 @@ export function presentOperatingRhythmRoots(
       draftEffectiveTo: draft?.effectiveTo ? toServiceDateKey(draft.effectiveTo) : null,
       draftUnitIds: draft?.unitIds ?? [],
       draftSpaceIds: draft?.spaceIds ?? [],
+      draftExpectedMilestones: draft?.expectedMilestones ? [...draft.expectedMilestones] : [],
+      draftMilestoneTimes: (draft?.milestoneTimes ?? []).map((time) => ({
+        unitId: time.unitId,
+        milestone: time.milestone,
+        configuredTime: time.configuredTime,
+      })),
       mealType: draft?.mealType ?? live?.mealType ?? null,
       scheduledEffectiveFrom: upcoming ? toServiceDateKey(upcoming.effectiveFrom) : null,
+      windowStartLocal: drawn?.startLocal ?? null,
+      windowEndLocal: drawn?.endLocal ?? null,
+      windowOvernight: drawn?.overnight ?? false,
+      daysOfWeek: drawn?.applicableDaysOfWeek ?? [],
       children,
     };
   });
