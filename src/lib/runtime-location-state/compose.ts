@@ -29,6 +29,10 @@ import {
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
+  establishedKeyPointOccurrenceKey,
+  resolveOperationalKeyPointStatus,
+} from "@/lib/timeline";
+import {
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
   planLifecycleFromStatus,
@@ -366,6 +370,7 @@ function includeDietaryMealMilestones(space: RuntimeSpaceIdentityRow): boolean {
 function composeMilestones(input: {
   model: RuntimePublishedRunModel | undefined;
   spaceId: string;
+  departmentId: string;
   includeServeryMilestones: boolean;
   todayKey: string;
   unitId: string | null;
@@ -379,17 +384,27 @@ function composeMilestones(input: {
     const occurrenceTracking = timing.occurrenceTracking ??
       input.model?.cycles.find((cycle) => cycle.id === timing.cycleId)?.occurrenceTracking;
     const expected = expectedKeyTimeToday(timing);
-    let statusKey = describeKeyTimeStatus({
-      occurrenceTracking,
-      configuredDueLocal: timing.configuredDueLocal,
-      adjustedDueLocal: timing.adjustedDueLocal,
-      actualDueLocal: timing.actualDueLocal,
-      nowLocalHhMm: nowLocal,
-    }).key;
-    if (input.model && expected && !timing.actualDueLocal && (occurrenceTracking ?? "REQUIRED") === "REQUIRED") {
-      if (input.model.operationalDateKey < input.todayKey) statusKey = "overdue";
-      if (input.model.operationalDateKey > input.todayKey) statusKey = timing.adjustedDueLocal ? "adjusted" : "upcoming";
-    }
+    const serviceDate = input.model?.operationalDateKey ?? input.todayKey;
+    const statusKey = (
+      input.model
+        ? resolveOperationalKeyPointStatus({
+            occurrenceTracking,
+            configuredDueLocal: timing.configuredDueLocal,
+            adjustedDueLocal: timing.adjustedDueLocal,
+            actualDueLocal: timing.actualDueLocal,
+            nowLocalHhMm: nowLocal,
+            serviceDate,
+            todayKey: input.todayKey,
+          })
+        : describeKeyTimeStatus({
+            occurrenceTracking,
+            configuredDueLocal: timing.configuredDueLocal,
+            adjustedDueLocal: timing.adjustedDueLocal,
+            actualDueLocal: timing.actualDueLocal,
+            nowLocalHhMm: nowLocal,
+          })
+    ).key;
+    const expectationId = timing.expectationId.trim();
     items.push({
       kind: "KEY_TIME",
       label: timing.cycleLabel,
@@ -403,6 +418,20 @@ function composeMilestones(input: {
       },
       statusKey,
       canonical: true,
+      occurrence: expectationId
+        ? {
+            expectationId,
+            serviceDate,
+            cycleId: timing.cycleId,
+            cycleVersion: timing.cycleVersion,
+            keyTimeGroupId: timing.keyTimeGroupId,
+            departmentId: input.departmentId,
+            occurrenceKey: establishedKeyPointOccurrenceKey({
+              serviceDate,
+              expectationId,
+            }),
+          }
+        : null,
     });
   }
 
@@ -667,6 +696,7 @@ export function composeRuntimeLocationStates(
         model,
         todayKey,
         spaceId: space.spaceId,
+        departmentId: space.departmentId,
         includeServeryMilestones: includeDietaryMealMilestones(space),
         unitId: space.unitId,
         serveryEvents: space.unitId

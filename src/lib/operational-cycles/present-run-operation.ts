@@ -3,6 +3,8 @@
  * Does not invent meal-service copy. Legacy meal banners stay on the legacy path.
  */
 
+import { keyPointGroupOccurrenceKey } from "@/lib/timeline";
+
 import { formatCycleWindow } from "./cycle-display";
 import {
   buildCyclesByStableKey,
@@ -140,6 +142,8 @@ export type RunDepartmentKeyTimeSummary = {
   completed: number;
   total: number;
   overdue: number;
+  /** Dated group identity. The visible label is not this key. */
+  occurrenceKey?: string;
 };
 
 export type RunDepartmentOperationPresentation = {
@@ -222,6 +226,8 @@ export type CurrentDayKeyTimeGroupSummary = {
   total: number;
   overdue: number;
   missingSpaceIds: string[];
+  /** Dated group identity. Absent when the caller did not supply a service date. */
+  occurrenceKey?: string;
 };
 
 /**
@@ -243,6 +249,7 @@ export function selectCurrentDayKeyTimeGroups(
   timings: readonly KeyTimeDayTiming[],
   nowLocalHhMm: string,
   spaceIdFilter?: ReadonlySet<string>,
+  serviceDate?: string,
 ): CurrentDayKeyTimeGroupSummary[] {
   const currentTimings = currentPublishedKeyTimeTimings(cycles, timings);
   const published = cycles.filter((cycle) => cycle.status === "PUBLISHED");
@@ -309,6 +316,15 @@ export function selectCurrentDayKeyTimeGroups(
         total: membership.length,
         overdue,
         missingSpaceIds,
+        ...(serviceDate && group.id
+          ? {
+              occurrenceKey: keyPointGroupOccurrenceKey({
+                serviceDate,
+                cycleId: cycle.id,
+                keyTimeGroupId: group.id,
+              }),
+            }
+          : {}),
       });
     }
   }
@@ -640,6 +656,7 @@ export function presentDepartmentRunOperation(input: {
     input.timings,
     input.nowLocalHhMm,
     input.spaceIdFilter,
+    input.operationalDateKey,
   );
   const keyTimeSummaries: RunDepartmentKeyTimeSummary[] = groups.map((group) => ({
     label: group.label,
@@ -647,6 +664,7 @@ export function presentDepartmentRunOperation(input: {
     completed: group.completed,
     total: group.total,
     overdue: group.overdue,
+    occurrenceKey: group.occurrenceKey,
   }));
   const overdueIncompleteCount = groups.reduce((sum, group) => sum + group.overdue, 0);
 

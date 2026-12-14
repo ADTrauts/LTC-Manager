@@ -204,7 +204,7 @@ export function presentTimeline(input: {
     ],
     remaining.map((row) =>
       line({
-        id: row.label,
+        id: row.occurrenceKey ?? row.label,
         title: row.label,
         detail: `${row.completed} of ${row.total} · ${row.dueLabel}`,
         tone: row.overdue > 0 ? "late" : "attention",

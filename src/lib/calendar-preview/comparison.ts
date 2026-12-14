@@ -10,6 +10,7 @@ import { cycleAppliesToSpace } from "@/lib/operational-cycles/resolve-operationa
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { getFacilityLocalParts } from "@/lib/operational-time";
 import { formatLocalTime } from "@/lib/operational-time/local-window";
+import { forecastKeyPointIdentity } from "@/lib/timeline";
 import {
   matchCoverageItemToLocation,
   resolveCoverageExpectationsForLocation,
@@ -23,6 +24,22 @@ import { resolveCoverageAssignmentWindow } from "@/lib/scheduling/operational-as
 export type PreviewPlace = { kind: "UNIT" | "SPACE"; id: string; label: string; unitId: string | null };
 export function placeKey(place: PreviewPlace): string {
   return place.kind + ":" + place.id;
+}
+
+function withForecastIdentity(point: PreviewKeyTimeSource, sources: PreviewSources): PreviewKeyTime {
+  return {
+    ...point,
+    serviceDate: sources.serviceDate,
+    forecastIdentity: forecastKeyPointIdentity({
+      serviceDate: sources.serviceDate,
+      cycleId: point.id,
+      version: point.version,
+      spaceId: point.spaceId,
+      dueLocal: point.dueLocal,
+    }),
+    factKind: "forecast",
+    acceptsCompletion: false,
+  };
 }
 
 export type PreviewSelection = {
@@ -63,13 +80,19 @@ export type PreviewNeed = {
   startLocal: string | null;
   endLocal: string | null;
 };
-export type PreviewKeyTime = {
+export type PreviewKeyTimeSource = {
   id: string;
   stableKey: string;
   version: number;
   label: string;
   dueLocal: string;
   spaceId: string | null;
+};
+export type PreviewKeyTime = PreviewKeyTimeSource & {
+  serviceDate: string;
+  forecastIdentity: string;
+  factKind: "forecast";
+  acceptsCompletion: false;
 };
 export type PreviewSide = { periods: PreviewPeriod[]; coverage: PreviewNeed[]; keyTimes: PreviewKeyTime[] };
 export type StaffingChange = {
@@ -395,7 +418,7 @@ function comparePlace(
   );
   const keyTimes = scopedPoints
     .filter(({ point, ordinary }) => ordinary && place.kind === "SPACE" && point.spaceId === place.id)
-    .map(({ point }) => point);
+    .map(({ point }) => withForecastIdentity(point, sources));
   const context = {
     departmentId: sources.departmentId,
     unitId: place.kind === "UNIT" ? place.id : place.unitId,
@@ -524,7 +547,7 @@ export function comparePublishedConfiguration(
   const places = sources.places.map((place) => comparePlace(sources, day, place, applicable, issues));
   const departmentKeyTimes = day.keyPoints
     .filter(({ point, ordinary }) => ordinary && point.spaceId === null)
-    .map(({ point }) => point);
+    .map(({ point }) => withForecastIdentity(point, sources));
   const configured =
     departmentKeyTimes.length > 0 ||
     places.some(

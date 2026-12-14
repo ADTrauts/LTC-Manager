@@ -333,12 +333,7 @@ function presentItemsFromCanonical(
           : "KEY_TIME"
       ) as EmployeeRuntimeMilestone["kind"];
       if (!RECORDABLE_MILESTONES.has(kind)) continue;
-      if (
-        statusKey !== "not_recorded" &&
-        statusKey !== "overdue" &&
-        statusKey !== "completed_late" &&
-        statusKey !== "due"
-      ) {
+      if (statusKey !== "not_recorded" && statusKey !== "overdue" && statusKey !== "due") {
         continue;
       }
       milestones.push({

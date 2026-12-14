@@ -16,7 +16,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 | --- | --- |
 | Facility Builder, shared places and Department responsibility | [Facility section and ownership](product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md#facility-and-participation) · [Facility Builder source](../src/lib/facility-builder/) |
 | Employee Builder, Teams, shifts, assignments and coverage | [Employee Builder](employee-builder/README.md) · [Eligibility](employee-builder/OPERATIONAL_ELIGIBILITY.md) · [People & Coverage boundary](product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md#people-teams-coverage-and-assignments) |
-| Operating Rhythm and operational time | [Cycle service](../src/lib/operational-cycles/cycle-service.ts) · [Operational Time](../src/lib/operational-time/) |
+| Operating Rhythm and operational time | [Cycle service](../src/lib/operational-cycles/cycle-service.ts) · [Operational Time](../src/lib/operational-time/) · [Timeline projection](timeline/README.md) |
 | Records and Menus | [Records Catalog and attachments](../src/lib/canonical-logs/) · [Menus applicability](../src/lib/menu-runtime-db.ts) · [Product examples](product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md#5-examples) |
 | Assets, Issues, Work Orders and PM | [Plant Product](product/14_FACILITY_PLANT_OPERATIONS.md) · [Shared asset operations](../src/lib/asset-operations/) · [PM services](../src/lib/preventive-maintenance/) |
 | Run, Job Flow, Dashboard and Audit | [Runtime Location State](../src/lib/runtime-location-state/) · [Job Flow](../src/lib/employee-runtime-flow/) · [Dashboard contract](dashboard/DEPARTMENT_DASHBOARD_CONTRACT.md) · [Audit reads](../src/lib/audit/) |
@@ -26,7 +26,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 
 ## Approved future design
 
-The [Phase 1 amendment](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md) records optional Role Job Flow composition and temporal principles. The [Product contract](product/13_DEPARTMENT_PRODUCT.md) distinguishes the implemented Records Marketplace from intended distribution of Rhythm starters and Menu templates. Use the [status register](DOCUMENTATION_STATUS.md) to check whether a document is implementation guidance, an approved target, or evidence. A proposed feature needs acceptance before it becomes an approved target.
+The [Phase 1 amendment](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md) records optional Role Job Flow composition and the Timeline projection. The full Calendar experience remains later work. The [Product contract](product/13_DEPARTMENT_PRODUCT.md) distinguishes the implemented Records Marketplace from intended distribution of Rhythm starters and Menu templates. Use the [status register](DOCUMENTATION_STATUS.md) to check whether a document is implementation guidance, an approved target, or evidence. A proposed feature needs acceptance before it becomes an approved target.
 
 ## Proposals under review
 

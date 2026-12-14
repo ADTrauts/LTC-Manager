@@ -60,7 +60,7 @@ function PublishedSide({ title, side, clock }: { title: string; side: PreviewSid
         <div>
           <h5 className="text-sm font-semibold">Key Points</h5>
           <ul>{side.keyTimes.map(row => (
-            <li key={JSON.stringify([row.id, row.spaceId, row.dueLocal])}>{row.label} · {formatCycleClock(row.dueLocal)} · v{row.version}</li>
+            <li key={row.forecastIdentity ?? JSON.stringify([row.id, row.spaceId, row.dueLocal])}>{row.label} · {formatCycleClock(row.dueLocal)} · v{row.version}</li>
           ))}</ul>
         </div>
       )}
@@ -159,7 +159,7 @@ export function CalendarPreviewScreen({ result, query, path }: {
           <div className="rounded-md border border-zinc-200 p-3 text-sm">
             <h3 className="font-semibold">Department-wide Key Points</h3>
             <ul>{comparison.departmentKeyTimes.map(row => (
-              <li key={JSON.stringify([row.id, row.dueLocal])}>{row.label} · {formatCycleClock(row.dueLocal)} · v{row.version}</li>
+              <li key={row.forecastIdentity ?? JSON.stringify([row.id, row.dueLocal])}>{row.label} · {formatCycleClock(row.dueLocal)} · v{row.version}</li>
             ))}</ul>
           </div>
         )}

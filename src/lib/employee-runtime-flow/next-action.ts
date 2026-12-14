@@ -1,11 +1,12 @@
 /**
  * One shared employee next-action resolver.
  * Prefers canonical JobFlowItem attention/ownerKind when items are present.
- * Priority is owner-derived attention — no invented score or overdue.
+ * Priority is owner-derived attention, then explicit domain priority, then earliest effective instant.
  */
 
 
 import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
+import { compareTimelineActionOrder } from "@/lib/timeline";
 
 import type { JobFlowItem } from "./job-flow-item";
 import type {
@@ -87,13 +88,20 @@ function pickItem(
     (row) => isActionableItem(row) && attentions.includes(row.attention),
   );
   if (matches.length === 0) return null;
-  return [...matches].sort((a, b) => {
-    const label = a.label.localeCompare(b.label);
-    if (label !== 0) return label;
-    const kind = a.ownerKind.localeCompare(b.ownerKind);
-    if (kind !== 0) return kind;
-    return a.ownerId.localeCompare(b.ownerId);
-  })[0]!;
+  return [...matches].sort((a, b) =>
+    compareTimelineActionOrder(
+      {
+        domainPriorityRank: a.domainPriorityRank,
+        effectiveInstant: a.time.dueAt ?? a.time.windowStartsAt,
+        stableId: `${a.ownerKind}:${a.ownerId}`,
+      },
+      {
+        domainPriorityRank: b.domainPriorityRank,
+        effectiveInstant: b.time.dueAt ?? b.time.windowStartsAt,
+        stableId: `${b.ownerKind}:${b.ownerId}`,
+      },
+    ),
+  )[0]!;
 }
 
 function resolveFromItems(input: {

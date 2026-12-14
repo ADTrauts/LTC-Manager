@@ -80,6 +80,14 @@ export type EmployeeRuntimeMilestone = {
   adjustedLocal?: string | null;
   actualLocal?: string | null;
   href?: string | null;
+  /** Facility service date for this occurrence. Required to keep identity across days. */
+  serviceDate?: string | null;
+  /** OperationalCycleKeyTimeDayExpectation id when the row exists. */
+  expectationId?: string | null;
+  /** Dated Timeline key. Absent on legacy servery milestones. */
+  occurrenceKey?: string | null;
+  /** Effective instant on the service date. Null when the owner supplied no time. */
+  effectiveAt?: Date | null;
 };
 
 export type EmployeeRuntimeIssue = {
