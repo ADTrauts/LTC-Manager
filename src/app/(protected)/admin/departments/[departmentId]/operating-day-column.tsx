@@ -54,8 +54,11 @@ export function OperatingDayColumn({
   const trackRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const previewRef = useRef(preview);
-  previewRef.current = preview;
   const signature = inputs.map((input) => `${input.id}:${input.startLocal}:${input.endLocal ?? ""}`).join("|");
+
+  useEffect(() => {
+    previewRef.current = preview;
+  }, [preview]);
 
   useEffect(() => {
     previewRef.current = {};
