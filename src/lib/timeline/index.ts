@@ -28,6 +28,9 @@ export {
   projectEstablishedKeyPoint,
   projectForecastKeyPoint,
   resolveOperationalKeyPointStatus,
+  timelineModeForServiceDate,
 } from "./project-key-point";
+
+export { governingKeyTimeCycles, selectGoverningKeyPointTimings } from "./governing";
 
 export { presentTimelineScope } from "./scope";

@@ -10,7 +10,7 @@ import { cycleAppliesToSpace } from "@/lib/operational-cycles/resolve-operationa
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { getFacilityLocalParts } from "@/lib/operational-time";
 import { formatLocalTime } from "@/lib/operational-time/local-window";
-import { forecastKeyPointIdentity } from "@/lib/timeline";
+import { projectForecastKeyPoint } from "@/lib/timeline";
 import {
   matchCoverageItemToLocation,
   resolveCoverageExpectationsForLocation,
@@ -27,16 +27,20 @@ export function placeKey(place: PreviewPlace): string {
 }
 
 function withForecastIdentity(point: PreviewKeyTimeSource, sources: PreviewSources): PreviewKeyTime {
+  const entry = projectForecastKeyPoint({
+    serviceDate: sources.serviceDate,
+    cycleId: point.id,
+    version: point.version,
+    label: point.label,
+    dueLocal: point.dueLocal,
+    spaceId: point.spaceId,
+    departmentId: sources.departmentId,
+    timeZone: sources.timezone,
+  });
   return {
     ...point,
-    serviceDate: sources.serviceDate,
-    forecastIdentity: forecastKeyPointIdentity({
-      serviceDate: sources.serviceDate,
-      cycleId: point.id,
-      version: point.version,
-      spaceId: point.spaceId,
-      dueLocal: point.dueLocal,
-    }),
+    serviceDate: entry.identity.serviceDate,
+    forecastIdentity: entry.identity.occurrenceKey,
     factKind: "forecast",
     acceptsCompletion: false,
   };

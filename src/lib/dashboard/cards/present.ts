@@ -10,6 +10,7 @@ import type { SupervisorDailyCoverageProjection } from "@/lib/scheduling/supervi
 import type { CallDownData } from "@/lib/scheduling/call-down";
 import type { HandoffData } from "@/lib/staffing/handoffs/handoffs";
 import type { OperatingLocationStatus } from "@/lib/todays-work/operating-locations/types";
+import { presentTimelineScope } from "@/lib/timeline";
 
 import { plural, type DashboardAttentionItem } from "../attention";
 import { attentionFromCoverage } from "../attention-mappers/coverage";
@@ -190,11 +191,18 @@ export function presentTimeline(input: {
 }): CardResult<DashboardReadyModel> | CardResult<DashboardSummaryModel> {
   const lateCount = (input.summary?.readiness.late ?? 0) + (input.presentation?.keyTimeSummaries.reduce((sum, row) => sum + row.overdue, 0) ?? 0);
   const remaining = input.presentation?.keyTimeSummaries.filter((row) => row.completed < row.total) ?? [];
+  const scope = presentTimelineScope({
+    availability: input.presentation ? "evaluated" : "unavailable",
+    entries: remaining,
+  });
   const late = lateCount > 0;
   if (input.mode === "summary") {
     return summary([metric("Operating Rhythm", late ? "Late" : "On track", late ? "late" : "ok")]);
   }
-  if (!late && remaining.length === 0 && (input.summary?.readiness.notConfirmed ?? 0) === 0) {
+  if (scope.availability !== "evaluated") {
+    return quiet("Today's rhythm is unavailable.");
+  }
+  if (scope.isEmpty && !late && (input.summary?.readiness.notConfirmed ?? 0) === 0) {
     return quiet("Nothing is left on today's rhythm.");
   }
   return ready(

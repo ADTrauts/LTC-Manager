@@ -163,9 +163,9 @@ export function jobFlowItemFromHarborEvidence(row: EmployeeRuntimeEvidenceItem):
       assetId: null,
     },
     time: {
-      windowStartsAt: null,
-      windowEndsAt: null,
-      dueAt: null,
+      windowStartsAt: row.window.startsAt ?? null,
+      windowEndsAt: row.window.endsAt ?? null,
+      dueAt: row.window.endsAt ?? row.window.startsAt ?? null,
       windowStartLocal: row.window.start,
       windowEndLocal: row.window.end,
     },

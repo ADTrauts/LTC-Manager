@@ -4,6 +4,9 @@ import test from "node:test";
 import type { KeyTimeDayTiming } from "@/lib/operational-cycles/key-time-day-expectation";
 import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 
+import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
+
+import { selectGoverningKeyPointTimings } from "./governing";
 import { compareByEffectiveInstantThenIdentity, compareTimelineActionOrder } from "./order";
 import { projectEstablishedKeyPoint, projectForecastKeyPoint } from "./project-key-point";
 import { presentTimelineScope } from "./scope";
@@ -79,6 +82,7 @@ test("a published Key Point keeps one occurrence key across adjustment and late 
   assert.equal(late.identity.occurrenceKey, open.identity.occurrenceKey);
   assert.equal(adjusted.identity.sourceRevision, "5");
   assert.equal(adjusted.timing.effectiveLocal, "12:10");
+  assert.equal(open.mode, "operational");
   assert.equal(open.ownerStatus, "overdue");
   assert.equal(open.executionOpen, true);
   assert.equal(open.acceptsCompletion, true);
@@ -107,7 +111,6 @@ test("the same label on another service date is a different occurrence", () => {
     nowLocalHhMm: "12:08",
     departmentId: "dietary",
     cycleStatus: "PUBLISHED",
-    mode: "historical",
   });
   assert.ok(monday && tuesday);
   assert.equal(monday.label, tuesday.label);
@@ -138,7 +141,6 @@ test("a past missing required Key Point stays overdue and a future one does not"
     nowLocalHhMm: "08:00",
     departmentId: "dietary",
     cycleStatus: "RETIRED",
-    mode: "historical",
   });
   const future = projectEstablishedKeyPoint({
     timing: timing({ expectationId: "exp-future", spaceId: "front-park" }),
@@ -150,9 +152,27 @@ test("a past missing required Key Point stays overdue and a future one does not"
     cycleStatus: "PUBLISHED",
   });
   assert.equal(past?.ownerStatus, "overdue");
+  assert.equal(past?.mode, "historical");
   assert.equal(past?.executionOpen, true);
+  assert.equal(past?.acceptsCompletion, false);
   assert.equal(future?.ownerStatus, "upcoming");
-  assert.notEqual(future?.ownerStatus, "overdue");
+  assert.equal(future?.mode, "forecast");
+  assert.equal(future?.executionOpen, false);
+  assert.equal(future?.acceptsCompletion, false);
+  assert.equal(future?.ownerStatusLabel.includes("Overdue"), false);
+  const hourPast = projectEstablishedKeyPoint({
+    timing: timing({ expectationId: "exp-hour", spaceId: "front-park", configuredDueLocal: "12:00", expectedToday: "12:00" }),
+    serviceDate: "2026-12-15",
+    todayKey: TODAY,
+    timeZone: ZONE,
+    nowLocalHhMm: "13:00",
+    departmentId: "dietary",
+    cycleStatus: "PUBLISHED",
+  });
+  assert.equal(hourPast?.ownerStatus, "upcoming");
+  assert.equal(hourPast?.ownerStatusLabel, "Due 12:00 PM");
+  assert.equal(hourPast?.mode, "forecast");
+  assert.equal(hourPast?.acceptsCompletion, false);
 });
 
 test("location and department Key Points keep separate places", () => {
@@ -293,4 +313,69 @@ test("unauthorized and unavailable scopes are not an empty day", () => {
   });
   assert.equal(scoped.isEmpty, false);
   assert.equal(scoped.entries[0]?.identity.placeId, null);
+});
+
+function keyPointCycle(partial: Partial<OperationalCycleDefinition> & Pick<OperationalCycleDefinition, "id" | "version" | "status">): OperationalCycleDefinition {
+  return {
+    id: partial.id,
+    stableKey: "lunch-start",
+    parentStableKey: "lunch",
+    nodeKind: "KEY_TIME",
+    version: partial.version,
+    label: "Lunch start",
+    description: null,
+    cycleType: "CUSTOM",
+    displaySequence: 1,
+    startLocal: null,
+    endLocal: null,
+    overnight: false,
+    applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    effectiveFrom: partial.effectiveFrom ?? new Date("2026-01-01T00:00:00.000Z"),
+    effectiveTo: partial.effectiveTo ?? null,
+    mealType: null,
+    locationMode: "EXPLICIT_UNITS",
+    locationInheritFromParent: false,
+    expectedMilestones: [],
+    status: partial.status,
+    unitIds: [],
+    spaceIds: ["s7"],
+    milestoneTimes: [],
+    keyTimeGroups: partial.keyTimeGroups ?? [{ id: partial.id === "v3" ? "g3" : "g4", dueLocal: "12:00", spaceIds: ["s7"] }],
+  };
+}
+
+test("a superseded expectation is not governing beside the published version", () => {
+  const cycles = [
+    keyPointCycle({
+      id: "v3",
+      version: 3,
+      status: "RETIRED",
+      effectiveTo: new Date("2026-12-13T00:00:00.000Z"),
+    }),
+    keyPointCycle({
+      id: "v4",
+      version: 4,
+      status: "PUBLISHED",
+      effectiveFrom: new Date("2026-12-14T00:00:00.000Z"),
+    }),
+  ];
+  const timings = [
+    timing({ expectationId: "exp-v3", spaceId: "s7", cycleId: "v3", cycleVersion: 3, keyTimeGroupId: "g3" }),
+    timing({
+      expectationId: "exp-v4",
+      spaceId: "s7",
+      cycleId: "v4",
+      cycleVersion: 4,
+      keyTimeGroupId: "g4",
+      actualDueLocal: "12:03",
+    }),
+  ];
+  const governing = selectGoverningKeyPointTimings({ cycles, timings, serviceDate: TODAY });
+  assert.deepEqual(governing.map((row) => row.expectationId), ["exp-v4"]);
+  const historical = selectGoverningKeyPointTimings({
+    cycles,
+    timings: [timings[0]!],
+    serviceDate: "2026-12-13",
+  });
+  assert.deepEqual(historical.map((row) => row.expectationId), ["exp-v3"]);
 });

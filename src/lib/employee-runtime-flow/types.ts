@@ -62,7 +62,12 @@ export type EmployeeRuntimeEvidenceItem = {
   spaceId: string;
   productState: LogRequirementProductState;
   category: EmployeeEvidenceCategory;
-  window: { start: string | null; end: string | null };
+  window: {
+    start: string | null;
+    end: string | null;
+    startsAt?: Date | null;
+    endsAt?: Date | null;
+  };
   recordId: string | null;
   href: string | null;
   catalogStableKey: string | null;

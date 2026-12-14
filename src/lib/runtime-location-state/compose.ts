@@ -13,7 +13,6 @@ import {
 } from "@/lib/department-administration/location-program";
 import type { LogRequirement } from "@/lib/logs-architecture/types";
 import {
-  describeKeyTimeStatus,
   expectedKeyTimeToday,
   type KeyTimeDayTiming,
 } from "@/lib/operational-cycles/key-time-day-expectation";
@@ -29,8 +28,8 @@ import {
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
-  establishedKeyPointOccurrenceKey,
-  resolveOperationalKeyPointStatus,
+  projectEstablishedKeyPoint,
+  selectGoverningKeyPointTimings,
 } from "@/lib/timeline";
 import {
   evaluateCoverageSlots,
@@ -377,34 +376,31 @@ function composeMilestones(input: {
   serveryEvents: readonly RuntimeServeryEventRow[];
 }): RuntimeMilestoneItem[] {
   const items: RuntimeMilestoneItem[] = [];
-  const timings = (input.model?.timings ?? []).filter((row) => row.spaceId === input.spaceId);
+  const serviceDate = input.model?.operationalDateKey ?? input.todayKey;
   const nowLocal = input.model?.nowLocalHhMm ?? "00:00";
+  const timings = selectGoverningKeyPointTimings({
+    cycles: input.model?.cycles ?? [],
+    timings: (input.model?.timings ?? []).filter((row) => row.spaceId === input.spaceId),
+    serviceDate,
+  });
+  const cycleById = new Map((input.model?.cycles ?? []).map((cycle) => [cycle.id, cycle] as const));
 
   for (const timing of timings) {
-    const occurrenceTracking = timing.occurrenceTracking ??
-      input.model?.cycles.find((cycle) => cycle.id === timing.cycleId)?.occurrenceTracking;
-    const expected = expectedKeyTimeToday(timing);
-    const serviceDate = input.model?.operationalDateKey ?? input.todayKey;
-    const statusKey = (
-      input.model
-        ? resolveOperationalKeyPointStatus({
-            occurrenceTracking,
-            configuredDueLocal: timing.configuredDueLocal,
-            adjustedDueLocal: timing.adjustedDueLocal,
-            actualDueLocal: timing.actualDueLocal,
-            nowLocalHhMm: nowLocal,
-            serviceDate,
-            todayKey: input.todayKey,
-          })
-        : describeKeyTimeStatus({
-            occurrenceTracking,
-            configuredDueLocal: timing.configuredDueLocal,
-            adjustedDueLocal: timing.adjustedDueLocal,
-            actualDueLocal: timing.actualDueLocal,
-            nowLocalHhMm: nowLocal,
-          })
-    ).key;
-    const expectationId = timing.expectationId.trim();
+    const cycle = cycleById.get(timing.cycleId);
+    const entry = projectEstablishedKeyPoint({
+      timing: {
+        ...timing,
+        occurrenceTracking: timing.occurrenceTracking ?? cycle?.occurrenceTracking,
+      },
+      serviceDate,
+      todayKey: input.todayKey,
+      timeZone: input.model?.timezone ?? "UTC",
+      nowLocalHhMm: nowLocal,
+      departmentId: input.departmentId,
+      cycleStatus: cycle?.status ?? "PUBLISHED",
+    });
+    if (!entry || !entry.identity.occurrenceId) continue;
+    const expected = entry.timing.effectiveLocal ?? expectedKeyTimeToday(timing);
     items.push({
       kind: "KEY_TIME",
       label: timing.cycleLabel,
@@ -416,22 +412,17 @@ function composeMilestones(input: {
         actual: timing.actualDueLocal,
         recordedAt: timing.completedAt,
       },
-      statusKey,
+      statusKey: entry.ownerStatus as RuntimeMilestoneItem["statusKey"],
       canonical: true,
-      occurrence: expectationId
-        ? {
-            expectationId,
-            serviceDate,
-            cycleId: timing.cycleId,
-            cycleVersion: timing.cycleVersion,
-            keyTimeGroupId: timing.keyTimeGroupId,
-            departmentId: input.departmentId,
-            occurrenceKey: establishedKeyPointOccurrenceKey({
-              serviceDate,
-              expectationId,
-            }),
-          }
-        : null,
+      occurrence: {
+        expectationId: entry.identity.occurrenceId,
+        serviceDate: entry.identity.serviceDate,
+        cycleId: timing.cycleId,
+        cycleVersion: timing.cycleVersion,
+        keyTimeGroupId: timing.keyTimeGroupId,
+        departmentId: input.departmentId,
+        occurrenceKey: entry.identity.occurrenceKey,
+      },
     });
   }
 

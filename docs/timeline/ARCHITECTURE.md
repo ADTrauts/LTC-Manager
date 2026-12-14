@@ -7,7 +7,7 @@ Accepted December 14, 2026. This implements the unified temporal projection in [
 | Existing piece | Role on the Timeline |
 | --- | --- |
 | `src/lib/operational-time` | Facility timezone, civil service date, and local wall time converted to an instant, including daylight-saving transitions |
-| `src/lib/scheduled-evaluation` | Unattended evaluation. The Timeline does not add a cron |
+| `src/lib/scheduled-evaluation` | Unattended evaluation. `vercel.json` already registers `/api/internal/scheduled-evaluation` every five minutes. The Timeline does not add another cron |
 | Operating Rhythm | Cycle, Phase, and Key Point, including overlap, scope, version, configured time, adjusted time, and actual |
 | Facility Date Context and Calendar preview | A published observance names a date. A future comparison stays read-only |
 | Runtime Location State, Dashboard facts, Employee Job Flow | Existing viewers and card ids. They now share Key Point identity and next-action ordering |

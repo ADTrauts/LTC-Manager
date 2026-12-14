@@ -62,6 +62,7 @@ function evidenceItem(
   name: string,
   productState: RuntimeLocationState["evidence"]["items"][number]["productState"],
   catalogStableKey = "food_temperature_log",
+  window: { start: string; end: string } = { start: "08:00", end: "09:00" },
 ) {
   return {
     requirementKey: key,
@@ -70,7 +71,7 @@ function evidenceItem(
     displayName: name,
     productState,
     cycleStableKey: "breakfast",
-    window: { start: "08:00", end: "09:00" },
+    window,
     recordId: productState.startsWith("COMPLETED") ? `rec-${key}` : null,
     href: `/staffing/logs/open?attachmentId=att-${key}&requirementKey=${key}`,
     needsSupervisorReview: false,
@@ -229,14 +230,16 @@ function serverFlow() {
   });
 }
 
-test("Neighborhood Server case: assignment, next Food Temperature, no coverage", () => {
+test("Neighborhood Server case: 07:00 Servery Ready precedes the 09:00 record", () => {
   const view = present(serverFlow());
   assert.equal(view.assignmentTitle, "Your responsibility");
   assert.equal(view.roleLabel, "Server");
   assert.equal(view.locationSummary, "3A Servery");
-  assert.equal(view.next?.label, "Food Temperature");
-  assert.match(view.next?.href ?? "", /\/staffing\/logs\/open/);
-  assert.match(view.next?.href ?? "", /attachmentId=att-H1/);
+  assert.equal(view.next?.label, "Servery Ready");
+  assert.match(view.next?.href ?? "", /space=servery-a/);
+  const food = view.evidenceGroups.flatMap((group) => group.items).find((row) => row.label === "Food Temperature");
+  assert.match(food?.href ?? "", /\/staffing\/logs\/open/);
+  assert.match(food?.href ?? "", /attachmentId=att-H1/);
   assert.equal(view.assignedSpaces.length, 1);
   assert.equal(view.assignedSpaces[0]?.name, "3A Servery");
   assert.equal(view.evidenceGroups.some((group) => group.id === "due_now"), true);
@@ -401,7 +404,8 @@ test("SPACE assigned vs unassigned", () => {
 test("Harbor and template evidence are never merged", () => {
   const harbor = present(serverFlow());
   assert.equal(harbor.evidenceMode, "harbor");
-  assert.ok(harbor.next?.href?.includes("/staffing/logs/open"));
+  const food = harbor.evidenceGroups.flatMap((group) => group.items).find((row) => row.label === "Food Temperature");
+  assert.ok(food?.href?.includes("/staffing/logs/open"));
 
   const templateFlow = composeEmployeeRuntimeFlow({
     operationalAssignmentsEnabled: true,
@@ -449,7 +453,47 @@ test("Harbor and template evidence are never merged", () => {
 
 test("employee next uses 6J result, location next stays secondary", () => {
   const view = present(serverFlow());
+  assert.equal(view.next?.label, "Servery Ready");
+  assert.equal(view.locationNext?.label, "Lunch service begins");
+});
+
+test("an earlier due Record stays ahead of Servery Ready and keeps the log link", () => {
+  const flow = composeEmployeeRuntimeFlow({
+    operationalAssignmentsEnabled: true,
+    canonicalLogsEnabled: true,
+    currentAssignment: assignment({ id: "oa-1", locationLabels: ["3A Servery"] }),
+    upcomingAssignment: null,
+    assignmentLocations: [location("servery-a", "3A Servery")],
+    spaceRefs: [{ spaceId: "servery-a", departmentId: "dept-1", unitId: "unit-a", displayName: "3A Servery" }],
+    states: [
+      state({
+        spaceId: "servery-a",
+        name: "3A Servery",
+        evidenceItems: [evidenceItem("H1", "Food Temperature", "DUE", "food_temperature_log", { start: "06:00", end: "06:30" })],
+        milestones: [
+          {
+            kind: "SERVERY_READY",
+            label: "Servery Ready",
+            statusKey: "not_recorded",
+            cycleStableKey: "breakfast",
+            timing: {
+              configured: "07:00",
+              adjusted: null,
+              expectedToday: "07:00",
+              actual: null,
+              recordedAt: null,
+            },
+            canonical: false,
+          },
+        ],
+      }),
+    ],
+    templateEvidence: [],
+  });
+  const view = present(flow);
   assert.equal(view.next?.label, "Food Temperature");
+  assert.match(view.next?.href ?? "", /\/staffing\/logs\/open/);
+  assert.match(view.next?.href ?? "", /attachmentId=att-H1/);
   assert.equal(view.locationNext?.label, "Lunch service begins");
 });
 

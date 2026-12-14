@@ -8,10 +8,10 @@ import {
   toServiceDateKey,
 } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
+import { projectEstablishedKeyPoint, selectGoverningKeyPointTimings } from "@/lib/timeline";
 
 import { resolveCycleAuthority } from "./cycle-authority";
 import {
-  describeKeyTimeStatus,
   localHhMmFromInstant,
   type KeyTimeDayTiming,
   type KeyTimeStatus,
@@ -31,13 +31,12 @@ import { timingOwnerUnitIds } from "./plan-day-expectations";
 import {
   detectRunModelProvenance,
   isCurrentPeriodModel,
-  timingsForPublishedKeyTimeCycles,
 } from "./present-run-operation";
 import {
   describeOperationalCycleContext,
   resolveOperationalCycle,
 } from "./resolve-operational-cycle";
-import type { OperationalCycleContext, UnitMealTarget } from "./types";
+import type { OperationalCycleContext, OperationalCycleDefinition, UnitMealTarget } from "./types";
 
 export type EmployeeKeyTimeCard = KeyTimeDayTiming & {
   status: KeyTimeStatus;
@@ -62,6 +61,36 @@ export type EmployeeCycleContextCard = {
  * Draft cycles are never visible. Expected today comes from day expectations.
  * Key Times use the generic Runtime path when published KEY_TIME nodes exist.
  */
+function employeeKeyTimeCard(input: {
+  timing: KeyTimeDayTiming;
+  cycles: readonly OperationalCycleDefinition[];
+  operationalDateKey: string;
+  timezone: string;
+  nowLocal: string;
+  departmentId: string;
+  canAdjust: boolean;
+  canComplete: boolean;
+}): EmployeeKeyTimeCard | null {
+  const cycle = input.cycles.find((row) => row.id === input.timing.cycleId);
+  const entry = projectEstablishedKeyPoint({
+    timing: input.timing,
+    serviceDate: input.operationalDateKey,
+    todayKey: input.operationalDateKey,
+    timeZone: input.timezone,
+    nowLocalHhMm: input.nowLocal,
+    departmentId: input.departmentId,
+    cycleStatus: cycle?.status ?? "PUBLISHED",
+  });
+  if (!entry) return null;
+  const writable = entry.mode === "operational" && entry.executionOpen;
+  return {
+    ...input.timing,
+    status: { key: entry.ownerStatus, label: entry.ownerStatusLabel } as KeyTimeStatus,
+    canAdjust: input.canAdjust && writable && !input.timing.actualDueLocal,
+    canComplete: input.canComplete && writable,
+  };
+}
+
 export async function loadEmployeeCycleContext(input: {
   session: FacilitySession;
   facilityId: string;
@@ -148,43 +177,47 @@ export async function loadEmployeeCycleContext(input: {
       }));
     }
 
-    const publishedKeyTimes = timingsForPublishedKeyTimeCycles(
-      keyTimeMaterialized.timings,
+    const publishedKeyTimes = selectGoverningKeyPointTimings({
       cycles,
-    );
+      timings: keyTimeMaterialized.timings,
+      serviceDate: operationalDateKey,
+    });
     const spaceScoped = input.spaceId
       ? timingsForSpaces(publishedKeyTimes, [input.spaceId])
       : keyTimeTimingsForOwnerUnits(publishedKeyTimes, ownerIds);
-    keyTimes = spaceScoped.map((timing) => ({
-      ...timing,
-      status: describeKeyTimeStatus({
-        configuredDueLocal: timing.configuredDueLocal,
-        adjustedDueLocal: timing.adjustedDueLocal,
-        actualDueLocal: timing.actualDueLocal,
-        nowLocalHhMm: nowLocal,
-        occurrenceTracking: timing.occurrenceTracking,
-      }),
-      canAdjust: canAdjust && !timing.actualDueLocal,
-      canComplete: canComplete && !timing.actualDueLocal,
-    }));
+    keyTimes = spaceScoped.flatMap((timing) => {
+      const card = employeeKeyTimeCard({
+        timing,
+        cycles,
+        operationalDateKey,
+        timezone,
+        nowLocal,
+        departmentId: input.departmentId,
+        canAdjust,
+        canComplete,
+      });
+      return card ? [card] : [];
+    });
   } else if (input.spaceId) {
-    const publishedKeyTimes = timingsForPublishedKeyTimeCycles(
-      keyTimeMaterialized.timings,
+    const publishedKeyTimes = selectGoverningKeyPointTimings({
       cycles,
-    );
+      timings: keyTimeMaterialized.timings,
+      serviceDate: operationalDateKey,
+    });
     const spaceTimings = timingsForSpaces(publishedKeyTimes, [input.spaceId]);
-    keyTimes = spaceTimings.map((timing) => ({
-      ...timing,
-      status: describeKeyTimeStatus({
-        configuredDueLocal: timing.configuredDueLocal,
-        adjustedDueLocal: timing.adjustedDueLocal,
-        actualDueLocal: timing.actualDueLocal,
-        nowLocalHhMm: nowLocal,
-        occurrenceTracking: timing.occurrenceTracking,
-      }),
-      canAdjust: canAdjust && !timing.actualDueLocal,
-      canComplete: canComplete && !timing.actualDueLocal,
-    }));
+    keyTimes = spaceTimings.flatMap((timing) => {
+      const card = employeeKeyTimeCard({
+        timing,
+        cycles,
+        operationalDateKey,
+        timezone,
+        nowLocal,
+        departmentId: input.departmentId,
+        canAdjust,
+        canComplete,
+      });
+      return card ? [card] : [];
+    });
   }
 
   const provenance = detectRunModelProvenance(cycles, keyTimeMaterialized.timings);

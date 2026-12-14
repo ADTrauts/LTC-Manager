@@ -4,6 +4,7 @@
  */
 
 import type { EvidenceRequirement, EvidenceRequirementState } from "@/lib/operational-evidence/types";
+import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import type { LogRequirementProductState } from "@/lib/logs-architecture/types";
 import type { RuntimeEvidenceItem, RuntimeLocationState } from "@/lib/runtime-location-state";
 
@@ -43,7 +44,12 @@ export function presentHarborEvidenceItem(
     spaceId,
     productState: item.productState,
     category,
-    window: item.window,
+    window: {
+      start: item.window.start,
+      end: item.window.end,
+      startsAt: item.window.startsAt ?? null,
+      endsAt: item.window.endsAt ?? null,
+    },
     recordId: item.recordId,
     href: item.href,
     catalogStableKey: item.catalogStableKey,
@@ -56,9 +62,26 @@ export function collectHarborEvidence(
   const items: EmployeeRuntimeEvidenceItem[] = [];
   for (const state of states) {
     const spaceId = state.identity.location.spaceId;
+    const serviceDate = state.asOf.operationalDateKey;
+    const timeZone = state.asOf.timezone;
     for (const item of state.evidence.items) {
       const presented = presentHarborEvidenceItem(item, spaceId);
-      if (presented) items.push(presented);
+      if (!presented) continue;
+      if (!presented.window.startsAt && presented.window.start) {
+        presented.window.startsAt = parseFacilityLocalScheduledStartOnDate(
+          presented.window.start,
+          serviceDate,
+          timeZone,
+        );
+      }
+      if (!presented.window.endsAt && presented.window.end) {
+        presented.window.endsAt = parseFacilityLocalScheduledStartOnDate(
+          presented.window.end,
+          serviceDate,
+          timeZone,
+        );
+      }
+      items.push(presented);
     }
   }
   return items;

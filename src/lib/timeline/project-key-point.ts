@@ -2,6 +2,7 @@ import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import {
   describeKeyTimeStatus,
   expectedKeyTimeToday,
+  formatClock12,
   type KeyPointTracking,
   type KeyTimeDayTiming,
   type KeyTimeStatus,
@@ -11,6 +12,30 @@ import { establishedKeyPointOccurrenceKey, forecastKeyPointIdentity } from "./id
 import type { TimelineEntry, TimelineMode } from "./types";
 
 const EFFECTIVE_CYCLE_STATUS = new Set(["PUBLISHED", "RETIRED"]);
+
+/** The service date chooses the mode. A future day is not historical. */
+export function timelineModeForServiceDate(
+  serviceDate: string,
+  todayKey: string,
+): Extract<TimelineMode, "forecast" | "operational" | "historical"> {
+  if (serviceDate > todayKey) return "forecast";
+  if (serviceDate < todayKey) return "historical";
+  return "operational";
+}
+
+function readOnlyStatusLabel(input: {
+  configuredDueLocal: string;
+  adjustedDueLocal?: string | null;
+  key: "upcoming" | "adjusted";
+}): KeyTimeStatus {
+  if (input.key === "adjusted") {
+    const clock = input.adjustedDueLocal ? formatClock12(input.adjustedDueLocal) : null;
+    return { key: "adjusted", label: clock ? `Adjusted to ${clock}` : "Adjusted" };
+  }
+  const expected = expectedKeyTimeToday(input);
+  const clock = expected ? formatClock12(expected) : null;
+  return { key: "upcoming", label: clock ? `Due ${clock}` : "Due" };
+}
 
 export function isKeyPointExecutionClosed(statusKey: string): boolean {
   return statusKey === "completed_on_time" || statusKey === "completed_late";
@@ -44,10 +69,11 @@ export function resolveOperationalKeyPointStatus(input: {
     };
   }
   if (input.serviceDate > input.todayKey) {
-    return {
+    return readOnlyStatusLabel({
+      configuredDueLocal: input.configuredDueLocal,
+      adjustedDueLocal: input.adjustedDueLocal,
       key: input.adjustedDueLocal ? "adjusted" : "upcoming",
-      label: described.label,
-    };
+    });
   }
   return described;
 }
@@ -86,6 +112,10 @@ export function projectForecastKeyPoint(input: {
       effectiveInstant,
     },
     ownerStatus: "upcoming",
+    ownerStatusLabel: readOnlyStatusLabel({
+      configuredDueLocal: input.dueLocal,
+      key: "upcoming",
+    }).label,
     factKind: "forecast",
     mode: "forecast",
     executionOpen: false,
@@ -107,13 +137,11 @@ export function projectEstablishedKeyPoint(input: {
   nowLocalHhMm: string;
   departmentId: string | null;
   cycleStatus: string;
-  mode?: Extract<TimelineMode, "operational" | "historical">;
 }): TimelineEntry | null {
   if (!EFFECTIVE_CYCLE_STATUS.has(input.cycleStatus)) return null;
   const expectationId = input.timing.expectationId.trim();
   if (!expectationId) return null;
-  const mode: Extract<TimelineMode, "operational" | "historical"> =
-    input.mode ?? (input.serviceDate === input.todayKey ? "operational" : "historical");
+  const mode = timelineModeForServiceDate(input.serviceDate, input.todayKey);
   const status = resolveOperationalKeyPointStatus({
     configuredDueLocal: input.timing.configuredDueLocal,
     adjustedDueLocal: input.timing.adjustedDueLocal,
@@ -151,11 +179,12 @@ export function projectEstablishedKeyPoint(input: {
         : null,
     },
     ownerStatus: status.key,
+    ownerStatusLabel: status.label,
     factKind: "established",
     mode,
-    executionOpen: !closed,
+    executionOpen: mode === "forecast" ? false : !closed,
     reviewRequired: keyPointReviewRequired(status.key),
-    acceptsCompletion: !closed && required,
+    acceptsCompletion: mode === "operational" && !closed && required,
     label: input.timing.cycleLabel,
   };
 }

@@ -48,6 +48,8 @@ export type TimelineEntry = {
   identity: TimelineOccurrenceIdentity;
   timing: TimelineTiming;
   ownerStatus: string;
+  /** Owner status sentence. A future point does not reuse an overdue sentence. */
+  ownerStatusLabel: string;
   factKind: TimelineFactKind;
   mode: TimelineMode;
   /** Still in the employee's execution queue. A late completion is closed. */

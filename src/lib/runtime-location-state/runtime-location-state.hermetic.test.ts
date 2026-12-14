@@ -101,7 +101,7 @@ function timing(
     cycleLabel: partial.cycleLabel ?? "Tray Line Start",
     parentCycleLabel: "Breakfast",
     displayPath: "Breakfast → Tray Line Start",
-    keyTimeGroupId: partial.keyTimeGroupId ?? "g1",
+    keyTimeGroupId: partial.keyTimeGroupId ?? "g-tray",
     configuredDueLocal: partial.configuredDueLocal,
     adjustedDueLocal: partial.adjustedDueLocal ?? null,
     expectedToday: partial.expectedToday ?? partial.adjustedDueLocal ?? partial.configuredDueLocal,
@@ -871,7 +871,20 @@ test("milestones: Key Time statuses stay canonical; Servery events are legacy", 
         [
           "dept-1",
           runModel({
-            cycles: breakfastCycles("servery-a"),
+            cycles: [
+              ...breakfastCycles("servery-a"),
+              cycle({
+                id: "kt-upcoming",
+                stableKey: "second_round",
+                label: "Second Round",
+                nodeKind: "KEY_TIME",
+                parentStableKey: "breakfast",
+                startLocal: null,
+                endLocal: null,
+                spaceIds: ["servery-a"],
+                keyTimeGroups: [{ id: "g-tray", dueLocal: "08:30", spaceIds: ["servery-a"] }],
+              }),
+            ],
             timings: [
               timing({
                 spaceId: "servery-a",

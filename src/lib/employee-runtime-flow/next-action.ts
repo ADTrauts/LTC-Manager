@@ -31,12 +31,16 @@ function isActionableItem(item: JobFlowItem): boolean {
   if (item.attention === "completed" || item.attention === "not_applicable") return false;
   if (item.attention === "informational") return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
-    // NONE/OPTIONAL tracking never surfaces as overdue; only owner due/attention bands.
+    // An ordinary upcoming Key Point is eligible on the same terms as an adjusted one.
+    // NONE/OPTIONAL points are not overdue; they still compete by time when upcoming.
     return (
       item.attention === "needs_attention" ||
       item.attention === "due_now" ||
       (item.attention === "upcoming" &&
-        (item.ownerState === "not_recorded" || item.ownerState === "due" || item.ownerState === "adjusted"))
+        (item.ownerState === "upcoming" ||
+          item.ownerState === "adjusted" ||
+          item.ownerState === "not_recorded" ||
+          item.ownerState === "due"))
     );
   }
   return true;

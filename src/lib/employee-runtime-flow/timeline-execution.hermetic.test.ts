@@ -11,8 +11,11 @@ import { presentTimeline } from "@/lib/dashboard/cards/present";
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
 import { establishedKeyPointOccurrenceKey } from "@/lib/timeline";
 
+import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
+import { composeRuntimeLocationStates } from "@/lib/runtime-location-state";
+
 import { composeEmployeeRuntimeFlow } from "./compose";
-import { composeJobFlowItems, type JobFlowWorkOrderSource } from "./job-flow-item";
+import { composeJobFlowItems, jobFlowItemFromMilestone, type JobFlowWorkOrderSource } from "./job-flow-item";
 import { resolveEmployeeNextAction } from "./next-action";
 import { offlineActionForJobFlowItem } from "./serialize-offline";
 import { presentEmployeeRuntimeExperience } from "./present";
@@ -407,6 +410,166 @@ test("equally urgent work orders use the earliest effective time, then stable id
   });
   assert.equal(undated.label, "Z check");
   assert.equal(undated.sourceId, "aaa");
+});
+
+test("a superseded v3 lunch stays out of the employee queue after v4 is completed", () => {
+  const published = cycle();
+  const retired: OperationalCycleDefinition = {
+    ...published,
+    id: "c3",
+    version: 3,
+    status: "RETIRED",
+    effectiveTo: new Date("2026-12-13T00:00:00.000Z"),
+    keyTimeGroups: [{ id: "g3", dueLocal: "12:00", spaceIds: LOCATIONS }],
+  };
+  const rows = LOCATIONS.map((spaceId, index) =>
+    timing(spaceId, index === 7 ? "12:03" : index === 2 ? null : "12:00"),
+  );
+  const superseded = {
+    ...timing("s7", null),
+    expectationId: "exp-v3",
+    cycleId: "c3",
+    cycleVersion: 3,
+    keyTimeGroupId: "g3",
+  };
+  const groups = selectCurrentDayKeyTimeGroups(
+    [retired, published],
+    [...rows, superseded],
+    "12:08",
+    undefined,
+    DATE,
+    DATE,
+  );
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0]?.completed, 16);
+  assert.equal(groups[0]?.total, 17);
+  assert.equal(groups[0]?.cycleId, "c");
+
+  const now = new Date("2026-12-14T17:08:00.000Z");
+  const state = composeRuntimeLocationStates({
+    facilityId: "fac",
+    facilityName: "Harbor",
+    now,
+    operationalDateKey: DATE,
+    timezone: "America/New_York",
+    nowLocalHhMm: "12:08",
+    operationalAssignmentsEnabled: false,
+    spaces: [{
+      spaceId: "s7",
+      name: "2C Servery",
+      unitId: "u",
+      unitName: "2C",
+      departmentId: "dietary",
+      departmentKey: "DIETARY",
+      departmentLabel: "Dietary",
+      floorName: null,
+      neighborhoodName: null,
+      roomTypeKey: null,
+      roomTypeLabel: null,
+      facilityRoomTypeId: null,
+    }],
+    runModelsByDepartmentId: new Map([[
+      "dietary",
+      {
+        cycles: [retired, published],
+        timings: [...rows, superseded],
+        provenance: "NEW_PERIOD_KEY_TIME",
+        timezone: "America/New_York",
+        operationalDateKey: DATE,
+        now,
+        nowLocalHhMm: "12:08",
+      },
+    ]]),
+    coverageTemplatesByDepartmentId: new Map(),
+    coveragePlanByDepartmentId: new Map(),
+    assignmentsByDepartmentId: new Map(),
+    evidenceBySpaceId: new Map(),
+    assetsBySpaceId: new Map(),
+    issuesBySpaceId: new Map(),
+    serveryEventsByUnitId: new Map(),
+    programsBySpaceId: new Map(),
+  })[0]!;
+  assert.equal(state.milestones.items.some((item) => item.occurrence?.expectationId === "exp-v3"), false);
+  assert.equal(
+    state.milestones.items.find((item) => item.occurrence?.expectationId === "exp-s7")?.statusKey,
+    "completed_late",
+  );
+  const flow = composeEmployeeRuntimeFlow({
+    operationalAssignmentsEnabled: true,
+    canonicalLogsEnabled: false,
+    templateEvidence: [],
+    currentAssignment: {
+      id: "shift",
+      roleKey: "SERVER",
+      roleLabel: "Server",
+      unitId: "u",
+      unitName: "2C",
+      scopeKind: "SPACES",
+      status: "ACTIVE",
+      startsAt: now,
+      endsAt: new Date("2026-12-15T00:30:00.000Z"),
+    },
+    upcomingAssignment: null,
+    assignmentLocations: [{
+      unitSpaceId: "s7",
+      unitId: "u",
+      label: "2C Servery",
+      sortOrder: 0,
+      roomNumber: null,
+      spaceName: "2C Servery",
+      unitName: "2C",
+    }],
+    spaceRefs: [{ spaceId: "s7", departmentId: "dietary", unitId: "u", displayName: "2C Servery" }],
+    states: [state],
+  });
+  assert.equal(flow.items.some((row) => row.ownerId.endsWith("exp-v3")), false);
+  assert.notEqual(flow.next.label, "Lunch start");
+});
+
+test("an earlier upcoming Key Point wins over a later adjusted Key Point", () => {
+  const second = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Second side",
+    statusKey: "upcoming",
+    cycleStableKey: "second",
+    serviceDate: DATE,
+    expectationId: "exp-second",
+    expectedLocal: "12:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("12:30", DATE, "America/New_York"),
+  });
+  const adjusted = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Adjusted Key Point",
+    statusKey: "adjusted",
+    cycleStableKey: "adjusted",
+    serviceDate: DATE,
+    expectationId: "exp-adjusted",
+    expectedLocal: "14:30",
+    adjustedLocal: "14:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("14:30", DATE, "America/New_York"),
+  });
+  const next = resolveEmployeeNextAction({
+    items: [adjusted, second],
+    currentAssignment: {
+      id: "shift",
+      roleKey: "SERVER",
+      roleLabel: "Server",
+      unitId: "u",
+      unitName: "2C",
+      status: "ACTIVE",
+      startsAt: null,
+      endsAt: null,
+    },
+    upcomingAssignment: null,
+    locationNext: null,
+  });
+  assert.equal(next.label, "Second side");
+  assert.equal(next.sourceId, "key-point:2026-12-14:exp-second");
+  assert.notEqual(next.sourceId, "key-point:2026-12-14:exp-adjusted");
 });
 
 test("an unassigned employee does not receive another person's Key Point as next work", () => {

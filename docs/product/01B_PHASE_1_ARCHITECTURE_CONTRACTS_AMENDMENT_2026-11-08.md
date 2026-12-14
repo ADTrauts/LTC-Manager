@@ -166,7 +166,7 @@ Preserve domain-specific recurrence. Do not add a second global operational cloc
 
 **December 14, 2026.** The product owner adopted Timeline as the name of this projection and authorized the first shared integration. Records, Coverage, maintenance, and Notifications still apply their own status rules until a later phase reads the same projection. CAL-05 controlled activation stays on its own branch until that review. See [Timeline](../timeline/README.md).
 
-**Implemented with gaps:** Scheduled Evaluation evaluators exist; `/api/internal/scheduled-evaluation` exists; **`vercel.json` does not register that path** at audited HEAD. Production clock remains inactive until a later host authorization. Web Push sending stays off.
+**Implemented with gaps:** Scheduled Evaluation evaluators exist; `/api/internal/scheduled-evaluation` exists. At the November 8, 2026 audit, `vercel.json` did not register that path. As of December 14, 2026, `vercel.json` registers it every five minutes. This Timeline phase does not add another registration. Web Push sending stays off.
 
 **Phase 3 implementation findings (not fixed in Phase 1):**
 
