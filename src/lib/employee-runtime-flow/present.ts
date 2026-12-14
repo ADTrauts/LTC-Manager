@@ -333,12 +333,7 @@ function presentItemsFromCanonical(
           : "KEY_TIME"
       ) as EmployeeRuntimeMilestone["kind"];
       if (!RECORDABLE_MILESTONES.has(kind)) continue;
-      if (
-        statusKey !== "not_recorded" &&
-        statusKey !== "overdue" &&
-        statusKey !== "completed_late" &&
-        statusKey !== "due"
-      ) {
+      if (statusKey !== "not_recorded" && statusKey !== "overdue" && statusKey !== "due") {
         continue;
       }
       milestones.push({
@@ -454,6 +449,8 @@ function nextHref(
     return evidence.find((row) => row.id.endsWith(next.sourceId) || row.id === next.sourceId)?.href ?? null;
   }
   if (next.kind === "milestone" && next.spaceId) {
+    const point = flow.items.find((row) => row.ownerId === next.sourceId);
+    if (point?.acceptsCompletion === false) return null;
     return spaceHref(landingUnitId, next.spaceId);
   }
   if (next.spaceId) return spaceHref(landingUnitId, next.spaceId);

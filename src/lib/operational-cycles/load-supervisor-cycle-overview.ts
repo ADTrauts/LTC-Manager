@@ -9,6 +9,7 @@ import {
 } from "@/lib/operational-time";
 import { departmentAdminHref } from "@/lib/department-administration/admin-nav";
 import { prisma } from "@/lib/prisma";
+import { projectEstablishedKeyPoint, selectGoverningKeyPointTimings } from "@/lib/timeline";
 
 import {
   dietaryMealTimingUpgradeRequired,
@@ -20,7 +21,6 @@ import {
   localHhMmFromInstant,
 } from "./day-expectation";
 import {
-  describeKeyTimeStatus,
   summarizeKeyTimeGroups,
   type KeyTimeDayTiming,
   type KeyTimeGroupSummary,
@@ -40,7 +40,6 @@ import { pickTimingForMeal, timingOwnerUnitIds } from "./plan-day-expectations";
 import {
   detectRunModelProvenance,
   isCurrentPeriodModel,
-  timingsForPublishedKeyTimeCycles,
   type RunModelProvenance,
 } from "./present-run-operation";
 import {
@@ -458,10 +457,11 @@ export async function loadSupervisorCycleOverview(input: {
   );
 
   const nowLocal = localHhMmFromInstant(now, timezone);
-  const keyTimeTimings = timingsForPublishedKeyTimeCycles(
-    keyTimeMaterialized.timings,
+  const keyTimeTimings = selectGoverningKeyPointTimings({
     cycles,
-  );
+    timings: keyTimeMaterialized.timings,
+    serviceDate: operationalDateKey,
+  });
   const groupSummaries = summarizeKeyTimeGroups(keyTimeTimings);
   const byGroupId = new Map<string, KeyTimeDayTiming[]>();
   for (const timing of keyTimeTimings) {
@@ -473,15 +473,20 @@ export async function loadSupervisorCycleOverview(input: {
 
   const keyTimeGroups: SupervisorKeyTimeGroupCard[] = groupSummaries.map((summary) => {
     const groupKey = `${summary.cycleId}:${summary.keyTimeGroupId}:${summary.expectedToday}`;
-    const rooms = (byGroupId.get(groupKey) ?? []).map((timing) => {
-      const status = describeKeyTimeStatus({
-        configuredDueLocal: timing.configuredDueLocal,
-        adjustedDueLocal: timing.adjustedDueLocal,
-        actualDueLocal: timing.actualDueLocal,
+    const rooms = (byGroupId.get(groupKey) ?? []).flatMap((timing) => {
+      const cycle = cycles.find((row) => row.id === timing.cycleId);
+      const entry = projectEstablishedKeyPoint({
+        timing,
+        serviceDate: operationalDateKey,
+        todayKey,
+        timeZone: timezone,
         nowLocalHhMm: nowLocal,
-        occurrenceTracking: timing.occurrenceTracking,
+        departmentId: input.departmentId,
+        cycleStatus: cycle?.status ?? "PUBLISHED",
       });
-      return {
+      if (!entry) return [];
+      const writable = entry.mode === "operational" && entry.executionOpen;
+      return [{
         expectationId: timing.expectationId,
         spaceId: timing.spaceId,
         spaceName: timing.spaceName ?? timing.spaceId,
@@ -491,13 +496,11 @@ export async function loadSupervisorCycleOverview(input: {
         adjustedDueLocal: timing.adjustedDueLocal,
         expectedToday: timing.expectedToday,
         actualDueLocal: timing.actualDueLocal,
-        statusLabel: status.label,
-        statusKey: status.key,
-        canAdjust: Boolean(canAdjust && !timing.actualDueLocal),
-        canComplete: Boolean(
-          !timing.actualDueLocal && hasAtLeastRole(input.session.role as AppRole, "STAFF"),
-        ),
-      };
+        statusLabel: entry.ownerStatusLabel,
+        statusKey: entry.ownerStatus,
+        canAdjust: Boolean(canAdjust && writable && !timing.actualDueLocal),
+        canComplete: Boolean(entry.acceptsCompletion && hasAtLeastRole(input.session.role as AppRole, "STAFF")),
+      }];
     });
     rooms.sort((a, b) => a.spaceName.localeCompare(b.spaceName));
     return { ...summary, rooms };
@@ -505,15 +508,17 @@ export async function loadSupervisorCycleOverview(input: {
 
   let keyTimesOverdue = 0;
   for (const timing of keyTimeTimings) {
-    if (timing.actualDueLocal) continue;
-    const status = describeKeyTimeStatus({
-      configuredDueLocal: timing.configuredDueLocal,
-      adjustedDueLocal: timing.adjustedDueLocal,
-      actualDueLocal: timing.actualDueLocal,
+    const cycle = cycles.find((row) => row.id === timing.cycleId);
+    const entry = projectEstablishedKeyPoint({
+      timing,
+      serviceDate: operationalDateKey,
+      todayKey,
+      timeZone: timezone,
       nowLocalHhMm: nowLocal,
-      occurrenceTracking: timing.occurrenceTracking,
+      departmentId: input.departmentId,
+      cycleStatus: cycle?.status ?? "PUBLISHED",
     });
-    if (status.key === "overdue") keyTimesOverdue += 1;
+    if (entry?.ownerStatus === "overdue") keyTimesOverdue += 1;
   }
 
   return {

@@ -147,6 +147,12 @@ describe("date-effective Department Calendar comparison", () => {
     );
     assert.deepEqual(retail.ordinary.keyTimes, retail.alternative!.keyTimes);
     assert.equal(retail.ordinary.keyTimes[0].dueLocal, "12:40");
+    assert.equal(retail.ordinary.keyTimes[0].factKind, "forecast");
+    assert.equal(retail.ordinary.keyTimes[0].acceptsCompletion, false);
+    assert.equal(
+      retail.ordinary.keyTimes[0].forecastIdentity,
+      "forecast:key-point:2027-07-08:cooler-round:v1:retail:12:40",
+    );
     assert.equal(retail.alternative!.coverage.find((n) => n.roleKey === "runner")?.unitId, "food");
     assert.equal(resident.alternative, null);
     assert.deepEqual(

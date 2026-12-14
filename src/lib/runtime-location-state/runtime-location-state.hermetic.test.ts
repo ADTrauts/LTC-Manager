@@ -101,7 +101,7 @@ function timing(
     cycleLabel: partial.cycleLabel ?? "Tray Line Start",
     parentCycleLabel: "Breakfast",
     displayPath: "Breakfast → Tray Line Start",
-    keyTimeGroupId: partial.keyTimeGroupId ?? "g1",
+    keyTimeGroupId: partial.keyTimeGroupId ?? "g-tray",
     configuredDueLocal: partial.configuredDueLocal,
     adjustedDueLocal: partial.adjustedDueLocal ?? null,
     expectedToday: partial.expectedToday ?? partial.adjustedDueLocal ?? partial.configuredDueLocal,
@@ -871,7 +871,20 @@ test("milestones: Key Time statuses stay canonical; Servery events are legacy", 
         [
           "dept-1",
           runModel({
-            cycles: breakfastCycles("servery-a"),
+            cycles: [
+              ...breakfastCycles("servery-a"),
+              cycle({
+                id: "kt-upcoming",
+                stableKey: "second_round",
+                label: "Second Round",
+                nodeKind: "KEY_TIME",
+                parentStableKey: "breakfast",
+                startLocal: null,
+                endLocal: null,
+                spaceIds: ["servery-a"],
+                keyTimeGroups: [{ id: "g-tray", dueLocal: "08:30", spaceIds: ["servery-a"] }],
+              }),
+            ],
             timings: [
               timing({
                 spaceId: "servery-a",
@@ -1240,10 +1253,29 @@ test("coverage uses the published room template", () => {
 });
 
 test("off-date Key Points use the requested day for status and next event", () => {
-  const model = runModel({ cycles: [], timings: [
-    timing({ spaceId: "room", cycleStableKey: "early", configuredDueLocal: "00:00" }),
-    { ...timing({ spaceId: "room", cycleStableKey: "optional", configuredDueLocal: "23:59" }), occurrenceTracking: "OPTIONAL" },
-  ] });
+  const model = runModel({
+    cycles: [
+      cycle({
+        id: "early",
+        stableKey: "early",
+        nodeKind: "KEY_TIME",
+        spaceIds: ["room"],
+        keyTimeGroups: [{ id: "g-tray", dueLocal: "00:00", spaceIds: ["room"] }],
+      }),
+      cycle({
+        id: "optional",
+        stableKey: "optional",
+        nodeKind: "KEY_TIME",
+        occurrenceTracking: "OPTIONAL",
+        spaceIds: ["room"],
+        keyTimeGroups: [{ id: "g-tray", dueLocal: "23:59", spaceIds: ["room"] }],
+      }),
+    ],
+    timings: [
+      timing({ spaceId: "room", cycleStableKey: "early", configuredDueLocal: "00:00" }),
+      { ...timing({ spaceId: "room", cycleStableKey: "optional", configuredDueLocal: "23:59" }), occurrenceTracking: "OPTIONAL" },
+    ],
+  });
   const stateFor = (operationalDateKey: string) => composeRuntimeLocationStates(composeInput({
     spaces: [space({ spaceId: "room", departmentId: "dept-1" })],
     operationalDateKey,

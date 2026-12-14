@@ -22,7 +22,7 @@ A chat, a program log, or an older paragraph in those files does not override th
 Before writing the structural change:
 
 - Name the layer: Platform, Department Product, Marketplace item, Run, History, or Governance.
-- Use an engine that already exists. A second location tree, Cycle engine, Record engine, catalog, people model, home, notification engine, generic Work engine, or Location Function model is a miss. Notifications & Attention is the platform engine in [16](docs/product/16_NOTIFICATIONS_AND_ATTENTION.md). Departments configure policy. They do not own delivery. Shared time is `operational-time` + `scheduled-evaluation` only.
+- Use an engine that already exists. A second location tree, Cycle engine, Record engine, catalog, people model, home, notification engine, generic Work engine, or Location Function model is a miss. Notifications & Attention is the platform engine in [16](docs/product/16_NOTIFICATIONS_AND_ATTENTION.md). Departments configure policy. They do not own delivery. Shared time is `operational-time` plus `scheduled-evaluation`. The Timeline projection in `src/lib/timeline` composes those facts. It is not a second clock, scheduler, or task store.
 - A Department Product starts as DEVELOPMENT in `src/lib/department-products/registry.ts` and fills the blueprint first. It contributes Dashboard capabilities and does not ship dashboard UI.
 - Classify a new Department write in `src/lib/department-authority/write-manifest.ts`. A role check alone is not authority.
 - Do not add a capability environment switch. Do not change release status, price, or sellability as a side effect.

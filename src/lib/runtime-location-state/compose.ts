@@ -13,7 +13,6 @@ import {
 } from "@/lib/department-administration/location-program";
 import type { LogRequirement } from "@/lib/logs-architecture/types";
 import {
-  describeKeyTimeStatus,
   expectedKeyTimeToday,
   type KeyTimeDayTiming,
 } from "@/lib/operational-cycles/key-time-day-expectation";
@@ -28,6 +27,10 @@ import {
 } from "@/lib/operational-cycles/resolve-operational-cycle";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
+import {
+  projectEstablishedKeyPoint,
+  selectGoverningKeyPointTimings,
+} from "@/lib/timeline";
 import {
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
@@ -366,30 +369,39 @@ function includeDietaryMealMilestones(space: RuntimeSpaceIdentityRow): boolean {
 function composeMilestones(input: {
   model: RuntimePublishedRunModel | undefined;
   spaceId: string;
+  departmentId: string;
   includeServeryMilestones: boolean;
   todayKey: string;
   unitId: string | null;
   serveryEvents: readonly RuntimeServeryEventRow[];
 }): RuntimeMilestoneItem[] {
   const items: RuntimeMilestoneItem[] = [];
-  const timings = (input.model?.timings ?? []).filter((row) => row.spaceId === input.spaceId);
+  const serviceDate = input.model?.operationalDateKey ?? input.todayKey;
   const nowLocal = input.model?.nowLocalHhMm ?? "00:00";
+  const timings = selectGoverningKeyPointTimings({
+    cycles: input.model?.cycles ?? [],
+    timings: (input.model?.timings ?? []).filter((row) => row.spaceId === input.spaceId),
+    serviceDate,
+  });
+  const cycleById = new Map((input.model?.cycles ?? []).map((cycle) => [cycle.id, cycle] as const));
 
   for (const timing of timings) {
-    const occurrenceTracking = timing.occurrenceTracking ??
-      input.model?.cycles.find((cycle) => cycle.id === timing.cycleId)?.occurrenceTracking;
-    const expected = expectedKeyTimeToday(timing);
-    let statusKey = describeKeyTimeStatus({
-      occurrenceTracking,
-      configuredDueLocal: timing.configuredDueLocal,
-      adjustedDueLocal: timing.adjustedDueLocal,
-      actualDueLocal: timing.actualDueLocal,
+    const cycle = cycleById.get(timing.cycleId);
+    if (!cycle && (input.model?.cycles.length ?? 0) > 0) continue;
+    const entry = projectEstablishedKeyPoint({
+      timing: {
+        ...timing,
+        occurrenceTracking: timing.occurrenceTracking ?? cycle?.occurrenceTracking,
+      },
+      serviceDate,
+      todayKey: input.todayKey,
+      timeZone: input.model?.timezone ?? "UTC",
       nowLocalHhMm: nowLocal,
-    }).key;
-    if (input.model && expected && !timing.actualDueLocal && (occurrenceTracking ?? "REQUIRED") === "REQUIRED") {
-      if (input.model.operationalDateKey < input.todayKey) statusKey = "overdue";
-      if (input.model.operationalDateKey > input.todayKey) statusKey = timing.adjustedDueLocal ? "adjusted" : "upcoming";
-    }
+      departmentId: input.departmentId,
+      cycleStatus: cycle?.status ?? "PUBLISHED",
+    });
+    if (!entry || !entry.identity.occurrenceId) continue;
+    const expected = entry.timing.effectiveLocal ?? expectedKeyTimeToday(timing);
     items.push({
       kind: "KEY_TIME",
       label: timing.cycleLabel,
@@ -401,8 +413,18 @@ function composeMilestones(input: {
         actual: timing.actualDueLocal,
         recordedAt: timing.completedAt,
       },
-      statusKey,
+      statusKey: entry.ownerStatus as RuntimeMilestoneItem["statusKey"],
       canonical: true,
+      acceptsCompletion: entry.acceptsCompletion,
+      occurrence: {
+        expectationId: entry.identity.occurrenceId,
+        serviceDate: entry.identity.serviceDate,
+        cycleId: timing.cycleId,
+        cycleVersion: timing.cycleVersion,
+        keyTimeGroupId: timing.keyTimeGroupId,
+        departmentId: input.departmentId,
+        occurrenceKey: entry.identity.occurrenceKey,
+      },
     });
   }
 
@@ -667,6 +689,7 @@ export function composeRuntimeLocationStates(
         model,
         todayKey,
         spaceId: space.spaceId,
+        departmentId: space.departmentId,
         includeServeryMilestones: includeDietaryMealMilestones(space),
         unitId: space.unitId,
         serveryEvents: space.unitId

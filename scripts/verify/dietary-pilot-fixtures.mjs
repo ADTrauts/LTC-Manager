@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { prepareCanonicalOfflineFixture } from "./canonical-offline-fixtures.mjs";
+import { pilotTimeZone, prepareTimelineLunchFixture } from "./timeline-lunch-fixture.mjs";
 /**
  * Synthetic fixtures for Dietary V1 integrated pilot certification.
  * Disposable VERIFY_DATABASE_URL only. Never prints credentials.
@@ -114,6 +115,17 @@ async function main() {
       where: { displayName: "Terrace View Long Term Care" },
       select: { id: true, timezone: true, displayName: true },
     });
+    // The URL above has already passed assertDisposableDatabaseUrl. All roles,
+    // the fixture and the server must read the same synthetic facility clock.
+    const clock = process.env.DIETARY_PILOT_CLOCK;
+    const now = clock ? new Date(clock) : new Date();
+    if (Number.isNaN(now.getTime())) throw Error("DIETARY_PILOT_CLOCK is not a valid time");
+    const zone = pilotTimeZone(facility.timezone, now);
+    console.log(`dietary-pilot-fixtures: timezone ${zone}`);
+    if (zone !== facility.timezone) {
+      await db.facility.update({ where: { id: facility.id }, data: { timezone: zone } });
+      facility.timezone = zone;
+    }
     const dietary = await db.department.findFirstOrThrow({
       where: { facilityId: facility.id, key: "DIETARY", isActive: true },
       select: { id: true },
@@ -300,12 +312,18 @@ async function main() {
     }
 
     const canonical = await prepareCanonicalOfflineFixture(db, { facilityId: facility.id, departmentId: dietary.id, tag: "dietary", pin: "864205", extraKeyTimes: 1 });
+    const timelineLunch = await prepareTimelineLunchFixture(db, {
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      actorUserId: gm.id,
+    });
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
       JSON.stringify(
         {
           canonical,
+          timelineLunch,
           facilityId: facility.id,
           facilityName: facility.displayName,
           facilityTimezone: facility.timezone || "America/New_York",

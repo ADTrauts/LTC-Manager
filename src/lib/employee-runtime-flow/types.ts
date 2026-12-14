@@ -62,7 +62,12 @@ export type EmployeeRuntimeEvidenceItem = {
   spaceId: string;
   productState: LogRequirementProductState;
   category: EmployeeEvidenceCategory;
-  window: { start: string | null; end: string | null };
+  window: {
+    start: string | null;
+    end: string | null;
+    startsAt?: Date | null;
+    endsAt?: Date | null;
+  };
   recordId: string | null;
   href: string | null;
   catalogStableKey: string | null;
@@ -80,6 +85,16 @@ export type EmployeeRuntimeMilestone = {
   adjustedLocal?: string | null;
   actualLocal?: string | null;
   href?: string | null;
+  /** Facility service date for this occurrence. Required to keep identity across days. */
+  serviceDate?: string | null;
+  /** OperationalCycleKeyTimeDayExpectation id when the row exists. */
+  expectationId?: string | null;
+  /** Dated Timeline key. Absent on legacy servery milestones. */
+  occurrenceKey?: string | null;
+  /** Effective instant on the service date. Null when the owner supplied no time. */
+  effectiveAt?: Date | null;
+  /** False for an informational Key Point. Absent on legacy servery milestones. */
+  acceptsCompletion?: boolean;
 };
 
 export type EmployeeRuntimeIssue = {
@@ -111,6 +126,8 @@ export type EmployeeRuntimeNextAction = {
 };
 
 export type EmployeeRuntimeLocationNext = {
+  /** Dated Key Point source, when the next event comes from a Key Point. */
+  keyPointSourceId?: string;
   spaceId: string;
   label: string;
   at: Date;

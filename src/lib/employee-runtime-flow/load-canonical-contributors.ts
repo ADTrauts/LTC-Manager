@@ -59,6 +59,7 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
       assetId: true,
       pmOccurrenceId: true,
       workOrderKind: true,
+      priority: true,
     },
     orderBy: [{ dueAt: "asc" }, { requestedAt: "asc" }],
   });
@@ -74,6 +75,7 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
     assetId: row.assetId,
     pmOccurrenceId: row.pmOccurrenceId,
     workOrderKind: row.workOrderKind,
+    priority: row.priority,
   }));
 }
 

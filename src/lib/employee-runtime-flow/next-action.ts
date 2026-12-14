@@ -1,11 +1,12 @@
 /**
  * One shared employee next-action resolver.
  * Prefers canonical JobFlowItem attention/ownerKind when items are present.
- * Priority is owner-derived attention — no invented score or overdue.
+ * Priority is owner-derived attention, then explicit domain priority, then earliest effective instant.
  */
 
 
 import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
+import { compareTimelineActionOrder } from "@/lib/timeline";
 
 import type { JobFlowItem } from "./job-flow-item";
 import type {
@@ -25,17 +26,31 @@ const ACTIONABLE_OWNER_KINDS = new Set([
   "OPERATING_RHYTHM_KEY_POINT",
 ]);
 
-function isActionableItem(item: JobFlowItem): boolean {
+function isElapsedUpcomingKeyPoint(item: JobFlowItem, evaluatedAt: Date | null): boolean {
+  if (item.ownerKind !== "OPERATING_RHYTHM_KEY_POINT" || item.attention !== "upcoming") return false;
+  if (!evaluatedAt) return false;
+  const instant = item.time.dueAt ?? item.time.windowStartsAt;
+  if (!instant) return false;
+  return instant.getTime() < evaluatedAt.getTime();
+}
+
+function isActionableItem(item: JobFlowItem, evaluatedAt: Date | null): boolean {
   if (!ACTIONABLE_OWNER_KINDS.has(item.ownerKind)) return false;
   if (item.attention === "completed" || item.attention === "not_applicable") return false;
   if (item.attention === "informational") return false;
+  if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.acceptsCompletion === false) return false;
+  if (isElapsedUpcomingKeyPoint(item, evaluatedAt)) return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
-    // NONE/OPTIONAL tracking never surfaces as overdue; only owner due/attention bands.
+    // An ordinary upcoming Key Point is eligible on the same terms as an adjusted one.
+    // An elapsed NONE or OPTIONAL marker is not overdue and does not take the next slot.
     return (
       item.attention === "needs_attention" ||
       item.attention === "due_now" ||
       (item.attention === "upcoming" &&
-        (item.ownerState === "not_recorded" || item.ownerState === "due" || item.ownerState === "adjusted"))
+        (item.ownerState === "upcoming" ||
+          item.ownerState === "adjusted" ||
+          item.ownerState === "not_recorded" ||
+          item.ownerState === "due"))
     );
   }
   return true;
@@ -82,18 +97,26 @@ function itemAction(item: JobFlowItem, band: "overdue" | "due" | "upcoming"): Em
 function pickItem(
   items: readonly JobFlowItem[],
   attentions: readonly JobFlowItem["attention"][],
+  evaluatedAt: Date | null,
 ): JobFlowItem | null {
   const matches = items.filter(
-    (row) => isActionableItem(row) && attentions.includes(row.attention),
+    (row) => isActionableItem(row, evaluatedAt) && attentions.includes(row.attention),
   );
   if (matches.length === 0) return null;
-  return [...matches].sort((a, b) => {
-    const label = a.label.localeCompare(b.label);
-    if (label !== 0) return label;
-    const kind = a.ownerKind.localeCompare(b.ownerKind);
-    if (kind !== 0) return kind;
-    return a.ownerId.localeCompare(b.ownerId);
-  })[0]!;
+  return [...matches].sort((a, b) =>
+    compareTimelineActionOrder(
+      {
+        domainPriorityRank: a.domainPriorityRank,
+        effectiveInstant: a.time.dueAt ?? a.time.windowStartsAt,
+        stableId: `${a.ownerKind}:${a.ownerId}`,
+      },
+      {
+        domainPriorityRank: b.domainPriorityRank,
+        effectiveInstant: b.time.dueAt ?? b.time.windowStartsAt,
+        stableId: `${b.ownerKind}:${b.ownerId}`,
+      },
+    ),
+  )[0]!;
 }
 
 function resolveFromItems(input: {
@@ -101,14 +124,16 @@ function resolveFromItems(input: {
   currentAssignment: JobFlowAssignmentSnapshot | null;
   upcomingAssignment: JobFlowAssignmentSnapshot | null;
   locationNext: EmployeeRuntimeLocationNext | null;
+  evaluatedAt?: Date | null;
 }): EmployeeRuntimeNextAction {
-  const needsAttention = pickItem(input.items, ["needs_attention"]);
+  const evaluatedAt = input.evaluatedAt ?? null;
+  const needsAttention = pickItem(input.items, ["needs_attention"], evaluatedAt);
   if (needsAttention) {
     const band = needsAttention.ownerKind === "RECORD_REQUIREMENT" ? "overdue" : "due";
     return itemAction(needsAttention, band);
   }
 
-  const dueNow = pickItem(input.items, ["due_now"]);
+  const dueNow = pickItem(input.items, ["due_now"], evaluatedAt);
   if (dueNow) return itemAction(dueNow, "due");
 
   if (!input.currentAssignment && input.upcomingAssignment) {
@@ -120,10 +145,18 @@ function resolveFromItems(input: {
     };
   }
 
-  const upcoming = pickItem(input.items, ["upcoming"]);
+  const upcoming = pickItem(input.items, ["upcoming"], evaluatedAt);
   if (upcoming) return itemAction(upcoming, "upcoming");
 
   if (input.locationNext) {
+    // A room event can supply context even when the employee has nothing to do.
+    const pointId = input.locationNext.keyPointSourceId;
+    if (pointId) {
+      const point = input.items.find(
+        (item) => item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.ownerId === pointId,
+      );
+      if (point && !isActionableItem(point, evaluatedAt)) return none();
+    }
     return {
       kind: "location_next",
       label: input.locationNext.label,
@@ -140,6 +173,8 @@ export function resolveEmployeeNextAction(input: {
   currentAssignment: JobFlowAssignmentSnapshot | null;
   upcomingAssignment: JobFlowAssignmentSnapshot | null;
   locationNext: EmployeeRuntimeLocationNext | null;
+  /** The same instant Runtime Location State uses for the next event. */
+  evaluatedAt?: Date | null;
 }): EmployeeRuntimeNextAction {
   return resolveFromItems(input);
 }

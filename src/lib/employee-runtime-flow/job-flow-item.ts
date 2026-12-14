@@ -7,6 +7,13 @@
  */
 
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
+import {
+  compareTimelineActionOrder,
+  establishedKeyPointOccurrenceKey,
+  isKeyPointExecutionClosed,
+  keyPointReviewRequired,
+  workOrderPriorityRank,
+} from "@/lib/timeline";
 
 import type {
   EmployeeRuntimeEvidenceItem,
@@ -64,6 +71,15 @@ export type JobFlowItem = {
   attention: JobFlowItemAttention;
   label: string;
   href: string | null;
+  /** Lower is more urgent. Absent shares the routine rank at selection time. */
+  domainPriorityRank?: number | null;
+  /** Late completion stays reviewable after execution closes. */
+  reviewRequired?: boolean;
+  /**
+   * Key Point completion offer from the Timeline entry.
+   * Absent means the owner did not say. NONE is false and is not employee work.
+   */
+  acceptsCompletion?: boolean;
 };
 
 /** Assigned Plant Repair row already scoped by the loader (fail-closed). */
@@ -79,6 +95,8 @@ export type JobFlowWorkOrderSource = {
   /** When set, this WO is the actionable owner for that PM occurrence. */
   pmOccurrenceId: string | null;
   workOrderKind: string;
+  /** Stored Repair priority. Absent shares the routine rank. */
+  priority?: string | null;
 };
 
 export type JobFlowAssignmentExceptionSource = {
@@ -150,9 +168,9 @@ export function jobFlowItemFromHarborEvidence(row: EmployeeRuntimeEvidenceItem):
       assetId: null,
     },
     time: {
-      windowStartsAt: null,
-      windowEndsAt: null,
-      dueAt: null,
+      windowStartsAt: row.window.startsAt ?? null,
+      windowEndsAt: row.window.endsAt ?? null,
+      dueAt: row.window.endsAt ?? row.window.startsAt ?? null,
       windowStartLocal: row.window.start,
       windowEndLocal: row.window.end,
     },
@@ -215,9 +233,9 @@ export function jobFlowItemsFromTemplateEvidence(
 }
 
 function milestoneAttention(statusKey: string): JobFlowItemAttention {
+  if (isKeyPointExecutionClosed(statusKey)) return "completed";
   switch (statusKey) {
     case "overdue":
-    case "completed_late":
       return "needs_attention";
     case "due":
     case "not_recorded":
@@ -225,11 +243,21 @@ function milestoneAttention(statusKey: string): JobFlowItemAttention {
     case "upcoming":
     case "adjusted":
       return "upcoming";
-    case "completed_on_time":
-      return "completed";
     default:
       return "informational";
   }
+}
+
+function milestoneOwnerId(row: EmployeeRuntimeMilestone): string {
+  const cycleKey = row.cycleStableKey?.trim() || "legacy";
+  if (row.expectationId && row.serviceDate) {
+    return establishedKeyPointOccurrenceKey({
+      serviceDate: row.serviceDate,
+      expectationId: row.expectationId,
+    });
+  }
+  if (row.serviceDate) return `${row.serviceDate}:${row.spaceId}:${cycleKey}:${row.kind}`;
+  return `${row.spaceId}:${cycleKey}:${row.kind}`;
 }
 
 /**
@@ -237,19 +265,18 @@ function milestoneAttention(statusKey: string): JobFlowItemAttention {
  * Owner state / attention still reflect the domain statusKey.
  */
 export function jobFlowItemFromMilestone(row: EmployeeRuntimeMilestone): JobFlowItem {
-  const cycleKey = row.cycleStableKey?.trim() || "legacy";
   return {
     ownerKind: "OPERATING_RHYTHM_KEY_POINT",
-    ownerId: `${row.spaceId}:${cycleKey}:${row.kind}`,
+    ownerId: milestoneOwnerId(row),
     place: {
       unitId: null,
       spaceId: row.spaceId,
       assetId: null,
     },
     time: {
-      windowStartsAt: null,
+      windowStartsAt: row.effectiveAt ?? null,
       windowEndsAt: null,
-      dueAt: null,
+      dueAt: row.effectiveAt ?? null,
       windowStartLocal: row.expectedLocal ?? row.adjustedLocal ?? null,
       windowEndLocal: null,
     },
@@ -257,6 +284,8 @@ export function jobFlowItemFromMilestone(row: EmployeeRuntimeMilestone): JobFlow
     attention: milestoneAttention(row.statusKey),
     label: row.label,
     href: row.href ?? null,
+    reviewRequired: keyPointReviewRequired(row.statusKey),
+    acceptsCompletion: row.acceptsCompletion,
   };
 }
 
@@ -305,6 +334,7 @@ export function jobFlowItemFromWorkOrder(row: JobFlowWorkOrderSource): JobFlowIt
     attention: workOrderAttention(row.status),
     label: row.title.trim() || row.repairCode,
     href: `/repairs/${row.id}`,
+    domainPriorityRank: workOrderPriorityRank(row.priority),
   };
 }
 
@@ -417,12 +447,18 @@ export function sortJobFlowItems(items: readonly JobFlowItem[]): JobFlowItem[] {
   return [...items].sort((a, b) => {
     const band = ATTENTION_ORDER[a.attention] - ATTENTION_ORDER[b.attention];
     if (band !== 0) return band;
-    const aDue = a.time.dueAt?.getTime() ?? Number.POSITIVE_INFINITY;
-    const bDue = b.time.dueAt?.getTime() ?? Number.POSITIVE_INFINITY;
-    if (aDue !== bDue) return aDue - bDue;
-    const kind = a.ownerKind.localeCompare(b.ownerKind);
-    if (kind !== 0) return kind;
-    return a.ownerId.localeCompare(b.ownerId);
+    return compareTimelineActionOrder(
+      {
+        domainPriorityRank: a.domainPriorityRank,
+        effectiveInstant: a.time.dueAt ?? a.time.windowStartsAt,
+        stableId: `${a.ownerKind}:${a.ownerId}`,
+      },
+      {
+        domainPriorityRank: b.domainPriorityRank,
+        effectiveInstant: b.time.dueAt ?? b.time.windowStartsAt,
+        stableId: `${b.ownerKind}:${b.ownerId}`,
+      },
+    );
   });
 }
 

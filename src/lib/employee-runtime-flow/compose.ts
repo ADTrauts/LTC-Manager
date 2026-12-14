@@ -5,6 +5,7 @@
 
 import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
+import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import type {
   RuntimeLocationSpaceRef,
   RuntimeLocationState,
@@ -135,11 +136,19 @@ function collectMilestones(states: readonly RuntimeLocationState[]): EmployeeRun
   const seen = new Set<string>();
   for (const state of states) {
     const spaceId = state.identity.location.spaceId;
+    const serviceDate = state.asOf?.operationalDateKey ?? null;
+    const timeZone = state.asOf?.timezone ?? null;
     for (const item of state.milestones.items) {
       const cycleKey = item.cycleStableKey?.trim() || "legacy";
-      const dedupeKey = `${spaceId}:${cycleKey}:${item.kind}`;
+      const occurrenceKey = item.occurrence?.occurrenceKey ?? null;
+      const dedupeKey = occurrenceKey ?? `${serviceDate ?? ""}:${spaceId}:${cycleKey}:${item.kind}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
+      const local = item.timing.expectedToday ?? item.timing.adjusted ?? item.timing.configured;
+      const effectiveAt =
+        local && serviceDate && timeZone
+          ? parseFacilityLocalScheduledStartOnDate(local, serviceDate, timeZone)
+          : null;
       rows.push({
         spaceId,
         spaceName: state.identity.displayName,
@@ -151,6 +160,11 @@ function collectMilestones(states: readonly RuntimeLocationState[]): EmployeeRun
         adjustedLocal: item.timing.adjusted,
         actualLocal: item.timing.actual,
         href: null,
+        serviceDate: item.occurrence?.serviceDate ?? serviceDate,
+        expectationId: item.occurrence?.expectationId ?? null,
+        occurrenceKey,
+        effectiveAt,
+        acceptsCompletion: item.acceptsCompletion,
       });
     }
   }
@@ -187,6 +201,7 @@ function earliestLocationNext(
         spaceId: state.identity.location.spaceId,
         label: state.next.label,
         at: state.next.at,
+        ...(state.next.kind === "key_time" ? { keyPointSourceId: state.next.sourceId } : {}),
       };
     }
   }
@@ -270,6 +285,7 @@ export function composeEmployeeRuntimeFlow(
     currentAssignment: input.currentAssignment,
     upcomingAssignment: input.upcomingAssignment,
     locationNext,
+    evaluatedAt: states.find((state) => state.asOf?.now)?.asOf.now ?? null,
   });
 
   return {

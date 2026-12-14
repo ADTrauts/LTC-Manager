@@ -159,12 +159,14 @@ Documented Phase 0 graceful-degradation evidence lives in the [Temporal Audit](.
 | `src/lib/operational-time` | Facility timezone, civil service date, local wall-clock ↔ UTC |
 | Domain owners | Rhythm windows, Shift/Assignment, Coverage periods, Records due windows, WO deadlines, PM recurrence |
 | `src/lib/scheduled-evaluation` | Asks domains whether time passing changed a fact; does not own the fact |
-| Future unified timeline | **Projection** of domain facts — Approved target, not a truth store |
-| Future calendar | **Consumer** of that projection — not an alternative scheduler |
+| `src/lib/timeline` | **Projection** of domain facts. Implemented December 14, 2026 for Key Point identity, execution versus review, and shared ordering. Not a truth store |
+| Calendar, Dashboard, Runtime Location State, Job Flow | **Consumers** of that projection. Calendar preview stays a read-only forecast. The full Calendar experience remains a later phase |
 
 Preserve domain-specific recurrence. Do not add a second global operational clock.
 
-**Implemented with gaps:** Scheduled Evaluation evaluators exist; `/api/internal/scheduled-evaluation` exists; **`vercel.json` does not register that path** at audited HEAD. Production clock remains inactive until a later host authorization. Web Push sending stays off.
+**December 14, 2026.** The product owner adopted Timeline as the name of this projection and authorized the first shared integration. Records, Coverage, maintenance, and Notifications still apply their own status rules until a later phase reads the same projection. CAL-05 controlled activation stays on its own branch until that review. See [Timeline](../timeline/README.md).
+
+**Implemented with gaps:** Scheduled Evaluation evaluators exist; `/api/internal/scheduled-evaluation` exists. At the November 8, 2026 audit, `vercel.json` did not register that path. As of December 14, 2026, `vercel.json` registers it every five minutes. This Timeline phase does not add another registration. Web Push sending stays off.
 
 **Phase 3 implementation findings (not fixed in Phase 1):**
 

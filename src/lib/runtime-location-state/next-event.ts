@@ -75,7 +75,12 @@ export function deriveRuntimeNextEvent(
       milestone.timing.adjusted ??
       milestone.timing.configured;
     const at = localToDate(local, operationalDateKey, timezone);
-    const next = candidate("key_time", at, milestone.label, milestone.label);
+    const next = candidate(
+      "key_time",
+      at,
+      milestone.label,
+      milestone.occurrence?.occurrenceKey ?? milestone.label,
+    );
     if (next) candidates.push(next);
   }
 

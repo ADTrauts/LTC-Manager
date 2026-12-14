@@ -11,7 +11,7 @@ Reviewed against canonical `main` at `9477ec0c0c103076935c4347978ac59e9207860c`,
 | SUPERSEDED | Instructions conflict with a newer accepted contract |
 | ARCHIVE CANDIDATE | Retain for reference and exclude from normal implementation navigation |
 
-Accepted targets are also embedded within current documents. The optional Role Job Flow composition and unified temporal projection described in [01B](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md), and Marketplace distribution of Rhythm starters and Menu templates in the [Product contract](product/13_DEPARTMENT_PRODUCT.md), are **APPROVED TARGET** sections. Their parent files also carry current policy. Historical project plans and EVS proposals do not acquire approved status from this inventory.
+Accepted targets are also embedded within current documents. Optional Role Job Flow composition in [01B](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md), and Marketplace distribution of Rhythm starters and Menu templates in the [Product contract](product/13_DEPARTMENT_PRODUCT.md), remain **APPROVED TARGET** sections. The Timeline projection is **CURRENT WITH GAPS** as of December 14, 2026: Key Point identity and employee ordering are implemented; other owners still apply their own status rules. See [Timeline](timeline/README.md). Parent files also carry current policy. Historical project plans and EVS proposals do not acquire approved status from this inventory.
 
 ## Replacements for superseded guidance
 
@@ -665,6 +665,17 @@ The [Harbor v1 closeout](console/HARBOR_CONSOLE_V1_CLOSEOUT.md) is **CURRENT** f
 | [PARTNER_USER_ASSIGNMENT_PHASE_2C1_2026-10-08.md](security/PARTNER_USER_ASSIGNMENT_PHASE_2C1_2026-10-08.md) | HISTORICAL |
 | [RUNTIME_HARDENING_PHASE_3_2026-08-04.md](security/RUNTIME_HARDENING_PHASE_3_2026-08-04.md) | HISTORICAL |
 | [USER_EMPLOYEE_IDENTITY_LINK_PHASE_2E2_2026-10-10.md](security/USER_EMPLOYEE_IDENTITY_LINK_PHASE_2E2_2026-10-10.md) | HISTORICAL |
+
+### timeline (4)
+
+Added December 14, 2026. These files are CURRENT for the shared projection. They do not authorize the visual redesign or CAL-05 activation.
+
+| File | Status |
+| --- | --- |
+| [ARCHITECTURE.md](timeline/ARCHITECTURE.md) | CURRENT WITH GAPS |
+| [CONSUMERS.md](timeline/CONSUMERS.md) | CURRENT |
+| [PHASE_TRACKER.md](timeline/PHASE_TRACKER.md) | CURRENT |
+| [README.md](timeline/README.md) | CURRENT |
 
 ### Top level (8)
 

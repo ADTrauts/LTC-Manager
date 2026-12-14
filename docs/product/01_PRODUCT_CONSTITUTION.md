@@ -56,8 +56,8 @@ Use the [Phase 1 four-state vocabulary](./01B_PHASE_1_ARCHITECTURE_CONTRACTS_AME
 | State | Meaning here |
 |-------|----------------|
 | **Implemented and verified** | Food and Nutrition, Environmental Services, and Facility Plant Operations V1 as customer-visible AVAILABLE Products; Facility tree + responsibility; Operational Cycles; Records Catalog chain (when Canonical Logs are on); shared Assets and repairs; Shift / Assignment / Coverage core paths |
-| **Implemented with gaps** | Notifications & Attention (evaluators live; production Scheduled Evaluation cron not in `vercel.json`; Web Push off); Job Flow composes canonical contributors; progressive configuration and historical detail vary by surface |
-| **Approved target** | Unified operational timeline projection; optional Role Job Flows; Marketplace kinds beyond Records forms (without Work presets) |
+| **Implemented with gaps** | Notifications & Attention (evaluators live; `/api/internal/scheduled-evaluation` is registered in `vercel.json` every five minutes; Web Push off); Job Flow composes canonical contributors; progressive configuration and historical detail vary by surface; Timeline projection for Key Point identity, Calendar forecast identity, Dashboard group identity, and employee next-action ordering. Records, Coverage, maintenance, and Notifications still apply their own status rules |
+| **Approved target** | Optional Role Job Flows; Marketplace kinds beyond Records forms (without Work presets); the full Calendar experience and employee event authoring |
 | **Retired** | Generic Work, Location Function / profile / archetype and Department Job Role. Historical systems are listed in the [documentation status register](../DOCUMENTATION_STATUS.md) |
 | **In development** | No Department Product currently sits in DEVELOPMENT. |
 

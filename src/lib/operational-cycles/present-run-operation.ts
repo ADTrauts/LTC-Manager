@@ -3,6 +3,15 @@
  * Does not invent meal-service copy. Legacy meal banners stay on the legacy path.
  */
 
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import {
+  governingKeyTimeCycles,
+  keyPointGroupOccurrenceKey,
+  projectEstablishedKeyPoint,
+  resolveOperationalKeyPointStatus,
+  selectGoverningKeyPointTimings,
+} from "@/lib/timeline";
+
 import { formatCycleWindow } from "./cycle-display";
 import {
   buildCyclesByStableKey,
@@ -140,6 +149,8 @@ export type RunDepartmentKeyTimeSummary = {
   completed: number;
   total: number;
   overdue: number;
+  /** Dated group identity. The visible label is not this key. */
+  occurrenceKey?: string;
 };
 
 export type RunDepartmentOperationPresentation = {
@@ -175,41 +186,22 @@ export function publishedKeyTimeCycleIds(
   );
 }
 
+/** Key Point rows for the governing version. A superseded retired sibling is excluded. */
 export function timingsForPublishedKeyTimeCycles(
   timings: readonly KeyTimeDayTiming[],
   cycles: readonly OperationalCycleDefinition[],
+  serviceDate?: string,
 ): KeyTimeDayTiming[] {
-  const byId = new Map(
-    cycles
-      .filter(
-        (cycle) =>
-          cycle.nodeKind === "KEY_TIME" &&
-          (cycle.status === "PUBLISHED" || cycle.status === "RETIRED"),
-      )
-      .map((cycle) => [cycle.id, cycle] as const),
-  );
-  return timings.filter((row) => {
-    const cycle = byId.get(row.cycleId);
-    if (!cycle) return false;
-    const group = cycle.keyTimeGroups.find((item) => item.id === row.keyTimeGroupId);
-    if (!group) return false;
-    return group.spaceIds.includes(row.spaceId);
-  });
+  return selectGoverningKeyPointTimings({ cycles, timings, serviceDate });
 }
 
-/** Current-day Key Time rows for governing PUBLISHED versions only (excludes superseded RETIRED). */
+/** Current-day Key Point rows for the governing version (excludes a superseded retired sibling). */
 export function currentPublishedKeyTimeTimings(
   cycles: readonly OperationalCycleDefinition[],
   timings: readonly KeyTimeDayTiming[],
+  serviceDate?: string,
 ): KeyTimeDayTiming[] {
-  const publishedIds = new Set(
-    cycles
-      .filter((cycle) => cycle.nodeKind === "KEY_TIME" && cycle.status === "PUBLISHED")
-      .map((cycle) => cycle.id),
-  );
-  return timingsForPublishedKeyTimeCycles(timings, cycles).filter((row) =>
-    publishedIds.has(row.cycleId),
-  );
+  return selectGoverningKeyPointTimings({ cycles, timings, serviceDate });
 }
 
 export type CurrentDayKeyTimeGroupSummary = {
@@ -222,6 +214,8 @@ export type CurrentDayKeyTimeGroupSummary = {
   total: number;
   overdue: number;
   missingSpaceIds: string[];
+  /** Dated group identity. Absent when the caller did not supply a service date. */
+  occurrenceKey?: string;
 };
 
 /**
@@ -243,13 +237,40 @@ export function selectCurrentDayKeyTimeGroups(
   timings: readonly KeyTimeDayTiming[],
   nowLocalHhMm: string,
   spaceIdFilter?: ReadonlySet<string>,
+  serviceDate?: string,
+  todayKey?: string,
 ): CurrentDayKeyTimeGroupSummary[] {
-  const currentTimings = currentPublishedKeyTimeTimings(cycles, timings);
-  const published = cycles.filter((cycle) => cycle.status === "PUBLISHED");
+  const currentTimings = selectGoverningKeyPointTimings({ cycles, timings, serviceDate });
+  const governing = governingKeyTimeCycles(cycles, serviceDate);
   const summaries: CurrentDayKeyTimeGroupSummary[] = [];
 
-  for (const cycle of published) {
-    if (cycle.nodeKind !== "KEY_TIME") continue;
+  const pointStatus = (row: {
+    configuredDueLocal: string;
+    adjustedDueLocal?: string | null;
+    actualDueLocal?: string | null;
+    occurrenceTracking?: KeyTimeDayTiming["occurrenceTracking"];
+  }) => {
+    if (serviceDate && todayKey) {
+      return resolveOperationalKeyPointStatus({
+        configuredDueLocal: row.configuredDueLocal,
+        adjustedDueLocal: row.adjustedDueLocal,
+        actualDueLocal: row.actualDueLocal,
+        nowLocalHhMm,
+        occurrenceTracking: row.occurrenceTracking,
+        serviceDate,
+        todayKey,
+      });
+    }
+    return describeKeyTimeStatus({
+      configuredDueLocal: row.configuredDueLocal,
+      adjustedDueLocal: row.adjustedDueLocal,
+      actualDueLocal: row.actualDueLocal,
+      nowLocalHhMm,
+      occurrenceTracking: row.occurrenceTracking,
+    });
+  };
+
+  for (const cycle of governing) {
     for (const group of cycle.keyTimeGroups) {
       if (!group.id) continue;
       const configuredDueLocal = group.dueLocal?.trim() ?? "";
@@ -275,11 +296,10 @@ export function selectCurrentDayKeyTimeGroups(
         const row = bySpace.get(spaceId);
         if (!row) {
           missingSpaceIds.push(spaceId);
-          const missingStatus = describeKeyTimeStatus({
+          const missingStatus = pointStatus({
             configuredDueLocal,
             adjustedDueLocal: null,
             actualDueLocal: null,
-            nowLocalHhMm,
             occurrenceTracking: cycle.occurrenceTracking,
           });
           if (missingStatus.key === "overdue") overdue += 1;
@@ -289,12 +309,11 @@ export function selectCurrentDayKeyTimeGroups(
           completed += 1;
           continue;
         }
-        const status = describeKeyTimeStatus({
+        const status = pointStatus({
           configuredDueLocal: row.configuredDueLocal,
           adjustedDueLocal: row.adjustedDueLocal,
           actualDueLocal: row.actualDueLocal,
-          nowLocalHhMm,
-          occurrenceTracking: cycle.occurrenceTracking,
+          occurrenceTracking: row.occurrenceTracking ?? cycle.occurrenceTracking,
         });
         if (status.key === "overdue") overdue += 1;
       }
@@ -309,6 +328,15 @@ export function selectCurrentDayKeyTimeGroups(
         total: membership.length,
         overdue,
         missingSpaceIds,
+        ...(serviceDate && group.id
+          ? {
+              occurrenceKey: keyPointGroupOccurrenceKey({
+                serviceDate,
+                cycleId: cycle.id,
+                keyTimeGroupId: group.id,
+              }),
+            }
+          : {}),
       });
     }
   }
@@ -410,32 +438,40 @@ function keyTimeLabel(timing: KeyTimeDayTiming): string {
   return timing.cycleLabel;
 }
 
-function presentKeyTimeView(
-  timing: KeyTimeDayTiming,
-  nowLocalHhMm: string,
-  canAdjust: boolean,
-  canComplete: boolean,
-): RunLocationKeyTimeView {
-  const status = describeKeyTimeStatus({
-    configuredDueLocal: timing.configuredDueLocal,
-    adjustedDueLocal: timing.adjustedDueLocal,
-    actualDueLocal: timing.actualDueLocal,
-    nowLocalHhMm,
-    occurrenceTracking: timing.occurrenceTracking,
+function presentKeyTimeView(input: {
+  timing: KeyTimeDayTiming;
+  nowLocalHhMm: string;
+  canAdjust: boolean;
+  canComplete: boolean;
+  serviceDate: string;
+  todayKey: string;
+  timeZone: string;
+  cycleStatus: string;
+}): RunLocationKeyTimeView | null {
+  const entry = projectEstablishedKeyPoint({
+    timing: input.timing,
+    serviceDate: input.serviceDate,
+    todayKey: input.todayKey,
+    timeZone: input.timeZone,
+    nowLocalHhMm: input.nowLocalHhMm,
+    departmentId: null,
+    cycleStatus: input.cycleStatus,
   });
+  if (!entry) return null;
+  const writable = entry.mode === "operational" && entry.executionOpen;
   return {
-    expectationId: timing.expectationId,
-    label: keyTimeLabel(timing),
-    dueLabel: formatClock12(timing.expectedToday) ?? timing.expectedToday,
-    configuredLabel: formatClock12(timing.configuredDueLocal) ?? timing.configuredDueLocal,
-    expectedTodayLabel: formatClock12(timing.expectedToday) ?? timing.expectedToday,
-    actualLabel: timing.actualDueLocal
-      ? (formatClock12(timing.actualDueLocal) ?? timing.actualDueLocal)
+    expectationId: input.timing.expectationId,
+    label: keyTimeLabel(input.timing),
+    dueLabel: formatClock12(input.timing.expectedToday) ?? input.timing.expectedToday,
+    configuredLabel: formatClock12(input.timing.configuredDueLocal) ?? input.timing.configuredDueLocal,
+    expectedTodayLabel: formatClock12(input.timing.expectedToday) ?? input.timing.expectedToday,
+    actualLabel: input.timing.actualDueLocal
+      ? (formatClock12(input.timing.actualDueLocal) ?? input.timing.actualDueLocal)
       : null,
-    statusKey: status.key,
-    statusLabel: status.label,
-    canAdjust: canAdjust && !timing.actualDueLocal,
-    canComplete: canComplete && !timing.actualDueLocal,
+    statusKey: entry.ownerStatus as KeyTimeStatusKey,
+    statusLabel: entry.ownerStatusLabel,
+    canAdjust: input.canAdjust && writable && !input.timing.actualDueLocal,
+    canComplete: input.canComplete && entry.acceptsCompletion,
   };
 }
 
@@ -502,9 +538,13 @@ export function presentLocationRunOperation(input: {
   canAdjust?: boolean;
   canComplete?: boolean;
 }): RunLocationOperationPresentation {
-  const scopedTimings = timingsForPublishedKeyTimeCycles(input.timings, input.cycles).filter(
-    (row) => row.spaceId === input.spaceId,
-  );
+  const todayKey = toServiceDateKey(getFacilityServiceDate(input.facilityTimezone, input.now));
+  const cycleStatus = new Map(input.cycles.map((cycle) => [cycle.id, cycle.status] as const));
+  const scopedTimings = selectGoverningKeyPointTimings({
+    cycles: input.cycles,
+    timings: input.timings,
+    serviceDate: input.operationalDateKey,
+  }).filter((row) => row.spaceId === input.spaceId);
   const provenance = detectRunModelProvenance(input.cycles, input.timings);
   const context = resolveOperationalCycle({
     cycles: input.cycles,
@@ -539,14 +579,21 @@ export function presentLocationRunOperation(input: {
     };
   }
 
-  const keyTimes = scopedTimings.map((timing) =>
-    presentKeyTimeView(
+  const keyTimes = scopedTimings.flatMap((timing) => {
+    const status = cycleStatus.get(timing.cycleId);
+    if (!status && input.cycles.length > 0) return [];
+    const view = presentKeyTimeView({
       timing,
-      input.nowLocalHhMm,
-      input.canAdjust === true,
-      input.canComplete === true,
-    ),
-  );
+      nowLocalHhMm: input.nowLocalHhMm,
+      canAdjust: input.canAdjust === true,
+      canComplete: input.canComplete === true,
+      serviceDate: input.operationalDateKey,
+      todayKey,
+      timeZone: input.facilityTimezone,
+      cycleStatus: status ?? "PUBLISHED",
+    });
+    return view ? [view] : [];
+  });
 
   const hasAnyConfig =
     context.state === "ACTIVE" ||
@@ -635,11 +682,14 @@ export function presentDepartmentRunOperation(input: {
     }
   }
 
+  const todayKey = toServiceDateKey(getFacilityServiceDate(input.facilityTimezone, input.now));
   const groups = selectCurrentDayKeyTimeGroups(
     input.cycles,
     input.timings,
     input.nowLocalHhMm,
     input.spaceIdFilter,
+    input.operationalDateKey,
+    todayKey,
   );
   const keyTimeSummaries: RunDepartmentKeyTimeSummary[] = groups.map((group) => ({
     label: group.label,
@@ -647,6 +697,7 @@ export function presentDepartmentRunOperation(input: {
     completed: group.completed,
     total: group.total,
     overdue: group.overdue,
+    occurrenceKey: group.occurrenceKey,
   }));
   const overdueIncompleteCount = groups.reduce((sum, group) => sum + group.overdue, 0);
 

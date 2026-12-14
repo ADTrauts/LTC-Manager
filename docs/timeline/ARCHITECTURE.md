@@ -1,0 +1,59 @@
+# Timeline architecture
+
+Accepted December 14, 2026. This implements the unified temporal projection in [Amendment G](../product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md#amendment-g--temporal-foundation). CAL-05 controlled activation stays on `feat/cal-05-controlled-activation` until that branch is reviewed against current main.
+
+## What is retained
+
+| Existing piece | Role on the Timeline |
+| --- | --- |
+| `src/lib/operational-time` | Facility timezone, civil service date, and local wall time converted to an instant, including daylight-saving transitions |
+| `src/lib/scheduled-evaluation` | Unattended evaluation. `vercel.json` already registers `/api/internal/scheduled-evaluation` every five minutes. The Timeline does not add another cron |
+| Operating Rhythm | Cycle, Phase, and Key Point, including overlap, scope, version, configured time, adjusted time, and actual |
+| Facility Date Context and Calendar preview | A published observance names a date. A future comparison stays read-only |
+| Runtime Location State, Dashboard facts, Employee Job Flow | Existing viewers and card ids. They now share Key Point identity and next-action ordering |
+| TemporalStrip | Renders supplied facts. A different visual format does not change the operational result |
+
+Day part remains Cycle. Sub-day part remains Phase. Key time remains Key Point.
+
+## Contract
+
+A request names the already-authorized facility, department, and places, a service date or bounded range, the facility timezone, the evaluation instant, and one mode: `forecast`, `operational`, or `historical`. Authorization stays on the server. The projection does not load a department's full timeline and filter it on a staff device.
+
+Each entry carries:
+
+- Owner kind and the owner's occurrence or expectation id
+- Service date, source revision, department, place, and parent reference
+- Planned, adjusted, effective, and actual local times, the recorded instant, and the effective instant
+- The owner's status
+- Whether execution is still open
+- Whether supervisor review is still required
+- Whether this entry can accept completion
+
+A forecast has its own identity and no occurrence id. It cannot accept completion. A revised Key Point time keeps the expectation id. A label, an employee id, or a wall time alone is not an occurrence key.
+
+An evaluated scope with no facts is empty. An unauthorized or unavailable scope is not empty.
+
+Within one attention band, explicit domain priority comes first. Work Order priority uses Emergency, Urgent, High, then Routine. LOW and MEDIUM are Routine. An owner that does not carry a priority shares the routine rank. Inside that rank, the earliest effective instant wins. A missing instant sorts after dated peers. The last key is owner kind plus owner id. The label is not a sort key.
+
+A late Key Point completion closes execution and keeps `completed_late` for review. It does not create a follow-up. A follow-up is a separate owner record.
+
+## First integration
+
+One published Key Point expectation is `key-point:{serviceDate}:{expectationId}`.
+
+| Surface | Identity it now uses |
+| --- | --- |
+| Runtime Location State | `occurrence` on the canonical Key Point milestone, including the effective version and place |
+| Employee Job Flow | That same key on the composed item, plus the effective instant |
+| Dashboard | `key-point-group:{serviceDate}:{cycleId}:{keyTimeGroupId}` on the progress line. The visible title stays the label |
+| Calendar preview | `forecast:key-point:{serviceDate}:{cycleId}:v{version}:{place}:{dueLocal}` with `acceptsCompletion: false` |
+
+The employee key `space + cycle stable key + kind` remains only when the milestone has no expectation id, and it then includes the service date when the runtime state has one. That fallback is not reused as the cross-day key for a materialized expectation.
+
+## Boundaries
+
+Build edits the recurring plan, including the day column. Calendar displays facts across dates and compares published alternatives without creating live expectations. Dashboard shows the current operational day. Job Flow shows the assigned person's open work. Audit continues to reconstruct expected versus actual from owner history.
+
+CAL-05 controlled activation is not merged here. `origin/feat/cal-05-controlled-activation` at `61586336` is two commits ahead of the main this branch started from. Preview and activation stay separate. An unsupported dependent Key Point still surfaces as a comparison conflict.
+
+Records, Coverage, Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.

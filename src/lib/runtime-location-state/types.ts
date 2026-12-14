@@ -178,6 +178,17 @@ export type RuntimeAssetState = {
 
 export type RuntimeMilestoneKind = "KEY_TIME" | "SERVERY_READY" | "MEAL_SERVICE_STARTED";
 
+/** Dated Key Point identity. Absent on legacy servery milestones. */
+export type RuntimeKeyPointOccurrence = {
+  expectationId: string;
+  serviceDate: string;
+  cycleId: string;
+  cycleVersion: number;
+  keyTimeGroupId: string;
+  departmentId: string;
+  occurrenceKey: string;
+};
+
 export type RuntimeMilestoneItem = {
   kind: RuntimeMilestoneKind;
   label: string;
@@ -185,6 +196,9 @@ export type RuntimeMilestoneItem = {
   timing: RuntimeTimeTriple;
   statusKey: KeyTimeStatusKey | "not_recorded";
   canonical: boolean;
+  occurrence?: RuntimeKeyPointOccurrence | null;
+  /** False for an informational Key Point. Absent on legacy servery milestones. */
+  acceptsCompletion?: boolean;
 };
 
 export type RuntimeMilestoneState = {
