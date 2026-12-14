@@ -93,6 +93,8 @@ export type EmployeeRuntimeMilestone = {
   occurrenceKey?: string | null;
   /** Effective instant on the service date. Null when the owner supplied no time. */
   effectiveAt?: Date | null;
+  /** False for an informational Key Point. Absent on legacy servery milestones. */
+  acceptsCompletion?: boolean;
 };
 
 export type EmployeeRuntimeIssue = {

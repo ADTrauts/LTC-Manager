@@ -218,6 +218,25 @@ test("an elapsed NONE marker stays visible without overdue work or completion", 
   assert.equal(row.flow.next.sourceId, "key-point:2026-12-14:exp-side");
 });
 
+test("a later informational marker stays visible and does not take Second side or Start", async () => {
+  const row = await readCase([
+    { id: "marker", label: "Service marker", due: "12:15", tracking: "NONE" },
+    second,
+    last,
+  ]);
+  const marker = row.run.keyTimes.find((item) => item.expectationId === "exp-marker");
+  assert.ok(marker);
+  assert.equal(marker.canComplete, false);
+  assert.equal(/overdue/i.test(marker.statusLabel), false);
+  assert.equal(row.state?.milestones.items.some((item) => item.label === "Service marker"), true);
+  assert.equal(row.state?.next?.label, "Service marker");
+  assert.equal(row.flow.next.label, "Second side");
+  assert.equal(row.flow.next.sourceId, "key-point:2026-12-14:exp-side");
+  assert.equal(row.view.next?.label, "Second side");
+  assert.equal(row.view.next?.href, "/unit/u?space=s");
+  assert.equal(row.flow.items.find((item) => item.label === "Service marker")?.acceptsCompletion, false);
+});
+
 test("an elapsed OPTIONAL marker can be recorded and does not displace Second side", async () => {
   const row = await readCase([{ ...first, tracking: "OPTIONAL", due: "08:00" }, second, last]);
   assert.equal(row.groups.every((group) => group.overdue === 0), true);

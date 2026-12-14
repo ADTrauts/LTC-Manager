@@ -381,7 +381,15 @@ test("a superseded expectation is not governing beside the published version", (
   assert.deepEqual(historical.map((row) => row.expectationId), ["exp-v3"]);
 });
 
-test("a supplied catalog with no Key Point definitions drops a stored expectation", () => {
+test("an authoritative empty catalog drops a stored expectation", () => {
+  const stored = timing({ expectationId: "exp-am", spaceId: "s7", cycleId: "am", keyTimeGroupId: "am-g" });
+  assert.deepEqual(
+    selectGoverningKeyPointTimings({ cycles: [], timings: [stored], serviceDate: TODAY }),
+    [],
+  );
+});
+
+test("a parent Cycle without Key Point definitions drops a stored expectation", () => {
   const period = keyPointCycle({ id: "day", version: 1, status: "PUBLISHED" });
   period.nodeKind = "PERIOD";
   period.keyTimeGroups = [];
@@ -390,8 +398,17 @@ test("a supplied catalog with no Key Point definitions drops a stored expectatio
     selectGoverningKeyPointTimings({ cycles: [period], timings: [stored], serviceDate: TODAY }),
     [],
   );
+});
+
+test("explicitly pre-scoped timings stay selected when the catalog is empty", () => {
+  const stored = timing({ expectationId: "exp-am", spaceId: "s7", cycleId: "am", keyTimeGroupId: "am-g" });
   assert.equal(
-    selectGoverningKeyPointTimings({ cycles: [], timings: [stored], serviceDate: TODAY })[0]?.expectationId,
+    selectGoverningKeyPointTimings({
+      cycles: [],
+      timings: [stored],
+      serviceDate: TODAY,
+      catalog: "pre-scoped",
+    })[0]?.expectationId,
     "exp-am",
   );
 });

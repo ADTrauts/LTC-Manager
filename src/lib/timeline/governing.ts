@@ -40,7 +40,15 @@ export function governingKeyTimeCycles(
 }
 
 /**
- * An empty cycle list means the caller already scoped the timings.
+ * How the caller is offering the cycle list.
+ * `authoritative` is the catalog: an empty list, or a parent with no Key Point
+ * definitions, yields no active Key Points. Stored expectations stay in history.
+ * `pre-scoped` means the caller already selected the timings. Array length is
+ * not that signal.
+ */
+export type KeyPointTimingCatalog = "authoritative" | "pre-scoped";
+
+/**
  * A supplied catalog with no Key Point definitions is authoritative: stored
  * expectations for a missing definition do not stay active.
  * A timing whose cycle is absent is not treated as published.
@@ -50,8 +58,9 @@ export function selectGoverningKeyPointTimings(input: {
   cycles: readonly OperationalCycleDefinition[];
   timings: readonly KeyTimeDayTiming[];
   serviceDate?: string;
+  catalog?: KeyPointTimingCatalog;
 }): KeyTimeDayTiming[] {
-  if (input.cycles.length === 0) return [...input.timings];
+  if (input.catalog === "pre-scoped") return [...input.timings];
   const keyTimes = input.cycles.filter((cycle) => cycle.nodeKind === "KEY_TIME");
   if (keyTimes.length === 0) return [];
   const governing = new Map(

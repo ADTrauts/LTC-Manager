@@ -31,6 +31,10 @@ export {
   timelineModeForServiceDate,
 } from "./project-key-point";
 
-export { governingKeyTimeCycles, selectGoverningKeyPointTimings } from "./governing";
+export {
+  governingKeyTimeCycles,
+  selectGoverningKeyPointTimings,
+  type KeyPointTimingCatalog,
+} from "./governing";
 
 export { presentTimelineScope } from "./scope";

@@ -164,6 +164,7 @@ function collectMilestones(states: readonly RuntimeLocationState[]): EmployeeRun
         expectationId: item.occurrence?.expectationId ?? null,
         occurrenceKey,
         effectiveAt,
+        acceptsCompletion: item.acceptsCompletion,
       });
     }
   }

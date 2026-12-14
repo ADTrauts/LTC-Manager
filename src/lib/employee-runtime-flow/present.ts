@@ -449,6 +449,8 @@ function nextHref(
     return evidence.find((row) => row.id.endsWith(next.sourceId) || row.id === next.sourceId)?.href ?? null;
   }
   if (next.kind === "milestone" && next.spaceId) {
+    const point = flow.items.find((row) => row.ownerId === next.sourceId);
+    if (point?.acceptsCompletion === false) return null;
     return spaceHref(landingUnitId, next.spaceId);
   }
   if (next.spaceId) return spaceHref(landingUnitId, next.spaceId);

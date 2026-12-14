@@ -46,7 +46,13 @@ A later read-only diagnostic on that commit failed 7 of 9 Key Point checks, plus
 
 After the correction the same diagnostic passes all 9 checks and the overnight window. The hermetic suite is 3909 tests, 3544 passed, 0 failed, 365 skipped. NONE stays visible as "Due 7:00 AM" with no completion control. OPTIONAL stays recordable and does not become next. Second side at 12:30 stays next, with occurrence `key-point:2026-12-14:exp-side`. A stored expectation with no applicable definition is not active work. Yesterday at noon is "Overdue 1448 min" and read-only. Tomorrow at noon stays "Due 12:00 PM" and read-only. A supplied Harbor instant is kept. The v3/v4 governing case remains.
 
-Signed-in browser verification of the 2C completion is still outstanding. The existing browser fixtures do not seed that Key Point day, and the process on port 3000 does not answer.
+A later pass stopped treating an empty cycle list as already scoped. An authoritative catalog with no Key Point definitions, including a completely empty catalog and a parent Cycle with none, leaves stored expectations out of active work. Those rows stay as history. A caller that already selected timings passes `catalog: "pre-scoped"`. A retired version still governs the day it was effective.
+
+At 12:08, a 12:15 informational NONE marker stays on the operational Timeline and can be Location Next. It does not become Employee Next and does not receive a Start link. Employee Next is the 12:30 required Second side, ahead of the adjusted 2:30 check. OPTIONAL recording stays available.
+
+Signed-in browser certification used the dietary pilot runner, a disposable database, and a free port. The permanent fixture is `scripts/verify/timeline-lunch-fixture.mjs`, and the regression is `tests/dietary-pilot/timeline-lunch.spec.ts`. Chromium signed in as STAFF on the assigned room, SUPERVISOR at `/staffing/cycles`, and GM at `/dashboard`. The employee recorded Lunch start once through the prepared space control and left the Assignment active. After reload there was one actual for that room, 16 of 17 Lunch starts complete, and the remaining room overdue. Employee Next was Second side. The dated occurrence is `key-point:{serviceDate}:{expectationId}`. The informational marker had no completion control. Replaying the completion did not add another actual. The Employee Next Start link returned to the same assigned space. The recording control on that page is the prepared Key Time action.
+
+Hermetic suite after this pass: 3913 tests, 3548 passed, 0 failed, 365 skipped. The dietary pilot production build typechecked the application before the browser run. ESLint reported no errors on the touched Timeline files.
 
 ## Next phase
 

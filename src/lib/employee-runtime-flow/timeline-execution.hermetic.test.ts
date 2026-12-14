@@ -641,6 +641,68 @@ test("an elapsed untracked marker does not take the next slot from Second side",
   assert.equal(next.sourceId, "key-point:2026-12-14:exp-second");
 });
 
+test("a future informational Key Point does not take the next slot or a Start link", () => {
+  const marker = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Service marker",
+    statusKey: "upcoming",
+    cycleStableKey: "marker",
+    serviceDate: DATE,
+    expectationId: "exp-marker",
+    expectedLocal: "12:15",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("12:15", DATE, "America/New_York"),
+    acceptsCompletion: false,
+  });
+  const second = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Second side",
+    statusKey: "upcoming",
+    cycleStableKey: "second",
+    serviceDate: DATE,
+    expectationId: "exp-second",
+    expectedLocal: "12:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("12:30", DATE, "America/New_York"),
+    acceptsCompletion: true,
+  });
+  const adjusted = jobFlowItemFromMilestone({
+    spaceId: "s7",
+    spaceName: "2C Servery",
+    kind: "KEY_TIME",
+    label: "Adjusted Key Point",
+    statusKey: "adjusted",
+    cycleStableKey: "adjusted",
+    serviceDate: DATE,
+    expectationId: "exp-adjusted",
+    expectedLocal: "14:30",
+    adjustedLocal: "14:30",
+    effectiveAt: parseFacilityLocalScheduledStartOnDate("14:30", DATE, "America/New_York"),
+    acceptsCompletion: true,
+  });
+  const next = resolveEmployeeNextAction({
+    items: [marker, adjusted, second],
+    currentAssignment: {
+      id: "shift",
+      roleKey: "SERVER",
+      roleLabel: "Server",
+      unitId: "u",
+      unitName: "2C",
+      status: "ACTIVE",
+      startsAt: null,
+      endsAt: null,
+    },
+    upcomingAssignment: null,
+    locationNext: { spaceId: "s7", label: "Service marker", at: marker.time.dueAt! },
+    evaluatedAt: new Date("2026-12-14T17:08:00.000Z"),
+  });
+  assert.equal(next.label, "Second side");
+  assert.equal(next.sourceId, "key-point:2026-12-14:exp-second");
+  assert.equal(marker.acceptsCompletion, false);
+});
+
 test("a required overdue Key Point still precedes a later upcoming point", () => {
   const evaluatedAt = new Date("2026-12-14T17:08:00.000Z");
   const overdue = jobFlowItemFromMilestone({

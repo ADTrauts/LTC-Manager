@@ -1253,10 +1253,29 @@ test("coverage uses the published room template", () => {
 });
 
 test("off-date Key Points use the requested day for status and next event", () => {
-  const model = runModel({ cycles: [], timings: [
-    timing({ spaceId: "room", cycleStableKey: "early", configuredDueLocal: "00:00" }),
-    { ...timing({ spaceId: "room", cycleStableKey: "optional", configuredDueLocal: "23:59" }), occurrenceTracking: "OPTIONAL" },
-  ] });
+  const model = runModel({
+    cycles: [
+      cycle({
+        id: "early",
+        stableKey: "early",
+        nodeKind: "KEY_TIME",
+        spaceIds: ["room"],
+        keyTimeGroups: [{ id: "g-tray", dueLocal: "00:00", spaceIds: ["room"] }],
+      }),
+      cycle({
+        id: "optional",
+        stableKey: "optional",
+        nodeKind: "KEY_TIME",
+        occurrenceTracking: "OPTIONAL",
+        spaceIds: ["room"],
+        keyTimeGroups: [{ id: "g-tray", dueLocal: "23:59", spaceIds: ["room"] }],
+      }),
+    ],
+    timings: [
+      timing({ spaceId: "room", cycleStableKey: "early", configuredDueLocal: "00:00" }),
+      { ...timing({ spaceId: "room", cycleStableKey: "optional", configuredDueLocal: "23:59" }), occurrenceTracking: "OPTIONAL" },
+    ],
+  });
   const stateFor = (operationalDateKey: string) => composeRuntimeLocationStates(composeInput({
     spaces: [space({ spaceId: "room", departmentId: "dept-1" })],
     operationalDateKey,

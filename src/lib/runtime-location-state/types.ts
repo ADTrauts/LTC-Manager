@@ -197,6 +197,8 @@ export type RuntimeMilestoneItem = {
   statusKey: KeyTimeStatusKey | "not_recorded";
   canonical: boolean;
   occurrence?: RuntimeKeyPointOccurrence | null;
+  /** False for an informational Key Point. Absent on legacy servery milestones. */
+  acceptsCompletion?: boolean;
 };
 
 export type RuntimeMilestoneState = {

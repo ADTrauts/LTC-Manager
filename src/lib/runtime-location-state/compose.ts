@@ -415,6 +415,7 @@ function composeMilestones(input: {
       },
       statusKey: entry.ownerStatus as RuntimeMilestoneItem["statusKey"],
       canonical: true,
+      acceptsCompletion: entry.acceptsCompletion,
       occurrence: {
         expectationId: entry.identity.occurrenceId,
         serviceDate: entry.identity.serviceDate,

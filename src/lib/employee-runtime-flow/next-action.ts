@@ -38,6 +38,7 @@ function isActionableItem(item: JobFlowItem, evaluatedAt: Date | null): boolean 
   if (!ACTIONABLE_OWNER_KINDS.has(item.ownerKind)) return false;
   if (item.attention === "completed" || item.attention === "not_applicable") return false;
   if (item.attention === "informational") return false;
+  if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.acceptsCompletion === false) return false;
   if (isElapsedUpcomingKeyPoint(item, evaluatedAt)) return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
     // An ordinary upcoming Key Point is eligible on the same terms as an adjusted one.

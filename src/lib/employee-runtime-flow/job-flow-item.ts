@@ -75,6 +75,11 @@ export type JobFlowItem = {
   domainPriorityRank?: number | null;
   /** Late completion stays reviewable after execution closes. */
   reviewRequired?: boolean;
+  /**
+   * Key Point completion offer from the Timeline entry.
+   * Absent means the owner did not say. NONE is false and is not employee work.
+   */
+  acceptsCompletion?: boolean;
 };
 
 /** Assigned Plant Repair row already scoped by the loader (fail-closed). */
@@ -280,6 +285,7 @@ export function jobFlowItemFromMilestone(row: EmployeeRuntimeMilestone): JobFlow
     label: row.label,
     href: row.href ?? null,
     reviewRequired: keyPointReviewRequired(row.statusKey),
+    acceptsCompletion: row.acceptsCompletion,
   };
 }
 

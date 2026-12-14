@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { prepareCanonicalOfflineFixture } from "./canonical-offline-fixtures.mjs";
+import { prepareTimelineLunchFixture } from "./timeline-lunch-fixture.mjs";
 /**
  * Synthetic fixtures for Dietary V1 integrated pilot certification.
  * Disposable VERIFY_DATABASE_URL only. Never prints credentials.
@@ -300,12 +301,18 @@ async function main() {
     }
 
     const canonical = await prepareCanonicalOfflineFixture(db, { facilityId: facility.id, departmentId: dietary.id, tag: "dietary", pin: "864205", extraKeyTimes: 1 });
+    const timelineLunch = await prepareTimelineLunchFixture(db, {
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      actorUserId: gm.id,
+    });
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
       JSON.stringify(
         {
           canonical,
+          timelineLunch,
           facilityId: facility.id,
           facilityName: facility.displayName,
           facilityTimezone: facility.timezone || "America/New_York",
