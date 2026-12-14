@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatCycleClock } from "@/lib/operational-cycles/cycle-display";
 import {
@@ -53,24 +53,28 @@ export function OperatingDayColumn({
   const [saving, setSaving] = useState(false);
   const trackRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
-  const previewRef = useRef(preview);
   const signature = inputs.map((input) => `${input.id}:${input.startLocal}:${input.endLocal ?? ""}`).join("|");
-
-  useEffect(() => {
-    previewRef.current = preview;
-  }, [preview]);
-
-  useEffect(() => {
-    previewRef.current = {};
+  const [previewSignature, setPreviewSignature] = useState(signature);
+  if (signature !== previewSignature) {
+    setPreviewSignature(signature);
     setPreview({});
-  }, [signature]);
+  }
+  const activePreview = useMemo(
+    () => (signature === previewSignature ? preview : {}),
+    [signature, previewSignature, preview],
+  );
+  const previewRef = useRef(activePreview);
+
+  useEffect(() => {
+    previewRef.current = activePreview;
+  }, [activePreview]);
 
   const layout = placeOperatingDay(inputs, weekday);
   const displayed = layout
     ? {
         ...layout,
         segments: layout.segments.map((segment) => {
-          const next = preview[segment.id];
+          const next = activePreview[segment.id];
           if (!next) return segment;
           const startMinute = next.start;
           const endMinute = segment.kind === "keypoint" ? null : next.end;
