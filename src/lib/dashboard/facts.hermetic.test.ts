@@ -191,7 +191,23 @@ test("recent activity and Records: scoped Departments, no legacy inspections", a
     { facilityId: "fac-1", departmentIds: [FN.id], includeLegacyInspections: false },
   ]);
   assert.deepEqual(await pack.runLogRequirements(FN.id), [{ requirementKey: "r1" }]);
-  const input = fake.argsOf("loadFacilityRunLogRequirements")![0] as { departmentId: string; now: Date };
+  const input = fake.argsOf("loadFacilityRunLogRequirements")![0] as {
+    departmentId: string;
+    now: Date;
+    spaceIdFilter?: ReadonlySet<string>;
+  };
   assert.equal(input.departmentId, FN.id);
   assert.equal(input.now, NOW);
+  assert.equal(input.spaceIdFilter, undefined);
+
+  for (const roomIds of [["room-2"], []]) {
+    const team = fakeSources();
+    const teamPack = createDashboardFactPack(
+      viewer({ kind: "TEAM", departmentId: FN.id, teamIds: ["t1"], roomIds }),
+      team.sources,
+    );
+    await teamPack.runLogRequirements(FN.id);
+    const scoped = team.argsOf("loadFacilityRunLogRequirements")![0] as { spaceIdFilter: ReadonlySet<string> };
+    assert.deepEqual([...scoped.spaceIdFilter], roomIds);
+  }
 });

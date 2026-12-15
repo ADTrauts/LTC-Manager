@@ -39,6 +39,7 @@ function isActionableItem(item: JobFlowItem, evaluatedAt: Date | null): boolean 
   if (item.attention === "completed" || item.attention === "not_applicable") return false;
   if (item.attention === "informational") return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.acceptsCompletion === false) return false;
+  if (item.ownerKind === "RECORD_REQUIREMENT" && item.acceptsCompletion === false) return false;
   if (isElapsedUpcomingKeyPoint(item, evaluatedAt)) return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
     // An ordinary upcoming Key Point is eligible on the same terms as an adjusted one.
@@ -73,15 +74,8 @@ function itemToNextKind(item: JobFlowItem, band: "overdue" | "due" | "upcoming")
   }
 }
 
-/**
- * Next sourceId stays compatible with presentation href lookup:
- * Records → requirementKey; Work Orders → repair id.
- */
+/** The owner id is already the occurrence key. Do not split it. */
 function itemSourceId(item: JobFlowItem): string {
-  if (item.ownerKind === "RECORD_REQUIREMENT") {
-    const idx = item.ownerId.indexOf(":");
-    return idx >= 0 ? item.ownerId.slice(idx + 1) : item.ownerId;
-  }
   return item.ownerId;
 }
 
@@ -150,12 +144,13 @@ function resolveFromItems(input: {
 
   if (input.locationNext) {
     // A room event can supply context even when the employee has nothing to do.
-    const pointId = input.locationNext.keyPointSourceId;
-    if (pointId) {
-      const point = input.items.find(
-        (item) => item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.ownerId === pointId,
-      );
-      if (point && !isActionableItem(point, evaluatedAt)) return none();
+    const ownerKind =
+      input.locationNext.ownerKind ??
+      (input.locationNext.keyPointSourceId ? "OPERATING_RHYTHM_KEY_POINT" : undefined);
+    const sourceId = input.locationNext.sourceId ?? input.locationNext.keyPointSourceId;
+    if (ownerKind && sourceId) {
+      const match = input.items.find((item) => item.ownerKind === ownerKind && item.ownerId === sourceId);
+      if (match && !isActionableItem(match, evaluatedAt)) return none();
     }
     return {
       kind: "location_next",

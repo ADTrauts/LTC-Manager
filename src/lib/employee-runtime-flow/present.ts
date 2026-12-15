@@ -126,7 +126,7 @@ const IMPACT_LABEL = {
 const TEMPLATE_STATE_CATEGORY: Partial<Record<EvidenceRequirement["state"], EmployeeEvidenceCategory>> = {
   NOT_CONFIRMED: "needs_attention",
   NEEDS_REVIEW: "needs_attention",
-  COMPLETED_WITH_CORRECTIVE_ACTION: "needs_attention",
+  COMPLETED_WITH_CORRECTIVE_ACTION: "completed",
   DUE: "due_now",
   UPCOMING: "upcoming",
   COMPLETED: "completed",
@@ -225,21 +225,37 @@ function presentRecordItem(
 ): EmployeeRuntimePresentedItem | null {
   if (item.attention === "not_applicable" || item.attention === "informational") return null;
 
-  const harbor = flow.evidence.find(
-    (row) => `${row.attachmentId}:${row.requirementKey}` === item.ownerId,
-  );
+  const harbor = flow.evidence.find((row) => row.requirementKey === item.ownerId);
   if (harbor) {
-    const href =
-      harbor.category === "completed" && harbor.href ? harbor.href : harborHref(harbor);
+    const saved =
+      item.acceptsCompletion === false &&
+      (item.ownerState === "COMPLETED" || item.ownerState === "COMPLETED_WITH_EXCEPTION");
+    const recordHref = harbor.recordId
+      ? `/staffing/logs/records/${harbor.recordId}`
+      : harbor.href;
+    const href = saved && recordHref
+      ? recordHref
+      : harbor.category === "completed" && harbor.href
+        ? harbor.href
+        : harborHref(harbor);
     return {
-      id: `${harbor.attachmentId}:${harbor.requirementKey}`,
+      id: harbor.requirementKey,
       kind: "evidence",
       label: harbor.displayName,
-      stateLabel: attentionStateLabel(item.attention, item.ownerState),
+      stateLabel:
+        item.ownerState === "COMPLETED_WITH_EXCEPTION"
+          ? "Completed with exception"
+          : attentionStateLabel(item.attention, item.ownerState),
       spaceId: harbor.spaceId,
       spaceName: spaceNameFor(harbor.spaceId, flow.locations),
       href,
-      actionLabel: evidenceAction(harbor.category, Boolean(harbor.href || harbor.recordId)),
+      actionLabel: saved
+        ? recordHref
+          ? "View"
+          : null
+        : item.acceptsCompletion === false
+          ? null
+          : evidenceAction(harbor.category, Boolean(harbor.href || harbor.recordId)),
       ownerKind: "RECORD_REQUIREMENT",
     };
   }
@@ -256,7 +272,10 @@ function presentRecordItem(
       spaceId: template.spaceId,
       spaceName: spaceNameFor(template.spaceId, flow.locations),
       href: templateHref(landingUnitId, template),
-      actionLabel: evidenceAction(category, false),
+      actionLabel:
+        item.acceptsCompletion === false
+          ? null
+          : evidenceAction(category, false),
       ownerKind: "RECORD_REQUIREMENT",
     };
   }
@@ -446,7 +465,7 @@ function nextHref(
     );
   }
   if (next.kind.endsWith("_evidence")) {
-    return evidence.find((row) => row.id.endsWith(next.sourceId) || row.id === next.sourceId)?.href ?? null;
+    return evidence.find((row) => row.id === next.sourceId)?.href ?? null;
   }
   if (next.kind === "milestone" && next.spaceId) {
     const point = flow.items.find((row) => row.ownerId === next.sourceId);

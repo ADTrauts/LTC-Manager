@@ -17,6 +17,8 @@ import {
   type PublishedCycleForLogs,
 } from "@/lib/canonical-logs/resolve-log-requirements";
 
+import { recordExecutionClosed } from "@/lib/timeline";
+
 import type { RuntimeEvidenceItem, RuntimeEvidenceState } from "./types";
 
 export type RuntimeEvidenceSpaceContext = {
@@ -119,13 +121,10 @@ export function summarizeRuntimeEvidence(
       .filter((item) => item.productState === "UPCOMING")
       .map((item) => item.requirementKey),
     completed: items
-      .filter(
-        (item) =>
-          item.productState === "COMPLETED" || item.productState === "COMPLETED_WITH_EXCEPTION",
-      )
+      .filter((item) => recordExecutionClosed(item.productState))
       .map((item) => item.requirementKey),
     overdue: items
-      .filter((item) => item.productState === "OVERDUE")
+      .filter((item) => item.productState === "OVERDUE" && !recordExecutionClosed(item.productState))
       .map((item) => item.requirementKey),
     needsReview: items
       .filter((item) => item.needsSupervisorReview)

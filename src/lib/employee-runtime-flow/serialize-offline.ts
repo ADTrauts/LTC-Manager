@@ -78,9 +78,10 @@ export function serializeEmployeeRuntimeEvidenceContext(
   if (flow.evidenceMode === "harbor") {
     const scoped = flow.evidence.filter(
       (row) =>
-        row.category === "needs_attention" ||
-        row.category === "due_now" ||
-        row.category === "upcoming",
+        row.acceptsCompletion !== false &&
+        (row.category === "needs_attention" ||
+          row.category === "due_now" ||
+          row.category === "upcoming"),
     );
     if (scoped.length === 0) {
       return { requirements: [], lastSyncedAt };
@@ -163,6 +164,7 @@ export function offlineActionForJobFlowItem(item: JobFlowItem): OfflineJobFlowIt
   ) {
     return null;
   }
+  if (item.ownerKind === "RECORD_REQUIREMENT" && item.acceptsCompletion === false) return null;
   switch (item.ownerKind) {
     case "RECORD_REQUIREMENT":
       return "SUBMIT_OPERATIONAL_EVIDENCE";

@@ -91,8 +91,8 @@ test("Records: due, completed, waived/not applicable, and no harbor/template dup
 
   const harborOnly = composeJobFlowItems({ harborEvidence: [due, completed] });
   assert.equal(harborOnly.filter((row) => row.ownerKind === "RECORD_REQUIREMENT").length, 2);
-  assert.equal(harborOnly.find((row) => row.ownerId === "att-1:req-1")?.attention, "due_now");
-  assert.equal(harborOnly.find((row) => row.ownerId === "att-2:req-2")?.attention, "completed");
+  assert.equal(harborOnly.find((row) => row.ownerId === "req-1")?.attention, "due_now");
+  assert.equal(harborOnly.find((row) => row.ownerId === "req-2")?.attention, "completed");
 
   const templateOnly = composeJobFlowItems({ templateEvidence: [waivedTemplate] });
   assert.equal(templateOnly[0]?.attention, "not_applicable");

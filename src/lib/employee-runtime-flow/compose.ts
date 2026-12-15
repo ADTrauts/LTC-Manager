@@ -197,11 +197,21 @@ function earliestLocationNext(
   for (const state of states) {
     if (!state.next) continue;
     if (!best || state.next.at.getTime() < best.at.getTime()) {
+      const owner =
+        state.next.kind === "key_time"
+          ? {
+              ownerKind: "OPERATING_RHYTHM_KEY_POINT" as const,
+              sourceId: state.next.sourceId,
+              keyPointSourceId: state.next.sourceId,
+            }
+          : state.next.kind === "evidence_window"
+            ? { ownerKind: "RECORD_REQUIREMENT" as const, sourceId: state.next.sourceId }
+            : {};
       best = {
         spaceId: state.identity.location.spaceId,
         label: state.next.label,
         at: state.next.at,
-        ...(state.next.kind === "key_time" ? { keyPointSourceId: state.next.sourceId } : {}),
+        ...owner,
       };
     }
   }

@@ -31,6 +31,8 @@ export {
   timelineModeForServiceDate,
 } from "./project-key-point";
 
+export { projectRecordRequirement, recordExecutionClosed } from "./project-record";
+
 export {
   governingKeyTimeCycles,
   selectGoverningKeyPointTimings,
