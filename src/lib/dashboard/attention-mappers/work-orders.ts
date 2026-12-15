@@ -10,6 +10,8 @@ export type DashboardWorkOrderRow = {
     repairCode?: string | null;
     status: string;
     dueAt?: Date | null;
+    responsibleDepartmentId?: string | null;
+    requestingDepartmentId?: string | null;
     unitId?: string | null;
     unit?: { name?: string | null } | null;
     spaceId?: string | null;
@@ -51,14 +53,15 @@ export function attentionFromWorkOrders(input: {
       label: workOrder.title?.trim() || workOrder.repairCode || "Work order",
     });
     if (projected.dueState === "NOT_APPLICABLE" || !projected.dueAt) continue;
+    const overdue = projected.dueState === "OVERDUE";
     items.push({
       id: `maintenance:work_order:${workOrder.id}`,
       source: "maintenance",
-      severity: projected.dueState === "OVERDUE" ? "act_now" : "due_soon",
-      departmentId: input.departmentId,
+      severity: overdue ? "act_now" : "due_soon",
+      departmentId: workOrder.responsibleDepartmentId || input.departmentId,
       locationId: workOrder.unitId ?? null,
       title: projected.entry.label,
-      detail: [workOrder.unit?.name, deadlineClock(projected.dueAt, input.timeZone)].filter((part): part is string => Boolean(part)).join(" · ") || null,
+      detail: [workOrder.unit?.name, deadlineText(projected.dueAt, input.timeZone, overdue)].filter((part): part is string => Boolean(part)).join(" · ") || null,
       dueAt: projected.dueAt.toISOString(),
       href: `/repairs/${workOrder.id}`,
     });
@@ -66,9 +69,14 @@ export function attentionFromWorkOrders(input: {
   return items;
 }
 
-function deadlineClock(dueAt: Date, timeZone: string | null | undefined): string {
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Clock plus the local date, and a word for overdue or upcoming. Color is not the only distinction. */
+function deadlineText(dueAt: Date, timeZone: string | null | undefined, overdue: boolean): string {
   const parts = getFacilityLocalParts(dueAt, resolveFacilityTimezone(timeZone));
   const hour = parts.hour % 12 || 12;
   const minute = String(parts.minute).padStart(2, "0");
-  return `${hour}:${minute} ${parts.hour >= 12 ? "PM" : "AM"}`;
+  const clock = `${hour}:${minute} ${parts.hour >= 12 ? "PM" : "AM"}`;
+  const date = `${MONTHS[parts.month - 1] ?? ""} ${parts.day}`.trim();
+  return `${overdue ? "Overdue" : "Due"} · ${date} · ${clock}`;
 }

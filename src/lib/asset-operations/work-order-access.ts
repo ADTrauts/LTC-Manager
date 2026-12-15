@@ -11,6 +11,7 @@ import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
 
 import {
   requireWorkOrderManage,
+  requireWorkOrderRead,
   resolveAssetOperationsAuthority,
 } from "./authority";
 import { isAssignedWorkOrderTechnician } from "./work-order-actor";
@@ -32,7 +33,7 @@ export async function resolveWorkOrderActorAuthority(
   session: FacilitySession,
   facilityId: string,
   departmentId: string,
-  opts?: { repairId?: string; client?: DbClient },
+  opts?: { repairId?: string; client?: DbClient; purpose?: "read" | "manage" },
 ): Promise<WorkOrderActor> {
   const db = opts?.client ?? prisma;
   const department = await db.department.findFirst({
@@ -41,7 +42,7 @@ export async function resolveWorkOrderActorAuthority(
   });
 
   if (department?.key === "PLANT") {
-    const { resolvePlantOperationsAuthority, requirePlantWorkOrderManage } =
+    const { resolvePlantOperationsAuthority, requirePlantWorkOrderManage, requirePlantWorkOrderRead } =
       await import("@/lib/operational-requests/authority");
 
     let isAssignedTechnician = false;
@@ -65,7 +66,8 @@ export async function resolveWorkOrderActorAuthority(
       departmentId,
       { isAssignedTechnician },
     );
-    requirePlantWorkOrderManage(plantAuth);
+    if (opts?.purpose === "read") requirePlantWorkOrderRead(plantAuth);
+    else requirePlantWorkOrderManage(plantAuth);
     return {
       kind: "plant",
       canManage: plantAuth.canManageWorkOrders,
@@ -80,7 +82,8 @@ export async function resolveWorkOrderActorAuthority(
     departmentId,
     db,
   );
-  requireWorkOrderManage(authority);
+  if (opts?.purpose === "read") requireWorkOrderRead(authority);
+  else requireWorkOrderManage(authority);
   return {
     kind: "asset",
     canManage: authority.canManageWorkOrders,

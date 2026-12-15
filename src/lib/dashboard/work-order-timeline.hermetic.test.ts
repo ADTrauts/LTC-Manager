@@ -249,6 +249,171 @@ test("two repairs with one title stay two, and a linked issue keeps its own row"
   assert.equal(titles.includes("Cooler will not hold temperature"), true);
 });
 
+test("one repair stays Plant's overdue row no matter which department answers first", async () => {
+  const row = order({});
+  const viewerBoth = viewer({
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["plant", "dietary"],
+    departments: [
+      { id: "plant", name: "Plant" },
+      { id: "dietary", name: "Food" },
+    ],
+    departmentAccess: { plant: "MANAGE", dietary: "MANAGE" },
+  });
+  const base = facts({
+    departmentIds: ["plant", "dietary"],
+    capabilities: async () => new Map([
+      ["plant", { has: new Set(["maintenance.shared"]) }],
+      ["dietary", { has: new Set(["maintenance.shared"]) }],
+    ]),
+  });
+  for (const first of ["plant", "dietary"]) {
+    const attention = await loadAttention({
+      viewer: viewerBoth,
+      size: "M",
+      facts: {
+        ...base,
+        workOrders: async (id: string) => {
+          if (id !== first) await new Promise((resolve) => setImmediate(resolve));
+          return id === "dietary" ? [] : [row];
+        },
+        assetExceptions: async (id: string) => id === "dietary"
+          ? [{
+              group: "Asset",
+              status: "Assigned · R-7",
+              temporal: "NotConfirmed",
+              unitId: "unit-2c",
+              unitName: "2C",
+              sourceHref: "/repairs/wo",
+              availableActions: [],
+              sortRank: 1,
+              workOrderId: "wo",
+            }]
+          : [],
+      } as unknown as DashboardFactPack,
+    });
+    const alerts = attention.attention?.filter((item) => item.href === "/repairs/wo") ?? [];
+    assert.equal(alerts.length, 1, first);
+    assert.equal(alerts[0]?.departmentId, "plant", first);
+    assert.equal(alerts[0]?.severity, "act_now", first);
+    assert.equal(alerts[0]?.dueAt, NOW.toISOString(), first);
+  }
+  const glance = await loadGlance({
+    viewer: viewerBoth,
+    size: "M",
+    facts: { ...base, workOrders: async () => [row] } as unknown as DashboardFactPack,
+  });
+  const lines = glance.state === "ready" ? glance.model.lines : [];
+  assert.equal(lines.filter((line) => /open repair/i.test(line.detail ?? "")).length, 1);
+  assert.match(lines.find((line) => line.id === "plant")?.detail ?? "", /open repair/i);
+});
+
+test("summary omits repair details, and a view keeps the deadline", async () => {
+  const row = order({});
+  const other = {
+    group: "Asset",
+    status: "Assigned · OTHER-99",
+    temporal: "NotConfirmed" as const,
+    unitId: "unit-2c",
+    unitName: "2C",
+    sourceHref: "/repairs/other",
+    availableActions: [],
+    sortRank: 1,
+    workOrderId: "other",
+  };
+  const facility = viewer({
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["plant", "dietary"],
+    departments: [
+      { id: "plant", name: "Plant" },
+      { id: "dietary", name: "Food" },
+    ],
+    departmentAccess: { plant: "VIEW", dietary: "SUMMARY" },
+    operators: { dietary: { operatingModel: "VENDOR_RUN", operatorName: "Food partner" } },
+  });
+  const attention = await loadAttention({
+    viewer: facility,
+    size: "S",
+    facts: facts({
+      departmentIds: ["plant", "dietary"],
+      capabilities: async () => new Map([
+        ["plant", { has: new Set(["maintenance.shared"]) }],
+        ["dietary", { has: new Set(["maintenance.shared"]) }],
+      ]),
+      workOrders: async (id: string) => {
+        if (id === "dietary") throw new Error("source unavailable");
+        return [row];
+      },
+      assetExceptions: async (id: string) => (id === "dietary" ? [other] : []),
+    }),
+  });
+  const rendered = JSON.stringify(attention.state === "ready" ? attention.model.lines : attention);
+  assert.equal(rendered.includes("OTHER-99"), false);
+  assert.equal(rendered.includes("/repairs/other"), false);
+  assert.match(rendered, /\/repairs\/wo/);
+  assert.equal(attention.attention?.[0]?.dueAt, NOW.toISOString());
+  assert.equal(attention.state === "ready" ? attention.model.lines.some((line) => line.id === "maintenance-incomplete") : false, true);
+
+  const tomorrow = order({ id: "tomorrow", dueAt: new Date(+NOW + 86_400_000) });
+  const dates = await loadAttention({
+    viewer: viewer(),
+    size: "M",
+    facts: facts({ workOrders: async () => [row, tomorrow] }),
+  });
+  const details = dates.attention?.map((item) => item.detail) ?? [];
+  assert.equal(details.length, 2);
+  assert.notEqual(details[0], details[1]);
+  assert.match(details.join("\n"), /Overdue/);
+  assert.match(details.join("\n"), /Due/);
+});
+
+test("a truncated issue page warns on attention, and a failed work-order read keeps the exception", async () => {
+  const issues = Object.assign(
+    [{
+      group: "Asset",
+      status: "Reported · 2C",
+      temporal: "NotConfirmed" as const,
+      unitId: "u",
+      unitName: "2C",
+      sourceHref: "/asset-issues/i1",
+      availableActions: [],
+      sortRank: 1,
+      issueId: "i1",
+    }],
+    { detailIncomplete: true },
+  );
+  const attention = await loadAttention({
+    viewer: viewer(),
+    size: "M",
+    facts: facts({ assetExceptions: async () => issues, workOrders: async () => [] }),
+  });
+  assert.equal(attention.state === "ready" ? attention.model.lines.some((line) => line.id === "maintenance-incomplete") : false, true);
+
+  const survived = await loadMaintenance({
+    viewer: viewer(),
+    size: "M",
+    facts: facts({
+      workOrders: async () => {
+        throw new Error("source unavailable");
+      },
+      assetExceptions: async () => [{
+        group: "Asset",
+        status: "Assigned · R-7",
+        temporal: "NotConfirmed" as const,
+        unitId: "u",
+        unitName: "2C",
+        sourceHref: "/repairs/wo",
+        availableActions: [],
+        sortRank: 1,
+        workOrderId: "wo",
+      }],
+    }),
+  });
+  assert.equal(survived.state, "ready");
+  assert.equal(survived.state === "ready" ? survived.model.lines.some((line) => line.href === "/repairs/wo") : false, true);
+  assert.equal(survived.state === "ready" ? survived.model.lines.some((line) => line.id === "maintenance-incomplete") : false, true);
+});
+
 test("the open queue is shared by the responsible department and does not grant a second identity", () => {
   const where = workOrderQueueWhere({ facilityId: "facility", departmentId: DEPARTMENT });
   assert.deepEqual(where.OR, [

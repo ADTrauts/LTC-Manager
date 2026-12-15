@@ -313,9 +313,22 @@ export function requireConfigureRoutes(decision: OperationalRequestAuthorityDeci
   }
 }
 
+function plantWorkOrderAccessDenied(message: string): Error {
+  const error = new Error(message);
+  Object.assign(error, { authorizationDenied: true });
+  return error;
+}
+
 export function requirePlantWorkOrderManage(decision: OperationalRequestAuthorityDecision) {
   if (!decision.canManageWorkOrders && !decision.canActOnAssignedWorkOrder) {
-    throw new Error(decision.reason ?? "Work Order management denied.");
+    throw plantWorkOrderAccessDenied(decision.reason ?? "Work Order management denied.");
+  }
+}
+
+/** Queue reads for View. Manage, internal notes, or the assigned technician. A denial is not a failed source. */
+export function requirePlantWorkOrderRead(decision: OperationalRequestAuthorityDecision) {
+  if (!decision.canManageWorkOrders && !decision.canViewInternalNotes && !decision.canActOnAssignedWorkOrder) {
+    throw plantWorkOrderAccessDenied(decision.reason ?? "Work Order access denied.");
   }
 }
 

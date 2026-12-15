@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assignedWorkOrderHistoryRange } from "@/lib/employee-runtime-flow/load-canonical-contributors";
+import { assignedWorkOrderHistoryRange, assignedWorkOrderJobFlowQuery } from "@/lib/employee-runtime-flow/load-canonical-contributors";
 import { composeJobFlowItems } from "@/lib/employee-runtime-flow/job-flow-item";
 import type { JobFlowWorkOrderSource } from "@/lib/employee-runtime-flow/job-flow-item";
 import { resolveEmployeeNextAction } from "@/lib/employee-runtime-flow/next-action";
@@ -299,6 +299,110 @@ test("completed history uses the local day on both 2026 clock changes", () => {
     const range = assignedWorkOrderHistoryRange({ serviceDayStartsAt: window.start, serviceDayEndsAt: window.end });
     assert.equal(+window.end - +window.start, hours * 3_600_000);
     assert.equal(+range.gte, +window.start);
-    assert.equal(range.lt ? +range.lt : NaN, +window.end);
+    assert.equal(+range.lt, +window.end);
   }
+});
+
+test("a room Next stays on that room, and cancellation history uses the terminal instant", () => {
+  const assignment = {
+    id: "daily",
+    roleKey: "TECH",
+    roleLabel: "Plant",
+    unitId: "u",
+    unitName: "u",
+    startsAt: null,
+    endsAt: null,
+    status: "ACTIVE",
+    scopeKind: "SPACES" as const,
+  };
+  const workOrders = ["2C", "2A"].map((id) => repair({ id, title: id, spaceId: id }));
+  const flow = composeEmployeeRuntimeFlow({
+    operationalAssignmentsEnabled: true,
+    canonicalLogsEnabled: false,
+    currentAssignment: assignment,
+    upcomingAssignment: null,
+    assignmentLocations: [],
+    spaceRefs: [{ spaceId: "2C", departmentId: "plant", unitId: "u", displayName: "2C" }],
+    states: [],
+    templateEvidence: [],
+    workOrders,
+    evaluatedAt: NOW,
+    deviceBoundUnitId: "u",
+  });
+  const room = presentEmployeeRuntimeExperience({ flow, grain: "space", spaceId: "2C", landingUnitId: "u", timezone: ZONE });
+  const other = presentEmployeeRuntimeExperience({ flow, grain: "space", spaceId: "2D", landingUnitId: "u", timezone: ZONE });
+  const mismatch = presentEmployeeRuntimeExperience({
+    flow: composeEmployeeRuntimeFlow({
+      operationalAssignmentsEnabled: true,
+      canonicalLogsEnabled: false,
+      currentAssignment: assignment,
+      upcomingAssignment: null,
+      assignmentLocations: [],
+      spaceRefs: [{ spaceId: "2C", departmentId: "plant", unitId: "u", displayName: "2C" }],
+      states: [],
+      templateEvidence: [],
+      workOrders,
+      evaluatedAt: NOW,
+      deviceBoundUnitId: "v",
+    }),
+    grain: "neighborhood",
+    landingUnitId: "u",
+    timezone: ZONE,
+  });
+  assert.equal(room.workOrders.length, 1);
+  assert.equal(room.workOrders[0]?.id, "2C");
+  assert.equal(room.next?.href, "/repairs/2C");
+  assert.equal(other.next, null);
+  assert.equal(other.workOrders.some((item) => item.actionLabel === "Open"), false);
+  assert.equal(mismatch.deviceMismatch, true);
+  assert.equal(mismatch.next, null);
+  assert.equal(mismatch.workOrders.some((item) => item.actionLabel === "Open"), false);
+
+  const cancelled = presentEmployeeRuntimeExperience({
+    flow: composeEmployeeRuntimeFlow({
+      operationalAssignmentsEnabled: true,
+      canonicalLogsEnabled: false,
+      currentAssignment: null,
+      upcomingAssignment: null,
+      assignmentLocations: [],
+      spaceRefs: [],
+      states: [],
+      templateEvidence: [],
+      workOrders: [repair({ id: "cancel", title: "cancel", status: "CANCELLED", completedAt: NOW })],
+      evaluatedAt: NOW,
+    }),
+    grain: "neighborhood",
+    landingUnitId: "u",
+    timezone: ZONE,
+  });
+  assert.equal(cancelled.next, null);
+  assert.equal(cancelled.workOrders[0]?.actionLabel, "View");
+  assert.match(cancelled.workOrders[0]?.stateLabel ?? "", /cancelled/i);
+
+  const window = getFacilityLocalTodayWindow(ZONE, NOW);
+  const query = assignedWorkOrderJobFlowQuery({
+    facilityId: "f",
+    departmentId: "plant",
+    employeeId: "tech",
+    serviceDayStartsAt: window.start,
+    serviceDayEndsAt: window.end,
+  });
+  const clause = query.where.OR.find((entry) => "status" in entry && entry.status === "CANCELLED");
+  assert.equal(query.select.completedAt, true);
+  assert.ok(clause && "completedAt" in clause);
+  const range = clause && "completedAt" in clause ? clause.completedAt : null;
+  const events = [
+    { id: "yesterday", status: "CANCELLED", completedAt: new Date(+window.start - 60_000), updatedAt: NOW },
+    { id: "today", status: "CANCELLED", completedAt: NOW, updatedAt: new Date(+window.end + 60_000) },
+  ];
+  const kept = events.filter((row) => range && row.completedAt >= range.gte && row.completedAt < range.lt).map((row) => row.id);
+  assert.deepEqual(kept, ["today"]);
+
+  const exact = repair({ id: "exact", title: "exact" });
+  const future = repair({ id: "future", title: "future", priority: "URGENT", dueAt: new Date(+NOW + 3_600_000) });
+  const online = composeJobFlowItems({ workOrders: [exact, future], evaluatedAt: NOW });
+  const cached = online.map((item) => serializeOfflineJobFlowItem(item));
+  assert.equal(online.find((item) => item.ownerId === "exact")?.attention, "needs_attention");
+  assert.equal(cached.find((item) => item.ownerId === "future")?.attention, "upcoming");
+  assert.equal(cached.every((item) => item.offlineAction === null), true);
 });

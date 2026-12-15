@@ -13,9 +13,10 @@ import {
   isKeyPointExecutionClosed,
   keyPointReviewRequired,
   projectRecordRequirement,
-  workOrderEmployeeAttention,
+  projectWorkOrder,
   workOrderOccurrenceKey,
   workOrderPriorityRank,
+  type ProjectedWorkOrder,
   type TimelineEntry,
 } from "@/lib/timeline";
 
@@ -106,6 +107,9 @@ export type JobFlowWorkOrderSource = {
   priority?: string | null;
   /** Owner response requirement. It does not change the deadline band. */
   responseRequirement?: string | null;
+  /** Terminal instant. Cancellation uses the same owner field as completion, with status CANCELLED. */
+  completedAt?: Date | null;
+  responsibleDepartmentId?: string | null;
 };
 
 export type JobFlowAssignmentExceptionSource = {
@@ -332,14 +336,41 @@ export function jobFlowItemsFromMilestones(
   return rows.map(jobFlowItemFromMilestone);
 }
 
+function attentionFromProjected(projected: ProjectedWorkOrder, evaluated: boolean): JobFlowItemAttention {
+  const status = projected.entry.ownerStatus;
+  if (status === "COMPLETED") return "completed";
+  if (status === "CANCELLED") return "not_applicable";
+  if (status === "ON_HOLD" || status === "WAITING_ON_VENDOR") return "informational";
+  if (!projected.entry.executionOpen) return "informational";
+  if (!evaluated || !projected.dueAt) return "upcoming";
+  return projected.dueState === "OVERDUE" ? "needs_attention" : "upcoming";
+}
+
 export function jobFlowItemFromWorkOrder(
   row: JobFlowWorkOrderSource,
   evaluatedAt: Date | null = null,
 ): JobFlowItem {
+  const projected = projectWorkOrder({
+    id: row.id,
+    status: row.status,
+    dueAt: row.dueAt,
+    now: evaluatedAt ?? new Date(0),
+    departmentId: row.responsibleDepartmentId ?? null,
+    unitId: row.unitId,
+    spaceId: row.spaceId,
+    assetId: row.assetId,
+    assignedEmployeeId: null,
+    priority: row.priority,
+    responseRequirement: row.responseRequirement,
+    pmOccurrenceId: row.pmOccurrenceId,
+    label: row.title.trim() || row.repairCode,
+    completedAt: row.status === "COMPLETED" ? row.completedAt ?? null : null,
+    cancelledAt: row.status === "CANCELLED" ? row.completedAt ?? null : null,
+  });
   return {
     ownerKind: "WORK_ORDER",
     ownerId: row.id,
-    occurrenceKey: workOrderOccurrenceKey(row.id),
+    occurrenceKey: projected.entry.identity.occurrenceKey || workOrderOccurrenceKey(row.id),
     place: {
       unitId: row.unitId,
       spaceId: row.spaceId,
@@ -348,22 +379,18 @@ export function jobFlowItemFromWorkOrder(
     time: {
       windowStartsAt: null,
       windowEndsAt: null,
-      dueAt: row.dueAt,
+      dueAt: projected.dueAt,
       windowStartLocal: null,
       windowEndLocal: null,
     },
     ownerState: row.pmOccurrenceId
       ? `${row.status}:pm:${row.pmOccurrenceId}`
       : row.status,
-    attention: workOrderEmployeeAttention({
-      status: row.status,
-      dueAt: row.dueAt,
-      evaluatedAt,
-    }),
-    label: row.title.trim() || row.repairCode,
+    attention: attentionFromProjected(projected, evaluatedAt != null),
+    label: projected.entry.label,
     href: `/repairs/${row.id}`,
     domainPriorityRank: workOrderPriorityRank(row.priority),
-    acceptsCompletion: false,
+    acceptsCompletion: projected.entry.acceptsCompletion,
   };
 }
 

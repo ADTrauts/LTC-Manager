@@ -601,14 +601,15 @@ export async function buildRuntimeBundle(
       }
     }
 
-    const serviceDayStartsAt = getFacilityLocalTodayWindow(facilityTimezone, now).start;
+    const serviceDay = getFacilityLocalTodayWindow(facilityTimezone, now);
     const [assignedWorkOrders, ownCallOffExceptions] = await Promise.all([
       dietary.key === "PLANT"
         ? loadAssignedWorkOrdersForJobFlow({
             facilityId: input.session.facilityId,
             departmentId: dietary.id,
             employeeId: actor.employeeId,
-            serviceDayStartsAt,
+            serviceDayStartsAt: serviceDay.start,
+            serviceDayEndsAt: serviceDay.end,
           })
         : Promise.resolve([]),
       loadOwnCallOffAssignmentExceptions({
@@ -633,6 +634,7 @@ export async function buildRuntimeBundle(
       workOrders: assignedWorkOrders,
       preventiveMaintenance: [],
       assignmentExceptions: ownCallOffExceptions,
+      evaluatedAt: now,
       deviceBoundUnitId: input.deviceBoundUnitId,
       offline: {
         bundleRevision: serverRevision,
@@ -808,11 +810,12 @@ export async function buildRuntimeBundle(
           description: true,
           status: true,
           priority: true,
+          dueAt: true,
           asset: { select: { name: true } },
           unit: { select: { name: true } },
         },
         take: 40,
-        orderBy: [{ priority: "desc" }, { requestedAt: "asc" }],
+        orderBy: [{ dueAt: "asc" }, { requestedAt: "asc" }],
       });
       plantWorkOrderContext = {
         readOnly: true,
@@ -824,6 +827,7 @@ export async function buildRuntimeBundle(
           summary: w.description,
           status: w.status,
           priority: w.priority,
+          dueAt: w.dueAt?.toISOString() ?? null,
           assetName: w.asset?.name ?? null,
           unitName: w.unit?.name ?? null,
         })),

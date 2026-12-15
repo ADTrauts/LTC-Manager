@@ -28,42 +28,31 @@ const OPEN_WO_STATUSES = [
   "ON_HOLD",
 ] as const;
 
-/** Completed and cancelled history for one local service day: [start, end). */
+/** Completed and cancelled history for one local service day: [start, end). The end is required. */
 export function assignedWorkOrderHistoryRange(input: {
   serviceDayStartsAt: Date;
-  serviceDayEndsAt?: Date;
-}): { gte: Date; lt?: Date } {
-  return input.serviceDayEndsAt
-    ? { gte: input.serviceDayStartsAt, lt: input.serviceDayEndsAt }
-    : { gte: input.serviceDayStartsAt };
+  serviceDayEndsAt: Date;
+}): { gte: Date; lt: Date } {
+  return { gte: input.serviceDayStartsAt, lt: input.serviceDayEndsAt };
 }
 
-export async function loadAssignedWorkOrdersForJobFlow(input: {
+export function assignedWorkOrderJobFlowQuery(input: {
   facilityId: string;
   departmentId: string;
   employeeId: string;
-  /** Facility service-day start (UTC instant) for including today's completions. */
   serviceDayStartsAt: Date;
-  /** Exclusive end of that local day. Completions at the next midnight stay on the next day. */
-  serviceDayEndsAt?: Date;
-}): Promise<JobFlowWorkOrderSource[]> {
+  serviceDayEndsAt: Date;
+}) {
   const historyAt = assignedWorkOrderHistoryRange(input);
-  const completedAt = historyAt;
-  const rows = await prisma.repair.findMany({
+  return {
     where: {
       responsibleDepartmentId: input.departmentId,
       assignedEmployeeId: input.employeeId,
       unit: { facilityId: input.facilityId },
       OR: [
         { status: { in: [...OPEN_WO_STATUSES] } },
-        {
-          status: "COMPLETED",
-          completedAt,
-        },
-        {
-          status: "CANCELLED",
-          updatedAt: historyAt,
-        },
+        { status: "COMPLETED" as const, completedAt: historyAt },
+        { status: "CANCELLED" as const, completedAt: historyAt },
       ],
     },
     select: {
@@ -78,7 +67,24 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
       pmOccurrenceId: true,
       workOrderKind: true,
       priority: true,
+      completedAt: true,
     },
+  };
+}
+
+export async function loadAssignedWorkOrdersForJobFlow(input: {
+  facilityId: string;
+  departmentId: string;
+  employeeId: string;
+  /** Facility service-day start (UTC instant) for including today's completions. */
+  serviceDayStartsAt: Date;
+  /** Exclusive end of that local day. Completions at the next midnight stay on the next day. */
+  serviceDayEndsAt: Date;
+}): Promise<JobFlowWorkOrderSource[]> {
+  const query = assignedWorkOrderJobFlowQuery(input);
+  const rows = await prisma.repair.findMany({
+    where: query.where,
+    select: query.select,
     orderBy: [{ dueAt: "asc" }, { requestedAt: "asc" }],
   });
 
@@ -94,6 +100,7 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
     pmOccurrenceId: row.pmOccurrenceId,
     workOrderKind: row.workOrderKind,
     priority: row.priority,
+    completedAt: row.completedAt,
   }));
 }
 

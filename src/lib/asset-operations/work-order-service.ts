@@ -1283,7 +1283,7 @@ export async function listWorkOrders(
   input: { facilityId: string; departmentId: string; take?: number; client?: DbClient; spaceIdFilter?: ReadonlySet<string> },
 ) {
   const client = input.client ?? prisma;
-  await resolveWorkOrderActorAuthority(session, input.facilityId, input.departmentId);
+  await resolveWorkOrderActorAuthority(session, input.facilityId, input.departmentId, { purpose: "read" });
   const queue = await queryWorkOrderQueue(client, input);
   const listed = queue.rows.map((workOrder) => ({
     workOrder,

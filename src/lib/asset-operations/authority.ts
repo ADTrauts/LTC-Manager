@@ -220,9 +220,22 @@ export function requireAssetManage(decision: AssetOperationsAuthorityDecision) {
   }
 }
 
+function workOrderAccessDenied(message: string): Error {
+  const error = new Error(message);
+  Object.assign(error, { authorizationDenied: true });
+  return error;
+}
+
 export function requireWorkOrderManage(decision: AssetOperationsAuthorityDecision) {
   if (!decision.canManageWorkOrders) {
-    throw new Error(decision.reason ?? "Work Order management denied.");
+    throw workOrderAccessDenied(decision.reason ?? "Work Order management denied.");
+  }
+}
+
+/** Queue reads. Manage, management notes, or an assigned technician. Runtime view alone is not a queue. */
+export function requireWorkOrderRead(decision: AssetOperationsAuthorityDecision) {
+  if (!decision.canManageWorkOrders && !decision.canViewManagementNotes) {
+    throw workOrderAccessDenied(decision.reason ?? "Work Order access denied.");
   }
 }
 

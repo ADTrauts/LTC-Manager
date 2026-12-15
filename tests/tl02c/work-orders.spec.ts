@@ -52,9 +52,28 @@ test("the assigned cooler repair is one overdue item, then one closeout", async 
     "href",
     `/repairs/${fixture.repairId}`,
   );
+  const bundleResponse = await techPage.evaluate(async (unitId) => {
+    const response = await fetch("/api/offline/runtime-bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ unitId }),
+    });
+    return { ok: response.ok, body: await response.json() };
+  }, fixture.unitId);
+  expect(bundleResponse.ok).toBe(true);
+  const cachedItems = (bundleResponse.body as { bundle?: { jobFlowItemContext?: { items?: Array<{ ownerId?: string; attention?: string; offlineAction?: string | null }> } } }).bundle?.jobFlowItemContext?.items ?? [];
+  const cachedCooler = cachedItems.find((item) => item.ownerId === fixture.repairId);
+  expect(cachedCooler?.attention).toBe("needs_attention");
+  expect(cachedCooler?.offlineAction ?? null).toBeNull();
   await techPage.context().setOffline(true);
   await expect(techPage.getByRole("button", { name: "Complete Work Order" })).toHaveCount(0);
   await expect(techItem.getByRole("link", { name: "Open" })).toBeVisible();
+  const cachedStrip = techPage.getByTestId("offline-job-flow-context");
+  if (await cachedStrip.count()) {
+    await expect(cachedStrip.getByTestId("offline-job-flow-item")).toContainText("Repair cooler");
+    await expect(cachedStrip.getByRole("button", { name: "Complete Work Order" })).toHaveCount(0);
+  }
   await techPage.context().setOffline(false);
 
   await supervisorPage.goto(`/repairs/${fixture.repairId}`);

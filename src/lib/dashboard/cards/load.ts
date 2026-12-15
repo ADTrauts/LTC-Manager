@@ -1,5 +1,5 @@
 import type { SupervisorAssetExceptionItem } from "@/lib/asset-operations/load-runtime-assets";
-import { evaluateWorkOrderDueState } from "@/lib/asset-operations/work-order-due-state";
+import { projectWorkOrder } from "@/lib/timeline";
 import { workOrderPriorityAuthorityLabel, workOrderStatusAuthorityLabel } from "@/lib/asset-operations/work-order-semantics";
 import { buildQuickActions } from "@/lib/dashboard/shortcuts/build-quick-actions";
 import { resolveCompositionConfig } from "@/lib/dashboard/shortcuts/workspace-composition";
@@ -8,7 +8,7 @@ import { emptyPmRunBoardCounts, type PmRunBoardCounts } from "@/lib/preventive-m
 import { presentHandoffsFromBoard } from "@/lib/staffing/handoffs/present-handoffs-from-board";
 import { summarizeCallDowns } from "@/lib/scheduling/call-down";
 
-import { mergeAttentionItems, scopeAttentionToViewer } from "../attention";
+import { mergeAttentionItems, scopeAttentionToViewer, type DashboardAttentionItem } from "../attention";
 import { attentionFromAssetExceptions } from "../attention-mappers/asset-exceptions";
 import { attentionFromWorkOrders, type DashboardWorkOrderRow } from "../attention-mappers/work-orders";
 import { attentionFromCoverage, callOffsForPlaces, unresolvedCallOffShiftIds, verifiedCallOffShiftIds } from "../attention-mappers/coverage";
@@ -55,12 +55,34 @@ async function safe<T>(load: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-async function readSource<T>(load: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+async function readSource<T>(load: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; denied: boolean }> {
   try {
     return { ok: true, value: await load() };
-  } catch {
-    return { ok: false };
+  } catch (error) {
+    const denied = Boolean(
+      error &&
+        typeof error === "object" &&
+        ("authorizationDenied" in error
+          ? (error as { authorizationDenied?: boolean }).authorizationDenied
+          : error instanceof Error && /denied/i.test(error.message)),
+    );
+    return { ok: false, denied };
   }
+}
+
+/** Facility cards cannot use one mode for every Department. None contributes nothing. */
+function departmentContribution(viewer: DashboardViewer, departmentId: string): "detail" | "summary" | "none" {
+  const access = viewer.departmentAccess;
+  if (!access || Object.keys(access).length === 0) return "detail";
+  const mode = access[departmentId];
+  if (mode === "SUMMARY") return "summary";
+  if (mode === "MANAGE" || mode === "VIEW") return "detail";
+  return "none";
+}
+
+function repairOwnedBy(departmentId: string, order: DashboardWorkOrderRow): boolean {
+  const responsible = order.workOrder.responsibleDepartmentId;
+  return !responsible || responsible === departmentId;
 }
 
 function teamPlaces(viewer: DashboardViewer): ReadonlySet<string> | null {
@@ -265,18 +287,32 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
   const repairIds = new Set<string>();
   await Promise.all(
     input.facts.departmentIds.map(async (departmentId) => {
+      const access = departmentContribution(input.viewer, departmentId);
+      if (access === "none") return;
       departments += 1;
       const [exceptionResult, orderResult] = await Promise.all([
         readSource(() => input.facts.assetExceptions(departmentId)),
         readSource(() => input.facts.workOrders(departmentId)),
       ]);
-      if (!exceptionResult.ok || !orderResult.ok) failed = true;
+      if (!orderResult.ok && !orderResult.denied) failed = true;
+      if (!exceptionResult.ok && !exceptionResult.denied) failed = true;
+      if (access === "summary") {
+        if (!orderResult.ok) return;
+        saw = true;
+        const listed = listedWorkOrders(orderResult.value);
+        if (listed.detailIncomplete) failed = true;
+        const owned = listed.rows.filter((order) => repairOwnedBy(departmentId, order));
+        if (listed.openCount != null && owned.length === listed.rows.length) aggregate = (aggregate ?? 0) + listed.openCount;
+        else aggregate = (aggregate ?? 0) + owned.length;
+        return;
+      }
       if (exceptionResult.ok) {
         saw = true;
         const meta = exceptionResult.value as { detailIncomplete?: boolean };
         if (meta.detailIncomplete) failed = true;
         for (const item of exceptionResult.value) {
-          if (item.workOrderId && !item.issueId) continue;
+          const pureWorkOrder = Boolean(item.workOrderId && !item.issueId);
+          if (pureWorkOrder && (orderResult.ok || orderResult.denied)) continue;
           exceptions.push(item);
         }
       }
@@ -284,8 +320,9 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
       saw = true;
       const listed = listedWorkOrders(orderResult.value);
       if (listed.detailIncomplete) failed = true;
-      if (listed.openCount != null) aggregate = (aggregate ?? 0) + listed.openCount;
-      for (const order of listed.rows) {
+      const owned = listed.rows.filter((order) => repairOwnedBy(departmentId, order));
+      if (listed.openCount != null && owned.length === listed.rows.length) aggregate = (aggregate ?? 0) + listed.openCount;
+      for (const order of owned) {
         const rawStatus = order.workOrder.status;
         const presentedStatus = order.presentation?.status ?? rawStatus;
         if (presentedStatus === "COMPLETED" || presentedStatus === "CANCELED" || rawStatus === "COMPLETED" || rawStatus === "CANCELLED") {
@@ -293,18 +330,27 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
         }
         if (repairIds.has(order.workOrder.id)) continue;
         repairIds.add(order.workOrder.id);
-        const due = evaluateWorkOrderDueState({
+        const projected = projectWorkOrder({
+          id: order.workOrder.id,
           status: rawStatus,
           dueAt: order.workOrder.dueAt ?? null,
           now: input.facts.now,
+          timeZone: maintenanceTimeZone(input),
+          departmentId: order.workOrder.responsibleDepartmentId ?? departmentId,
+          unitId: order.workOrder.unitId ?? null,
+          spaceId: order.workOrder.spaceId ?? null,
+          assetId: order.workOrder.assetId ?? null,
+          assignedEmployeeId: order.workOrder.assignedEmployeeId ?? null,
+          priority: order.workOrder.priority ?? order.presentation?.priority ?? null,
+          label: order.workOrder.title?.trim() || order.workOrder.repairCode || "Work order",
         });
         orders.push({
           id: order.workOrder.id,
-          title: order.workOrder.title?.trim() || order.workOrder.repairCode || "Work order",
+          title: projected.entry.label,
           detail: [maintenanceStatusLabel(presentedStatus), maintenancePriorityLabel(order.presentation?.priority), order.workOrder.unit?.name]
             .filter((part): part is string => Boolean(part))
             .join(" · "),
-          late: due === "OVERDUE",
+          late: projected.dueState === "OVERDUE",
           href: `/repairs/${order.workOrder.id}`,
         });
       }
@@ -340,6 +386,7 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   const places = teamPlaces(viewer);
   let callOffReadFailed = false;
   let maintenanceReadFailed = false;
+  const repairCandidates: { id: string; item: DashboardAttentionItem; verified: boolean }[] = [];
   await Promise.all(
     facts.departmentIds.map(async (departmentId) => {
       const capability = capabilities.get(departmentId);
@@ -370,24 +417,40 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
           requirements,
         }),
       );
-      if (!exceptionResult.ok || !orderResult.ok) maintenanceReadFailed = true;
-      if (orderResult.ok) {
-        const listed = listedWorkOrders(orderResult.value);
-        if (listed.detailIncomplete) maintenanceReadFailed = true;
-        lists.push(
-          attentionFromWorkOrders({
-            departmentId,
-            now: facts.now,
-            timeZone: maintenanceTimeZone(input),
-            orders: listed.rows,
-          }),
-        );
-      }
-      if (exceptionResult.ok) {
-        const residual = orderResult.ok
-          ? exceptionResult.value.filter((item) => !(item.workOrderId && !item.issueId))
-          : exceptionResult.value;
-        lists.push(attentionFromAssetExceptions({ departmentId, items: residual }));
+      const access = departmentContribution(viewer, departmentId);
+      if (access !== "none") {
+        if (!orderResult.ok && !orderResult.denied) maintenanceReadFailed = true;
+        if (!exceptionResult.ok && !exceptionResult.denied) maintenanceReadFailed = true;
+        if (exceptionResult.ok) {
+          const meta = exceptionResult.value as { detailIncomplete?: boolean };
+          if (meta.detailIncomplete) maintenanceReadFailed = true;
+        }
+        if (orderResult.ok) {
+          const listed = listedWorkOrders(orderResult.value);
+          if (listed.detailIncomplete) maintenanceReadFailed = true;
+          if (access === "detail") {
+            for (const item of attentionFromWorkOrders({
+              departmentId,
+              now: facts.now,
+              timeZone: maintenanceTimeZone(input),
+              orders: listed.rows.filter((order) => repairOwnedBy(departmentId, order) || order.workOrder.requestingDepartmentId === departmentId),
+            })) {
+              if (!viewer.scopeDepartmentIds.includes(item.departmentId)) item.departmentId = departmentId;
+              repairCandidates.push({ id: item.id, item, verified: true });
+            }
+          }
+        }
+        if (access === "detail" && exceptionResult.ok) {
+          const keepException = !orderResult.ok && !orderResult.denied;
+          const residual = exceptionResult.value.filter((item) => keepException || !(item.workOrderId && !item.issueId));
+          for (const item of attentionFromAssetExceptions({ departmentId, items: residual })) {
+            if (item.id.startsWith("maintenance:work_order:")) {
+              repairCandidates.push({ id: item.id, item, verified: false });
+            } else {
+              lists.push([item]);
+            }
+          }
+        }
       }
       if (capability?.has.has("menus")) {
         const menus = await safe(() => facts.menus(departmentId), { menus: [], unavailable: null });
@@ -417,6 +480,14 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
       }
     }),
   );
+  const repairs = new Map<string, { item: DashboardAttentionItem; verified: boolean }>();
+  for (const candidate of repairCandidates) {
+    const current = repairs.get(candidate.id);
+    if (!current || (candidate.verified && !current.verified) || (candidate.verified && current.verified && !current.item.dueAt && candidate.item.dueAt)) {
+      repairs.set(candidate.id, candidate);
+    }
+  }
+  if (repairs.size > 0) lists.push([...repairs.values()].map((candidate) => candidate.item));
   const presented = presentAttention(scopeAttentionToViewer(viewer, mergeAttentionItems(...lists)));
   if (maintenanceReadFailed && presented.state !== "ready") return { state: "unavailable", reason: "error" };
   const withMaintenance = maintenanceReadFailed && presented.state === "ready" && !presented.model.lines.some((line) => line.id === "maintenance-incomplete")
@@ -547,14 +618,17 @@ export async function loadGlance(input: CardLoadInput): Promise<CardResult<Dashb
         readSource(() => facts.workOrders(departmentId)),
       ]);
       const listed = orderResult.ok ? listedWorkOrders(orderResult.value) : null;
+      const owned = listed?.rows.filter((order) => repairOwnedBy(departmentId, order)) ?? [];
+      const openRows = owned.filter((order) => {
+        const status = order.presentation?.status ?? order.workOrder.status;
+        return status !== "COMPLETED" && status !== "CANCELED" && order.workOrder.status !== "CANCELLED";
+      });
       const openWorkOrders = listed
-        ? listed.openCount ??
-          listed.rows.filter((order) => {
-            const status = order.presentation?.status ?? order.workOrder.status;
-            return status !== "COMPLETED" && status !== "CANCELED" && order.workOrder.status !== "CANCELLED";
-          }).length
+        ? listed.openCount != null && owned.length === listed.rows.length
+          ? listed.openCount
+          : openRows.length
         : 0;
-      const workOrdersUnavailable = !orderResult.ok;
+      const workOrdersUnavailable = Boolean(orderResult.ok === false && !orderResult.denied);
       const openRequests = capability?.has.has("plant.maintenance")
         ? requests.length
         : requests.filter((request) => request.requestingDepartment.id === departmentId).length;
