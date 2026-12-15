@@ -180,7 +180,7 @@ test("a call-off opens Coverage attention and a replacement closes the same epis
         unitId: unit.id,
       },
     });
-    await assign(server.id, space.id);
+    const serverAssignment = await assign(server.id, space.id);
     await assign(
       outside.id,
       space.id,
@@ -242,6 +242,8 @@ test("a call-off opens Coverage attention and a replacement closes the same epis
     );
     const afterCallOff = await loadCoverageSlotSnapshot(db, scope);
     assert.equal(afterCallOff.get(slot.key)?.state, "UNCOVERED");
+    assert.equal(afterCallOff.get(slot.key)?.key, slot.key);
+    assert.equal(afterCallOff.get(slot.key)?.fillingAssignmentIds.includes(serverAssignment.id), false);
     const otherSlot = [...afterCallOff.values()].find(
       (row) => row.spaceId === otherSpace.id && row.responsibility === "SERVER",
     );
@@ -305,7 +307,11 @@ test("a call-off opens Coverage attention and a replacement closes the same epis
     await processNotificationOutboxRow(db, { outboxId: restoredIds[0]! });
     const closed = await db.coverageEpisode.findUniqueOrThrow({ where: { id: episode.id } });
     assert.equal(closed.closeReason, "RESTORED");
-    assert.equal((await loadCoverageSlotSnapshot(db, scope)).get(slot.key)?.state, "COVERED");
+    const restored = await loadCoverageSlotSnapshot(db, scope);
+    assert.equal(restored.get(slot.key)?.state, "COVERED");
+    assert.equal(restored.get(slot.key)?.key, slot.key);
+    assert.equal(restored.get(slot.key)?.fillingAssignmentIds.includes(serverAssignment.id), false);
+    assert.equal(restored.get(slot.key)?.fillingAssignmentIds.length, 1);
 
     const item = await db.operationalAssignmentTemplateItem.findFirstOrThrow({
       where: { templateId: template.id },

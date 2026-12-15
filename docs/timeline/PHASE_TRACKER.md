@@ -4,8 +4,9 @@
 | --- | --- | --- |
 | TL-01 Shared foundation and first integration | Implemented December 14, 2026 | Key Point identity across Runtime Location State, Dashboard, Calendar preview, and Employee Job Flow. Late-completion and next-action ordering regressions |
 | TL-01A Regression closure | Merged December 14, 2026 in pull request #77 (`b212e97b`) | Governing version, upcoming Key Point order, Harbor window instants, forecast/historical read-only mode. Staged at handoff and not promoted |
-| TL-02A Records | Implemented December 14, 2026, pending review | Record requirements on `TimelineEntry`. Saved exceptions close employee execution and keep supervisor review |
-| TL-02 Remaining consumers | Not started | Coverage, Work Orders as full Timeline entries, Preventive Maintenance, Notifications, and Audit reconstruction through the same entry type |
+| TL-02A Records | Merged December 14, 2026 in pull request #78 (`8f818607`). Staged at handoff and not promoted | Record requirements on `TimelineEntry`. Saved exceptions close employee execution and keep supervisor review |
+| TL-02B Coverage and Assignments | Implemented December 14, 2026, pending review | One Coverage need, its filling Assignments, and a linked Shift absence on the shared Timeline. The room and Dashboard use the same filled count |
+| TL-02 Remaining consumers | Not started | Work Orders as full Timeline entries, Preventive Maintenance, Notifications, and Audit reconstruction through the same entry type |
 | TL-03 Calendar experience | Not started | The full Calendar interface and employee event authoring. Depends on a reviewed CAL-05 reconciliation |
 | Visual Timeline | Not started | No new page and no redesign of Dashboard, Calendar, or Job Flow in TL-01 |
 
@@ -94,8 +95,22 @@ The pull-request database job [152141411537](https://github.com/ADTrauts/LTC-Man
 
 The same diagnostic after the fix exits 0. One room returns one overdue Record. An empty room set returns none. The department view keeps both, with 2D at `2026-12-14T16:30:00.000Z` ahead of 2C at noon. A future Record has no Employee Next link. Hermetic suite: 3930 tests, 3565 passed, 0 failed, 365 skipped. `tsc --noEmit` passed. ESLint reported no errors on the touched files.
 
-The signed-in pilot was rebuilt into `.next-dietary-pilot` on disposable `ltc_verify_tl02a_review` and then dropped. 12 passed and 2 skipped. The tablet Lunch and Records cases skipped. Chromium kept the 17-room Lunch regression and the Food Temperature save: one form save, View, Second side, the owner-seeded review state, and Overdue 0. TL-02B was not started.
+The signed-in pilot was rebuilt into `.next-dietary-pilot` on disposable `ltc_verify_tl02a_review` and then dropped. 12 passed and 2 skipped. The tablet Lunch and Records cases skipped. Chromium kept the 17-room Lunch regression and the Food Temperature save: one form save, View, Second side, the owner-seeded review state, and Overdue 0.
+
+Pull request #78 merged at `8f818607`. The staged deployment from that handoff was not promoted. CAL-05 and the visual redesign stay outside this pass.
+
+## TL-02B record
+
+Branch `feat/tl-02b-coverage-timeline`, cut from merged `origin/main` at `8f818607`. The walkthrough checkout stayed on `main`. No schema change.
+
+Before the change, Diagnostic A failed the called-off room and the replacement count. The owner snapshot was already uncovered after the call-off, and the room still counted the absent assignment. Diagnostic B returned tomorrow's call-offs, a quiet "Coverage is in place." card, and a quiet "No call-offs today." card. After the change both diagnostics exit 0. The same need stays one key. A assigned is 1 of 1. A called off is 0 of 1 with one room gap. B assigned while A remains called off is 1 of 1, filled by B. A's assignment row stays.
+
+A plain "Call-off" on the facility service date is today's absence. A missing unit stays unknown. A team limited to one room does not take a call-off from a shift unit. An empty room set does not say coverage is in place. A thrown call-off read is unavailable.
+
+Hermetic suite: 3939 tests, 3574 passed, 0 failed, 365 skipped. `tsc --noEmit` passed. ESLint reported no errors on the touched files. The disposable database `ltc_verify_tl02b` ran the Coverage call-off test, the runtime prefetch test, and the Dashboard foundation test: 23 passed, 0 failed. No schema change.
+
+Signed-in check on that database, free port, live evening of December 14, 2026. The seeded cycle is an all-day Service window so the room is active at that clock. The 12:08 Lunch case stays in the diagnostics and the hermetic tests. Seeded: the facility, the need, A's assignment, A's 07:00–15:00 shift, and D covering 2D. The supervisor signed in through the page. Department and team Dashboards said coverage was in place while both rooms were 1 of 1. The supervisor logged A's call-off in the schedule form. Reload showed 2C at 0 of 1 and 2D still covered. The team view named 2C and the call-off. The supervisor then created B's assignment on 2C. Reload showed 2C at 1 of 1, filled by B's new assignment, with A's original assignment still active and the same need key. The Dashboard room gap was gone and the call-off remained. One Coverage episode existed after the reads. Server A still saw the original assignment and the call-off notice, with no coverage task. Server B saw the 2C assignment and did not see A's call-off as their work.
 
 ## Next phase
 
-Move Coverage slots and maintenance deadlines onto `TimelineEntry` without a new store. Rebase and review CAL-05 against current main before any activation depends on this projection. Keep preview read-only until that review accepts a supported date, department, and place.
+Work Orders as full Timeline entries, Preventive Maintenance, Notifications, and Audit reconstruction stay open. Rebase and review CAL-05 against current main before any activation depends on this projection. Keep preview read-only until that review accepts a supported date, department, and place. TL-02B does not start that work.

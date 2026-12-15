@@ -19,8 +19,15 @@ import {
   facilityLocalDateToServiceDate,
   getFacilityServiceDate,
   loadFacilityTimezone,
+  resolveFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
+import {
+  assignmentCallOffExclusion,
+  previousServiceDateKey,
+  type CalledOffShift,
+} from "@/lib/scheduling/call-off-window";
+import type { ExcludedCoverageAssignment } from "./compose";
 import { dietaryMealTimingUpgradeRequired } from "@/lib/dietary/meal-timing";
 import { localHhMmFromInstant } from "@/lib/operational-cycles/key-time-day-expectation";
 
@@ -126,6 +133,7 @@ export async function prefetchRuntimeLocationInputs(
       coverageTemplatesByDepartmentId: new Map(),
       coveragePlanByDepartmentId: new Map(),
       assignmentsByDepartmentId: new Map(),
+      excludedAssignmentsByDepartmentId: new Map(),
       evidenceBySpaceId: new Map(),
       assetsBySpaceId: new Map(),
       issuesBySpaceId: new Map(),
@@ -226,7 +234,8 @@ export async function prefetchRuntimeLocationInputs(
   }
 
   stats.coveragePrefetchSets += 1;
-  const [templateRows, planRows, assignmentRows] = oaEnabled
+  const previousDate = facilityLocalDateToServiceDate(previousServiceDateKey(operationalDateKey));
+  const [templateRows, planRows, assignmentRows, callOffRows] = oaEnabled
     ? await Promise.all([
         prisma.operationalAssignmentTemplate.findMany({
           where: {
@@ -275,18 +284,52 @@ export async function prefetchRuntimeLocationInputs(
             locations: { select: { unitSpaceId: true } },
           },
         }),
+        prisma.scheduleEntry.findMany({
+          where: {
+            calledOffAt: { not: null },
+            departmentId: { in: departmentIds },
+            date: { in: [previousDate, serviceDate] },
+            employee: { facilityId: input.facilityId },
+          },
+          select: {
+            id: true,
+            employeeId: true,
+            departmentId: true,
+            date: true,
+            plannedStart: true,
+            plannedEnd: true,
+          },
+        }),
       ])
-    : [[], [], []];
+    : [[], [], [], []];
 
   const coverageTemplatesByDepartmentId = new Map<string, CoverageTemplateVersionRow[]>();
   const coveragePlanByDepartmentId = new Map<string, string | null>();
   const assignmentsByDepartmentId = new Map<string, CoverageAssignmentActual[]>();
+  const excludedAssignmentsByDepartmentId = new Map<string, ExcludedCoverageAssignment[]>();
   for (const departmentId of departmentIds) {
     coverageTemplatesByDepartmentId.set(departmentId, []);
     coveragePlanByDepartmentId.set(departmentId, null);
     assignmentsByDepartmentId.set(departmentId, []);
+    excludedAssignmentsByDepartmentId.set(departmentId, []);
   }
   if (oaEnabled) {
+    const facilityTimeZone = resolveFacilityTimezone(timezone);
+    const callOffsByDepartment = new Map<string, CalledOffShift[]>();
+    for (const row of callOffRows) {
+      if (!row.departmentId) continue;
+      const shift: CalledOffShift = {
+        id: row.id,
+        employeeId: row.employeeId,
+        departmentId: row.departmentId,
+        serviceDateKey: toServiceDateKey(row.date),
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
+      };
+      const list = callOffsByDepartment.get(row.departmentId) ?? [];
+      list.push(shift);
+      callOffsByDepartment.set(row.departmentId, list);
+    }
     for (const departmentId of departmentIds) {
       coverageTemplatesByDepartmentId.set(
         departmentId,
@@ -296,23 +339,40 @@ export async function prefetchRuntimeLocationInputs(
         departmentId,
         planRows.find((row) => row.departmentId === departmentId)?.status ?? null,
       );
-      assignmentsByDepartmentId.set(
-        departmentId,
-        assignmentRows
-          .filter((row) => row.departmentId === departmentId)
-          .map((row) => ({
-            id: row.id,
-            roleKey: row.roleKey,
-            status: row.status,
-            unitId: row.unitId,
-            coveredSpaceIds: row.locations.map((location) => location.unitSpaceId),
-            startsAt: row.startsAt,
-            endsAt: row.endsAt,
-            employeeId: row.employeeId,
-            employeeDisplayName:
-              `${row.employee.firstName} ${row.employee.lastName}`.trim() || null,
-          })),
-      );
+      const callOffs = callOffsByDepartment.get(departmentId) ?? [];
+      const counting: CoverageAssignmentActual[] = [];
+      const excluded: ExcludedCoverageAssignment[] = [];
+      for (const row of assignmentRows) {
+        if (row.departmentId !== departmentId) continue;
+        const actual: CoverageAssignmentActual = {
+          id: row.id,
+          roleKey: row.roleKey,
+          status: row.status,
+          unitId: row.unitId,
+          coveredSpaceIds: row.locations.map((location) => location.unitSpaceId),
+          startsAt: row.startsAt,
+          endsAt: row.endsAt,
+          employeeId: row.employeeId,
+          employeeDisplayName:
+            `${row.employee.firstName} ${row.employee.lastName}`.trim() || null,
+        };
+        const exclusion = assignmentCallOffExclusion({
+          employeeId: row.employeeId,
+          departmentId,
+          startsAt: row.startsAt,
+          endsAt: row.endsAt,
+          serviceDateKey: operationalDateKey,
+          callOffs,
+          timeZone: facilityTimeZone,
+        });
+        if (exclusion.excluded) {
+          excluded.push({ ...actual, shiftId: exclusion.shiftId });
+        } else {
+          counting.push(actual);
+        }
+      }
+      assignmentsByDepartmentId.set(departmentId, counting);
+      excludedAssignmentsByDepartmentId.set(departmentId, excluded);
     }
   }
 
@@ -584,6 +644,7 @@ export async function prefetchRuntimeLocationInputs(
     coverageTemplatesByDepartmentId,
     coveragePlanByDepartmentId,
     assignmentsByDepartmentId,
+    excludedAssignmentsByDepartmentId,
     evidenceBySpaceId,
     assetsBySpaceId,
     issuesBySpaceId,

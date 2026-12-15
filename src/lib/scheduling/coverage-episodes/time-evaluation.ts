@@ -306,5 +306,7 @@ function missingSlot(
     unitId: null,
     cycleStartsAt: null,
     cycleEndsAt: null,
+    sourceItemIds: [],
+    fillingAssignmentIds: [],
   };
 }

@@ -7,7 +7,7 @@ import type { Prisma } from "@prisma/client";
 
 import {
   buildOperationalTimeContext,
-  getFacilityLocalTodayWindow,
+  getFacilityServiceDate,
   loadFacilityTimezone,
 } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
@@ -27,17 +27,21 @@ export function buildPresenceCallOffItems(args: {
   const items: CallDownItem[] = [];
   for (const override of args.overrides) {
     const parsed = parseCallDownReason(override.reason);
-    if (!parsed.isCallDown) {
+    if (!override.recordedAbsence && !parsed.isCallDown) {
       continue;
     }
 
     const affectedUnitId = override.oldUnitId ?? override.newUnitId;
+    const displayReason = parsed.isCallDown
+      ? parsed.displayReason
+      : override.reason.trim() || "Call-off";
     items.push({
       id: override.id,
+      employeeId: override.employeeId,
       employeeName: `${override.employeeFirstName} ${override.employeeLastName}`,
       templateKey: parsed.templateKey,
       templateLabel: parsed.templateLabel,
-      reason: parsed.displayReason,
+      reason: displayReason,
       reasonDetails: parsed.details,
       oldUnitId: override.oldUnitId,
       oldUnitName: override.oldUnitName,
@@ -71,17 +75,17 @@ export function presenceCallOffDepartmentWhere(departmentId: string): Prisma.Sch
 
 export async function loadPresenceCallOffs(
   facilityId: string,
-  options: { departmentId?: string } = {},
+  options: { departmentId?: string; now?: Date } = {},
 ): Promise<CallDownData> {
-  const now = new Date();
+  const now = options.now ?? new Date();
   const facilityTimezone = await loadFacilityTimezone(prisma, facilityId);
-  const window = getFacilityLocalTodayWindow(facilityTimezone, now);
+  const serviceDate = getFacilityServiceDate(facilityTimezone, now);
   const dateIso = buildOperationalTimeContext({ now, facilityTimezone }).facilityLocalDate;
 
   const shifts = await prisma.scheduleEntry.findMany({
     where: {
       calledOffAt: { not: null },
-      date: { gte: window.start, lt: window.end },
+      date: serviceDate,
       employee: { facilityId },
       ...(options.departmentId ? presenceCallOffDepartmentWhere(options.departmentId) : {}),
     },
@@ -106,8 +110,9 @@ export async function loadPresenceCallOffs(
       employeeLastName: entry.employee.lastName,
       oldUnitId: null,
       oldUnitName: null,
-      newUnitId: entry.unitId ?? entry.id,
-      newUnitName: entry.unit?.name ?? "Schedule",
+      newUnitId: entry.unitId,
+      newUnitName: entry.unit?.name ?? null,
+      recordedAbsence: true,
       mealType:
         entry.shift === "BREAKFAST" || entry.shift === "LUNCH" || entry.shift === "DINNER"
           ? entry.shift

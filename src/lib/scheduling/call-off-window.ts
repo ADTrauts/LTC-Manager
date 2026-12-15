@@ -14,6 +14,7 @@ import { resolveFacilityWindowInstants } from "@/lib/operational-time/local-wind
 import { serviceDateWindow } from "@/lib/scheduling/operational-assignments/on-duty-supervisor";
 
 export type CalledOffShift = {
+  id?: string | null;
   employeeId: string;
   departmentId: string | null;
   serviceDateKey: string;
@@ -100,4 +101,38 @@ export function calledOffShiftExcludesAssignment(input: {
     shiftWindow.start.getTime() < assignmentEnd.getTime() &&
     assignmentStart.getTime() < shiftWindow.end.getTime()
   );
+}
+
+/**
+ * Coverage counts an Assignment only when no called-off Shift in the same
+ * Department covers it. Several matching Shifts still exclude the Assignment.
+ * The Shift id is returned only when exactly one Shift establishes the link.
+ */
+export function assignmentCallOffExclusion(input: {
+  employeeId: string;
+  departmentId: string;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  serviceDateKey: string;
+  callOffs: readonly CalledOffShift[];
+  timeZone: string;
+}): { excluded: boolean; shiftId: string | null } {
+  const matches = input.callOffs.filter((shift) =>
+    calledOffShiftExcludesAssignment({
+      shift,
+      assignment: {
+        employeeId: input.employeeId,
+        departmentId: input.departmentId,
+        startsAt: input.startsAt,
+        endsAt: input.endsAt,
+        serviceDateKey: input.serviceDateKey,
+      },
+      timeZone: input.timeZone,
+    }),
+  );
+  if (matches.length === 0) return { excluded: false, shiftId: null };
+  const shiftIds = [
+    ...new Set(matches.map((shift) => shift.id).filter((id): id is string => Boolean(id))),
+  ];
+  return { excluded: true, shiftId: shiftIds.length === 1 ? shiftIds[0]! : null };
 }

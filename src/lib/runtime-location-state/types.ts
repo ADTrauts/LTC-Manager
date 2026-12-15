@@ -17,6 +17,7 @@ import type { RunModelProvenance } from "@/lib/operational-cycles/present-run-op
 import type { KeyTimeStatusKey } from "@/lib/operational-cycles/key-time-day-expectation";
 import type { AssetOperationalImpact } from "@prisma/client";
 import type { AssetOperationalStatus } from "@/lib/asset-operations/types";
+import type { StaffingTimeline } from "@/lib/timeline";
 
 export type RuntimeLocationKind = "SPACE";
 
@@ -107,6 +108,15 @@ export type RuntimeCoverageAssignmentRef = {
   assignmentId: string;
   employeeId: string | null;
   employeeDisplayName: string | null;
+  occurrenceKey?: string;
+};
+
+export type RuntimeCoverageAbsence = {
+  assignmentId: string;
+  employeeId: string;
+  employeeDisplayName: string | null;
+  shiftId: string | null;
+  shiftOccurrenceKey: string | null;
 };
 
 export type RuntimeCoverageSlot = {
@@ -121,6 +131,10 @@ export type RuntimeCoverageSlot = {
   cycleStableKey: string | null;
   assignmentIds: string[];
   assignmentRefs: RuntimeCoverageAssignmentRef[];
+  /** Called-off Assignments that no longer fill this need. The Assignment row stays. */
+  absences?: RuntimeCoverageAbsence[];
+  /** Shared Timeline identities for this need, its filling Assignments, and linked absences. */
+  timeline?: StaffingTimeline;
 };
 
 export type RuntimeCoverageState = {

@@ -241,7 +241,7 @@ export function createDashboardFactPack(
         }),
       ),
     callOffs: (departmentId) =>
-      scoped("callOffs", departmentId, () => sources.loadPresenceCallOffs(facilityId, { departmentId })),
+      scoped("callOffs", departmentId, () => sources.loadPresenceCallOffs(facilityId, { departmentId, now })),
     assetExceptions: (departmentId) =>
       scoped("assetExceptions", departmentId, () =>
         sources.loadSupervisorAssetExceptions(facilityId, departmentId, spaceFilterFor(departmentId)),

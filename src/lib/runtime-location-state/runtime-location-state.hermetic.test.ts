@@ -312,7 +312,12 @@ test("healthy Servery: Breakfast active, covered, no exceptions, no readiness ex
   assert.equal(state.coverage.availability, "evaluated");
   assert.equal(state.coverage.slots[0]?.state, "COVERED");
   assert.deepEqual(state.coverage.slots[0]?.assignmentRefs, [
-    { assignmentId: "oa-1", employeeId: null, employeeDisplayName: null },
+    {
+      assignmentId: "oa-1",
+      employeeId: null,
+      employeeDisplayName: null,
+      occurrenceKey: "assignment:2026-08-17:oa-1",
+    },
   ]);
   assert.equal(state.evidence.overdue.length, 0);
   assert.equal(state.exceptions.length, 0);
@@ -729,6 +734,7 @@ test("coverage assignment refs carry employee identity already present on OA act
       assignmentId: "oa-1",
       employeeId: "emp-1",
       employeeDisplayName: "Jordan Lee",
+      occurrenceKey: "assignment:2026-08-17:oa-1",
     },
   ]);
 });

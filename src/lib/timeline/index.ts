@@ -34,6 +34,16 @@ export {
 export { projectRecordRequirement, recordExecutionClosed } from "./project-record";
 
 export {
+  assignmentOccurrenceKey,
+  coverageNeedOccurrenceKey,
+  projectAssignment,
+  projectShiftAbsence,
+  projectStaffingResponsibility,
+  shiftOccurrenceKey,
+  type StaffingTimeline,
+} from "./project-staffing";
+
+export {
   governingKeyTimeCycles,
   selectGoverningKeyPointTimings,
   type KeyPointTimingCatalog,

@@ -12,7 +12,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import {
-  calledOffShiftExcludesAssignment,
+  assignmentCallOffExclusion,
   previousServiceDateKey,
   type CalledOffShift,
 } from "@/lib/scheduling/call-off-window";
@@ -52,6 +52,9 @@ export type CoverageSlotSnapshot = {
   unitId: string | null;
   cycleStartsAt: Date | null;
   cycleEndsAt: Date | null;
+  /** Template items that resolve to this grain. The grain key does not change when another item joins. */
+  sourceItemIds: string[];
+  fillingAssignmentIds: string[];
 };
 
 const SEVERITY: Record<CanonicalCoverageState, number> = {
@@ -113,6 +116,7 @@ export async function loadCoverageSlotSnapshot(
         employee: { facilityId: input.facilityId },
       },
       select: {
+        id: true,
         employeeId: true,
         departmentId: true,
         date: true,
@@ -182,6 +186,7 @@ export async function loadCoverageSlotSnapshot(
 
   const facilityTimeZone = resolveFacilityTimezone(facility?.timezone);
   const callOffs: CalledOffShift[] = callOffRows.map((row) => ({
+    id: row.id,
     employeeId: row.employeeId,
     departmentId: row.departmentId,
     serviceDateKey: toServiceDateKey(row.date),
@@ -190,19 +195,15 @@ export async function loadCoverageSlotSnapshot(
   }));
   const counting = assignments.filter(
     (assignment) =>
-      !callOffs.some((shift) =>
-        calledOffShiftExcludesAssignment({
-          shift,
-          assignment: {
-            employeeId: assignment.employeeId,
-            departmentId: input.departmentId,
-            startsAt: assignment.startsAt,
-            endsAt: assignment.endsAt,
-            serviceDateKey: input.serviceDateKey,
-          },
-          timeZone: facilityTimeZone,
-        }),
-      ),
+      !assignmentCallOffExclusion({
+        employeeId: assignment.employeeId,
+        departmentId: input.departmentId,
+        startsAt: assignment.startsAt,
+        endsAt: assignment.endsAt,
+        serviceDateKey: input.serviceDateKey,
+        callOffs,
+        timeZone: facilityTimeZone,
+      }).excluded,
   );
   const actuals: CoverageAssignmentActual[] = counting.map((assignment) => ({
     id: assignment.id,
@@ -260,10 +261,19 @@ export async function loadCoverageSlotSnapshot(
         unitId: space.unitId,
         cycleStartsAt: window?.startsAt ?? null,
         cycleEndsAt: window?.endsAt ?? null,
+        sourceItemIds: [slot.expectation.sourceItemId ?? slot.expectation.id],
+        fillingAssignmentIds: [...slot.fillingAssignmentIds],
       };
       const existing = slots.get(snapshot.key);
-      if (!existing || SEVERITY[snapshot.state] > SEVERITY[existing.state]) {
+      if (!existing) {
         slots.set(snapshot.key, snapshot);
+        continue;
+      }
+      const sourceItemIds = [...new Set([...existing.sourceItemIds, ...snapshot.sourceItemIds])];
+      if (SEVERITY[snapshot.state] > SEVERITY[existing.state]) {
+        slots.set(snapshot.key, { ...snapshot, sourceItemIds });
+      } else {
+        existing.sourceItemIds = sourceItemIds;
       }
     }
   }

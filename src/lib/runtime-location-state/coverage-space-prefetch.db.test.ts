@@ -5,6 +5,7 @@ import test from "node:test";
 
 import type { FacilitySession } from "@/lib/auth";
 import { loadCoverage } from "@/lib/dashboard/cards/load";
+import { presentCoverage } from "@/lib/dashboard/cards/present";
 import { createDashboardFactPack } from "@/lib/dashboard/facts";
 import { resolveDashboardViewer } from "@/lib/dashboard/viewer/resolve";
 import { ensureUserFacilityAccessGrant } from "@/lib/facility-access/assert-user-facility-access";
@@ -308,6 +309,121 @@ test("PF-2D-001: persisted Space Coverage reaches RLS and Dashboard", {
       await prisma.unitSpaceResponsibility.deleteMany({ where: { spaceId: target.id, departmentId: department.id } });
       assert.equal(await pruneTeamRoomsAfterResponsibilityRemoved(prisma, { spaceId: target.id, departmentId: department.id }), 1);
       assert.deepEqual((await loadEmployeeTeamRoomView(prisma, { facilityId: facility.id, departmentId: department.id, employeeId: supervisor.id })).roomIds, []);
+    });
+
+    await t.test("one dated need stays stable through call-off and replacement", async () => {
+      const cycleRow = await prisma.departmentOperationalCycle.findFirstOrThrow({
+        where: { facilityId: facility.id, departmentId: department.id, stableKey: `pf2d-cycle-${tag}`, status: "PUBLISHED" },
+      });
+      const cook = await room("PF2D cook");
+      const pantry = await room("PF2D pantry");
+      for (const space of [cook, pantry]) {
+        await prisma.unitSpaceResponsibility.create({ data: { departmentId: department.id, spaceId: space.id } });
+        await prisma.departmentOperationalCycleLocation.create({ data: { cycleId: cycleRow.id, spaceId: space.id } });
+      }
+      await prisma.operationalAssignmentTemplate.create({ data: {
+        facilityId: facility.id, departmentId: department.id, stableKey: `pf2d-cook-${tag}`,
+        name: "PF2D cook need", status: "PUBLISHED", publishedAt: effectiveFrom, effectiveFrom,
+        items: { create: [
+          { roleKey: "COOK", roleLabel: "PF2D Cook", requiredCount: 1, spaceId: cook.id, applicableOperationalCycleStableKeys: [cycleRow.stableKey] },
+          { roleKey: "COOK", roleLabel: "PF2D Cook", requiredCount: 1, spaceId: pantry.id, applicableOperationalCycleStableKeys: [cycleRow.stableKey] },
+        ] },
+      } });
+      async function place(lastName: string, spaceId: string) {
+        const employee = await prisma.employee.create({ data: {
+          facilityId: facility.id, firstName: "PF2D", lastName, roleType: "STAFF", status: "ACTIVE", primaryDepartmentId: department.id,
+        } });
+        const assignment = await prisma.operationalAssignment.create({ data: {
+          facilityId: facility.id, departmentId: department.id, planId: plan.id, employeeId: employee.id,
+          unitId: unit.id, serviceDate, roleKey: "COOK", roleLabel: "PF2D Cook", status: "ACTIVE",
+          startsAt: new Date("2026-11-10T12:00:00Z"), endsAt: new Date("2026-11-10T20:00:00Z"),
+          locations: { create: { unitSpaceId: spaceId, unitId: unit.id } },
+        } });
+        return { employee, assignment };
+      }
+      const first = await place("Cook A", cook.id);
+      const duplicate = await prisma.operationalAssignment.create({ data: {
+        facilityId: facility.id, departmentId: department.id, planId: plan.id, employeeId: first.employee.id,
+        unitId: unit.id, serviceDate, roleKey: "COOK", roleLabel: "PF2D Cook", status: "ACTIVE",
+        startsAt: new Date("2026-11-10T12:00:00Z"), endsAt: new Date("2026-11-10T20:00:00Z"),
+        locations: { create: { unitSpaceId: cook.id, unitId: unit.id } },
+      } });
+      const held = await place("Pantry", pantry.id);
+      const refs = [cook, pantry].map((space) => ({ departmentId: department.id, spaceId: space.id }));
+      async function slots() {
+        return loadRuntimeLocationStates({ facilityId: facility.id, spaceRefs: refs, now });
+      }
+      const episodesBefore = await prisma.coverageEpisode.count({ where: { facilityId: facility.id, spaceId: cook.id } });
+      const assigned = await slots();
+      const cookSlot = assigned.states.find((state) => state.identity.location.spaceId === cook.id)!.coverage.slots[0]!;
+      const pantrySlot = assigned.states.find((state) => state.identity.location.spaceId === pantry.id)!.coverage.slots[0]!;
+      assert.equal(cookSlot.state, "COVERED");
+      assert.equal(cookSlot.filledCount, 1);
+      assert.deepEqual(cookSlot.assignmentIds.slice().sort(), [first.assignment.id, duplicate.id].sort());
+      assert.equal(cookSlot.timeline?.need.acceptsCompletion, false);
+      assert.equal(cookSlot.timeline?.need.executionOpen, false);
+      assert.equal(pantrySlot.state, "COVERED");
+      assert.deepEqual(pantrySlot.assignmentIds, [held.assignment.id]);
+      const needKey = cookSlot.timeline?.need.identity.occurrenceKey;
+      assert.ok(needKey);
+      const coveredCard = presentCoverage({
+        departmentIds: [department.id], states: assigned.states, callOffs: [], coverage: [], team: true, mode: "full",
+        places: new Set([cook.id, pantry.id]),
+      });
+      assert.equal(coveredCard.state, "quiet");
+
+      await prisma.scheduleEntry.create({ data: {
+        employeeId: first.employee.id, departmentId: department.id, date: serviceDate, shift: "FULL_DAY",
+        plannedStart: "07:00", plannedEnd: "15:00", calledOffAt: new Date("2026-11-10T16:00:00Z"), callOffReason: "Call-off",
+      } });
+      const calledOff = await slots();
+      const absentCook = calledOff.states.find((state) => state.identity.location.spaceId === cook.id)!.coverage.slots[0]!;
+      const stillPantry = calledOff.states.find((state) => state.identity.location.spaceId === pantry.id)!.coverage.slots[0]!;
+      assert.equal(absentCook.state, "UNCOVERED");
+      assert.equal(absentCook.filledCount, 0);
+      assert.deepEqual(absentCook.assignmentIds, []);
+      assert.equal(absentCook.timeline?.need.identity.occurrenceKey, needKey);
+      assert.equal(absentCook.absences?.length, 2);
+      assert.equal(stillPantry.state, "COVERED");
+      assert.deepEqual(stillPantry.assignmentIds, [held.assignment.id]);
+      const gapCard = presentCoverage({
+        departmentIds: [department.id], states: calledOff.states, callOffs: [], coverage: [], team: true, mode: "full",
+        places: new Set([cook.id]),
+      });
+      assert.equal(gapCard.state, "ready");
+      if (gapCard.state === "ready") {
+        assert.equal(gapCard.model.metrics.find((row) => row.label === "Coverage gaps")?.value, 1);
+        assert.equal(gapCard.model.lines.some((line) => line.title === "PF2D cook"), true);
+        assert.equal(gapCard.model.lines.some((line) => line.title === "PF2D pantry"), false);
+      }
+      const departmentCard = await dashboard();
+      assert.equal(departmentCard.state, "ready");
+      if (departmentCard.state === "ready") {
+        assert.equal(JSON.stringify(departmentCard).includes("PF2D cook"), true);
+        assert.equal(JSON.stringify(departmentCard).includes("Coverage is in place"), false);
+      }
+      const preserved = await prisma.operationalAssignment.findMany({
+        where: { id: { in: [first.assignment.id, duplicate.id] } },
+        select: { id: true, status: true },
+      });
+      assert.equal(preserved.length, 2);
+      assert.equal(preserved.every((row) => row.status === "ACTIVE"), true);
+
+      const replacement = await place("Cook B", cook.id);
+      const restored = await slots();
+      const restoredCook = restored.states.find((state) => state.identity.location.spaceId === cook.id)!.coverage.slots[0]!;
+      assert.equal(restoredCook.state, "COVERED");
+      assert.equal(restoredCook.filledCount, 1);
+      assert.deepEqual(restoredCook.assignmentIds, [replacement.assignment.id]);
+      assert.equal(restoredCook.timeline?.need.identity.occurrenceKey, needKey);
+      assert.equal(restoredCook.timeline?.assignments[0]?.identity.occurrenceId, replacement.assignment.id);
+      assert.equal(restoredCook.timeline?.need.acceptsCompletion, false);
+      const quietAgain = presentCoverage({
+        departmentIds: [department.id], states: restored.states, callOffs: [], coverage: [], team: true, mode: "full",
+        places: new Set([cook.id]),
+      });
+      assert.equal(quietAgain.state, "quiet");
+      assert.equal(await prisma.coverageEpisode.count({ where: { facilityId: facility.id, spaceId: cook.id } }), episodesBefore);
     });
   } finally {
     if (previousAuthority === undefined) delete process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED;

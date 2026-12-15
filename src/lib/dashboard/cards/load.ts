@@ -8,7 +8,7 @@ import { presentHandoffsFromBoard } from "@/lib/staffing/handoffs/present-handof
 
 import { mergeAttentionItems, scopeAttentionToViewer } from "../attention";
 import { attentionFromAssetExceptions } from "../attention-mappers/asset-exceptions";
-import { attentionFromCoverage } from "../attention-mappers/coverage";
+import { attentionFromCoverage, callOffsForPlaces } from "../attention-mappers/coverage";
 import { attentionFromMenus } from "../attention-mappers/menus";
 import { attentionFromPlantPm } from "../attention-mappers/plant-pm";
 import { attentionFromPlantRequests } from "../attention-mappers/plant-requests";
@@ -52,6 +52,18 @@ async function safe<T>(load: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
+async function readSource<T>(load: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+  try {
+    return { ok: true, value: await load() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function teamPlaces(viewer: DashboardViewer): ReadonlySet<string> | null {
+  return viewer.scope?.kind === "TEAM" ? new Set(viewer.scope.roomIds) : null;
+}
+
 function departmentIdInScope(viewer: DashboardViewer): string | null {
   const scope = viewer.scope;
   if (!scope || scope.kind === "FACILITY") return null;
@@ -78,44 +90,27 @@ async function plantDepartmentIds(facts: DashboardFactPack): Promise<string[]> {
 
 async function coverageInput(input: CardLoadInput) {
   const { facts, viewer } = input;
-  const [states, callOffs, coverage] = await Promise.all([
+  const places = teamPlaces(viewer);
+  const [states, callOffResults, coverageResults] = await Promise.all([
     facts.runtimeLocations(),
-    Promise.all(facts.departmentIds.map((id) => safe(() => facts.callOffs(id), emptyCallOffs()))),
-    Promise.all(facts.departmentIds.map((id) => safe(() => facts.dailyCoverage(id), emptyCoverage(id)))),
+    Promise.all(facts.departmentIds.map((id) => readSource(() => facts.callOffs(id)))),
+    Promise.all(facts.departmentIds.map((id) => readSource(() => facts.dailyCoverage(id)))),
   ]);
+  const callOffs = callOffResults.flatMap((row) => (row.ok ? [row.value] : []));
   return {
     departmentIds: facts.departmentIds,
     states,
-    callOffs,
-    coverage,
+    callOffs: places ? callOffs.map((row) => callOffsForPlaces(row, states, places)) : callOffs,
+    coverage: coverageResults.flatMap((row) => (row.ok ? [row.value] : [])),
     team: viewer.scope?.kind === "TEAM",
+    places,
+    callOffsUnavailable: callOffResults.some((row) => !row.ok),
+    coverageUnavailable: coverageResults.some((row) => !row.ok),
   };
 }
 
 function emptyCallOffs() {
   return { items: [], summary: { total: 0, open: 0, covered: 0 }, dateIso: "" };
-}
-
-function emptyCoverage(departmentId: string) {
-  return {
-    serviceDate: "",
-    departmentId,
-    departmentName: "",
-    summary: {
-      workingCount: 0,
-      assignedCount: 0,
-      needAssignmentCount: 0,
-      assignedUnscheduledCount: 0,
-      floorFullCount: 0,
-      floorPartialCount: 0,
-      floorUncoveredCount: 0,
-    },
-    employees: [],
-    floors: [],
-    neighborhoods: [],
-    emptyMessage: null,
-    locationScopeNote: null,
-  };
 }
 
 export async function loadCoverage(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
@@ -127,8 +122,21 @@ export async function loadCoverageSummary(input: CardLoadInput): Promise<CardRes
 }
 
 export async function loadCallOffs(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
-  const callOffs = await Promise.all(input.facts.departmentIds.map((id) => safe(() => input.facts.callOffs(id), emptyCallOffs())));
-  return presentCallOffs({ callOffs });
+  const places = teamPlaces(input.viewer);
+  if (places && places.size === 0) return quiet("No rooms are in this view.");
+  const results = await Promise.all(input.facts.departmentIds.map((id) => readSource(() => input.facts.callOffs(id))));
+  if (results.every((row) => !row.ok)) return { state: "unavailable", reason: "error" };
+  let callOffs = results.flatMap((row) => (row.ok ? [row.value] : []));
+  if (places) {
+    let states: Awaited<ReturnType<CardLoadInput["facts"]["runtimeLocations"]>>;
+    try {
+      states = await input.facts.runtimeLocations();
+    } catch {
+      return { state: "unavailable", reason: "error" };
+    }
+    callOffs = callOffs.map((row) => callOffsForPlaces(row, states, places));
+  }
+  return presentCallOffs({ callOffs, unavailable: results.some((row) => !row.ok) });
 }
 
 export async function loadShiftNow(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
@@ -259,7 +267,9 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
         capability?.has.has("records.canonical") ? safe(() => facts.runLogRequirements(departmentId), []) : Promise.resolve([]),
         safe(() => facts.assetExceptions(departmentId), []),
       ]);
-      lists.push(attentionFromCoverage({ departmentId, states, callDowns: callOffs }));
+      const places = teamPlaces(viewer);
+      const scopedCallOffs = places ? callOffsForPlaces(callOffs, states, places) : callOffs;
+      lists.push(attentionFromCoverage({ departmentId, states, callDowns: scopedCallOffs, places }));
       lists.push(
         attentionFromRecords({
           departmentId,

@@ -13,7 +13,7 @@ import type { OperatingLocationStatus } from "@/lib/todays-work/operating-locati
 import { presentTimelineScope } from "@/lib/timeline";
 
 import { plural, type DashboardAttentionItem } from "../attention";
-import { attentionFromCoverage } from "../attention-mappers/coverage";
+import { attentionFromCoverage, callOffsForPlaces } from "../attention-mappers/coverage";
 import { attentionFromRecords } from "../attention-mappers/records";
 import type { PlantTriageRequestFact } from "../attention-mappers/plant-requests";
 import type { NotConfiguredReason } from "../capabilities";
@@ -75,11 +75,28 @@ export function presentCoverage(input: {
   coverage: readonly SupervisorDailyCoverageProjection[];
   team: boolean;
   mode: "full" | "summary";
+  places?: ReadonlySet<string> | null;
+  callOffsUnavailable?: boolean;
+  coverageUnavailable?: boolean;
 }): CardResult<DashboardReadyModel> | CardResult<DashboardSummaryModel> {
+  if (input.places && input.places.size === 0) {
+    return quiet("No rooms are in this view.");
+  }
+  const states = input.places
+    ? input.states.filter((state) => input.places!.has(state.identity.location.spaceId))
+    : input.states;
+  const callOffs = input.places
+    ? input.callOffs.map((row) => callOffsForPlaces(row, states, input.places ?? null))
+    : input.callOffs;
   const gaps = input.departmentIds.flatMap((departmentId) =>
-    attentionFromCoverage({ departmentId, states: input.states, callDowns: null }),
+    attentionFromCoverage({ departmentId, states, callDowns: null, places: input.places }),
   );
-  const openCallOffs = input.callOffs.reduce((sum, row) => sum + row.summary.open, 0);
+  const openCallOffs = input.callOffsUnavailable
+    ? 0
+    : callOffs.reduce((sum, row) => sum + row.summary.open, 0);
+  if ((input.callOffsUnavailable || input.coverageUnavailable) && gaps.length === 0 && openCallOffs === 0) {
+    return { state: "unavailable", reason: "error" };
+  }
   const floorsUncovered = input.team
     ? 0
     : input.coverage.reduce((sum, row) => sum + row.summary.floorUncoveredCount, 0);
@@ -92,15 +109,29 @@ export function presentCoverage(input: {
   if (input.mode === "summary") {
     return summary([
       metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
-      metric("Call-offs not covered", openCallOffs, tone(openCallOffs, 0)),
+      metric(
+        "Call-offs not covered",
+        input.callOffsUnavailable ? "Unavailable" : openCallOffs,
+        input.callOffsUnavailable ? "attention" : tone(openCallOffs, 0),
+      ),
     ]);
   }
-  if (gaps.length === 0 && openCallOffs === 0 && floorsUncovered === 0 && needingPlace === 0) {
+  if (
+    !input.callOffsUnavailable &&
+    !input.coverageUnavailable &&
+    gaps.length === 0 &&
+    openCallOffs === 0 &&
+    floorsUncovered === 0 &&
+    needingPlace === 0
+  ) {
     return quiet("Coverage is in place.");
   }
   const lines = [
     ...gaps.map((item) => line({ id: item.id, title: item.title, detail: item.detail, tone: "late", href: item.href })),
-    ...input.callOffs.flatMap((row) =>
+    ...(input.callOffsUnavailable
+      ? [line({ id: "call-offs-unavailable", title: "Call-offs are unavailable", tone: "attention" })]
+      : []),
+    ...callOffs.flatMap((row) =>
       row.items
         .filter((item) => item.status === "open")
         .map((item) =>
@@ -132,7 +163,11 @@ export function presentCoverage(input: {
   return ready(
     [
       metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
-      metric("Call-offs not covered", openCallOffs, tone(openCallOffs, 0)),
+      metric(
+        "Call-offs not covered",
+        input.callOffsUnavailable ? "Unavailable" : openCallOffs,
+        input.callOffsUnavailable ? "attention" : tone(openCallOffs, 0),
+      ),
       ...(floorsUncovered > 0 ? [metric("Floors uncovered", floorsUncovered, "late")] : []),
       ...(needingPlace > 0 ? [metric("People needing a place", needingPlace, "attention")] : []),
     ],
@@ -140,9 +175,13 @@ export function presentCoverage(input: {
   );
 }
 
-export function presentCallOffs(input: { callOffs: readonly CallDownData[] }): CardResult<DashboardReadyModel> {
+export function presentCallOffs(input: {
+  callOffs: readonly CallDownData[];
+  unavailable?: boolean;
+}): CardResult<DashboardReadyModel> {
   const open = input.callOffs.reduce((sum, row) => sum + row.summary.open, 0);
   const covered = input.callOffs.reduce((sum, row) => sum + row.summary.covered, 0);
+  if (input.unavailable && open === 0 && covered === 0) return { state: "unavailable", reason: "error" };
   if (open === 0) return quiet(covered > 0 ? "Today's call-offs are covered." : "No call-offs today.");
   const lines = input.callOffs.flatMap((row) =>
     row.items

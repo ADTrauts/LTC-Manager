@@ -32,15 +32,18 @@ export type CallDownOverrideRecord = {
   employeeLastName: string;
   oldUnitId: string | null;
   oldUnitName: string | null;
-  newUnitId: string;
-  newUnitName: string;
+  newUnitId: string | null;
+  newUnitName: string | null;
   mealType: MealType | null;
   reason: string;
   changedAt: Date;
+  /** Set when the row is a Shift with calledOffAt. The reason text does not decide that. */
+  recordedAbsence?: boolean;
 };
 
 export type CallDownItem = {
   id: string;
+  employeeId?: string | null;
   employeeName: string;
   templateKey: CallDownTemplateKey | null;
   templateLabel: string | null;
@@ -48,8 +51,8 @@ export type CallDownItem = {
   reasonDetails: string | null;
   oldUnitId: string | null;
   oldUnitName: string | null;
-  newUnitId: string;
-  newUnitName: string;
+  newUnitId: string | null;
+  newUnitName: string | null;
   mealType: MealType | null;
   status: CallDownStatus;
   statusLabel: string;
@@ -160,7 +163,7 @@ export function buildCallDownItems(args: {
   dateIso: string;
 }): CallDownItem[] {
   return args.overrides
-    .map((override) => {
+    .map((override): CallDownItem | null => {
       const parsed = parseCallDownReason(override.reason);
       if (!parsed.isCallDown) {
         return null;
@@ -171,6 +174,7 @@ export function buildCallDownItems(args: {
 
       return {
         id: override.id,
+        employeeId: override.employeeId,
         employeeName: `${override.employeeFirstName} ${override.employeeLastName}`,
         templateKey: parsed.templateKey,
         templateLabel: parsed.templateLabel,
@@ -184,7 +188,9 @@ export function buildCallDownItems(args: {
         status,
         statusLabel: resolveCallDownStatusLabel(status),
         changedAt: override.changedAt,
-        staffingHref: buildStaffingHref(args.dateIso, affectedUnitId),
+        staffingHref: affectedUnitId
+          ? buildStaffingHref(args.dateIso, affectedUnitId)
+          : `/staffing?date=${args.dateIso}`,
         coverageHref: "/today/coverage",
       };
     })

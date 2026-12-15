@@ -28,12 +28,16 @@ import {
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
+  assignmentOccurrenceKey,
   projectEstablishedKeyPoint,
+  projectStaffingResponsibility,
   selectGoverningKeyPointTimings,
+  shiftOccurrenceKey,
 } from "@/lib/timeline";
 import {
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
+  matchingAssignmentsForSlot,
   planLifecycleFromStatus,
   resolveCoverageExpectationsForLocation,
   selectRuntimeCoverageTemplates,
@@ -109,11 +113,17 @@ export type RuntimeLocationComposeInput = {
   coverageTemplatesByDepartmentId: ReadonlyMap<string, CoverageTemplateVersionRow[]>;
   coveragePlanByDepartmentId: ReadonlyMap<string, string | null>;
   assignmentsByDepartmentId: ReadonlyMap<string, CoverageAssignmentActual[]>;
+  /** Assignments excluded by a called-off Shift. They stay out of the filled count. */
+  excludedAssignmentsByDepartmentId?: ReadonlyMap<string, readonly ExcludedCoverageAssignment[]>;
   evidenceBySpaceId: ReadonlyMap<string, readonly LogRequirement[]>;
   assetsBySpaceId: ReadonlyMap<string, readonly RuntimeAssetFact[]>;
   issuesBySpaceId: ReadonlyMap<string, readonly RuntimeAssetIssueFact[]>;
   serveryEventsByUnitId: ReadonlyMap<string, readonly RuntimeServeryEventRow[]>;
   programsBySpaceId: ReadonlyMap<string, LocationProgram>;
+};
+
+export type ExcludedCoverageAssignment = CoverageAssignmentActual & {
+  shiftId: string | null;
 };
 
 function emptyCoverage(availability: RuntimeCoverageState["availability"]): RuntimeCoverageState {
@@ -262,11 +272,13 @@ function composeOperation(
 }
 
 function composeTemplateCoverage(input: {
+  facilityId: string;
   space: RuntimeSpaceIdentityRow;
   operation: RuntimeCurrentOperation;
   templates: readonly CoverageTemplateVersionRow[];
   planStatus: string | null;
   assignments: readonly CoverageAssignmentActual[];
+  excluded: readonly ExcludedCoverageAssignment[];
   cycles: readonly OperationalCycleDefinition[];
   operationalDateKey: string;
   timezone: string;
@@ -309,50 +321,114 @@ function composeTemplateCoverage(input: {
     };
   }
 
+  const windows = cycleWindows(input.cycles, input.operationalDateKey, input.timezone);
   const evaluated = evaluateCoverageSlots({
     expectations,
     assignments: input.assignments,
     spaceId: input.space.spaceId,
     unitId: input.space.unitId,
     plan,
-    cycleWindows: cycleWindows(input.cycles, input.operationalDateKey, input.timezone),
+    cycleWindows: windows,
   });
 
   const assignmentById = new Map(input.assignments.map((row) => [row.id, row]));
+  const cycleByKey = new Map(input.cycles.map((cycle) => [cycle.stableKey, cycle]));
   return {
     availability: "evaluated",
     planLifecycle: plan,
-    slots: evaluated.map((slot) => ({
-      expectationId: slot.expectation.id,
-      templateStableKey: slot.expectation.templateStableKey,
-      templateVersion: slot.expectation.templateVersion,
-      roleKey: slot.expectation.roleKey,
-      roleLabel: slot.expectation.roleLabel,
-      requiredCount: slot.expectation.requiredCount,
-      filledCount: slot.filledCount,
-      state: slot.state,
-      cycleStableKey: slot.expectation.cycleStableKey,
-      assignmentIds: slot.fillingAssignmentIds,
-      assignmentRefs: slot.fillingAssignmentIds.map((assignmentId) => {
+    slots: evaluated.map((slot) => {
+      const cycleKey = slot.expectation.cycleStableKey;
+      const cycle = cycleKey ? cycleByKey.get(cycleKey) : undefined;
+      const window = cycleKey ? windows.get(cycleKey) : undefined;
+      const filling = slot.fillingAssignmentIds.map((assignmentId) => {
         const assignment = assignmentById.get(assignmentId);
         return {
           assignmentId,
           employeeId: assignment?.employeeId ?? null,
           employeeDisplayName: assignment?.employeeDisplayName ?? null,
+          occurrenceKey: assignmentOccurrenceKey(input.operationalDateKey, assignmentId),
+          label: assignment?.employeeDisplayName?.trim() || slot.expectation.roleLabel,
         };
-      }),
-    })),
+      });
+      const absentMatches = matchingAssignmentsForSlot({
+        expectation: slot.expectation,
+        assignments: input.excluded,
+        spaceId: input.space.spaceId,
+        unitId: input.space.unitId,
+        cycleStartsAt: window?.startsAt ?? null,
+        cycleEndsAt: window?.endsAt ?? null,
+      });
+      const absences = absentMatches.map((assignment) => ({
+        assignmentId: assignment.id,
+        employeeId: assignment.employeeId ?? "",
+        employeeDisplayName: assignment.employeeDisplayName ?? null,
+        shiftId: assignment.shiftId,
+        shiftOccurrenceKey: assignment.shiftId
+          ? shiftOccurrenceKey(input.operationalDateKey, assignment.shiftId)
+          : null,
+      }));
+      const timeline = projectStaffingResponsibility({
+        facilityId: input.facilityId,
+        serviceDate: input.operationalDateKey,
+        departmentId: input.space.departmentId,
+        spaceId: input.space.spaceId,
+        unitId: input.space.unitId,
+        roleKey: slot.expectation.roleKey,
+        roleLabel: slot.expectation.roleLabel,
+        cycleStableKey: cycleKey,
+        state: slot.state,
+        templateId: slot.expectation.templateId,
+        templateVersion: slot.expectation.templateVersion,
+        plannedLocal: cycle?.startLocal ?? null,
+        effectiveLocal: cycle?.endLocal ?? null,
+        effectiveInstant: window?.startsAt ?? null,
+        fillingAssignments: filling.map((row) => ({
+          id: row.assignmentId,
+          employeeId: row.employeeId,
+          label: row.label,
+        })),
+        absences: absences
+          .filter((row) => row.employeeId)
+          .map((row) => ({
+            shiftId: row.shiftId,
+            employeeId: row.employeeId,
+            label: row.employeeDisplayName?.trim() || "Called off",
+          })),
+      });
+      return {
+        expectationId: slot.expectation.id,
+        templateStableKey: slot.expectation.templateStableKey,
+        templateVersion: slot.expectation.templateVersion,
+        roleKey: slot.expectation.roleKey,
+        roleLabel: slot.expectation.roleLabel,
+        requiredCount: slot.expectation.requiredCount,
+        filledCount: slot.filledCount,
+        state: slot.state,
+        cycleStableKey: cycleKey,
+        assignmentIds: slot.fillingAssignmentIds,
+        assignmentRefs: filling.map((row) => ({
+          assignmentId: row.assignmentId,
+          employeeId: row.employeeId,
+          employeeDisplayName: row.employeeDisplayName,
+          occurrenceKey: row.occurrenceKey,
+        })),
+        absences,
+        timeline,
+      };
+    }),
   };
 }
 
 function composeCoverage(input: {
   enabled: boolean;
+  facilityId: string;
   space: RuntimeSpaceIdentityRow;
   operation: RuntimeCurrentOperation;
   program: LocationProgram;
   templates: readonly CoverageTemplateVersionRow[];
   planStatus: string | null;
   assignments: readonly CoverageAssignmentActual[];
+  excluded: readonly ExcludedCoverageAssignment[];
   cycles: readonly OperationalCycleDefinition[];
   operationalDateKey: string;
   timezone: string;
@@ -660,12 +736,14 @@ export function composeRuntimeLocationStates(
     const operation = composeOperation(model, space, program);
     const coverage = composeCoverage({
       enabled: input.operationalAssignmentsEnabled,
+      facilityId: input.facilityId,
       space,
       operation,
       program,
       templates: input.coverageTemplatesByDepartmentId.get(space.departmentId) ?? [],
       planStatus: input.coveragePlanByDepartmentId.get(space.departmentId) ?? null,
       assignments: input.assignmentsByDepartmentId.get(space.departmentId) ?? [],
+      excluded: input.excludedAssignmentsByDepartmentId?.get(space.departmentId) ?? [],
       cycles: applyProgramCycleApplicability(model?.cycles ?? [], space.spaceId, program),
       operationalDateKey: input.operationalDateKey,
       timezone: input.timezone,
