@@ -187,7 +187,7 @@ test("a small preventive maintenance card keeps due soon and the incomplete warn
         ["other", { has: new Set(["plant.maintenance"]) }],
       ]),
     pmBoard: async (id: string) => {
-      if (id === "other") throw new Error("temporary PM read failure");
+      if (id === "other") throw new Error("database connection denied");
       return { authority: { canView: true }, counts, publishedPlanCount: 1 };
     },
   } as unknown as DashboardFactPack;
@@ -204,4 +204,18 @@ test("a small preventive maintenance card keeps due soon and the incomplete warn
     assert.ok(result.metrics.some((metric) => metric.label === "Needs configuration"));
     assert.ok(result.lines.some((line) => line.id === "pm-incomplete"));
   }
+  const restricted = await view({
+    viewer: { ...viewer, departmentAccess: { plant: "SUMMARY", other: "NONE" } },
+    facts: {
+      departmentIds: ["plant"],
+      capabilities: async () => new Map([["plant", { has: new Set(["plant.maintenance"]) }]]),
+      pmBoard: async () => ({ authority: { canView: false }, counts, publishedPlanCount: 0 }),
+    } as unknown as DashboardFactPack,
+    faultCardId: null,
+    size: "S",
+    eligible: { card: { id: "pm_due", load: loadPm }, form: "full", accessMode: "VIEW" },
+  });
+  assert.equal(restricted.state, "quiet");
+  assert.equal(restricted.message, "Preventive maintenance is restricted.");
+  assert.notEqual(restricted.message, "Preventive maintenance is up to date.");
 });

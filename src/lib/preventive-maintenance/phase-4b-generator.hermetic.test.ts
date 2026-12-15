@@ -79,12 +79,26 @@ test("PM Work Order projection exposes plan name, scheduled date, and occurrence
     requirementLabels: [],
     assetName: null,
   });
-  assert.equal(timeline?.entry.identity.ownerKind, "PREVENTIVE_MAINTENANCE");
-  assert.equal(timeline?.entry.identity.occurrenceKey, "pm:occ1");
-  assert.equal(timeline?.entry.identity.occurrenceId, "occ1");
-  assert.equal(timeline?.entry.executionOpen, false);
-  assert.equal(timeline?.entry.acceptsCompletion, false);
-  assert.equal(timeline?.entry.timing.effectiveInstant, null);
+  assert.equal(timeline, null);
+  assert.notEqual(timeline?.entry?.ownerStatus, "OPEN");
+  const stored = presentPmWorkOrderContext({
+    workOrderKind: "PREVENTIVE",
+    pmOccurrence: {
+      id: "occ1",
+      scheduledDate: "2027-10-15",
+      status: "OPEN",
+      planVersion: { name: "Quarterly Dishwasher PM" },
+    },
+    repairs: [{ id: "r1", status: "ASSIGNED" }],
+  });
+  assert.equal(stored?.timeline?.entry.identity.ownerKind, "PREVENTIVE_MAINTENANCE");
+  assert.equal(stored?.timeline?.entry.identity.occurrenceKey, "pm:occ1");
+  assert.equal(stored?.timeline?.entry.identity.occurrenceId, "occ1");
+  assert.equal(stored?.timeline?.entry.ownerStatus, "OPEN");
+  assert.equal(stored?.timeline?.activeRepairId, "r1");
+  assert.equal(stored?.timeline?.entry.executionOpen, false);
+  assert.equal(stored?.timeline?.entry.acceptsCompletion, false);
+  assert.equal(stored?.timeline?.entry.timing.effectiveInstant, null);
   assert.equal(
     presentPmWorkOrderContext({
       workOrderKind: "CORRECTIVE",

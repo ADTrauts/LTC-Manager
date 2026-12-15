@@ -47,7 +47,7 @@ import { isAiRecoveryAssistantEnabled } from "@/lib/feature-flags";
 import { loadContextualKnowledge } from "@/lib/knowledge/contextual";
 import { prisma } from "@/lib/prisma";
 import { formatIssueTimestamp } from "@/lib/work/issues/format-issue-time";
-import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
+import { presentPmRepairDetail, type PmAuthorizedRepair } from "@/lib/preventive-maintenance/pm-context";
 import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentation";
 import {
   presentPmProcedureField,
@@ -145,6 +145,10 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
                 orderBy: { sortOrder: "asc" },
               },
             },
+          },
+          workOrders: {
+            orderBy: { createdAt: "asc" },
+            select: { id: true, status: true, spaceId: true, unitId: true },
           },
         },
       },
@@ -330,17 +334,30 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     workOrderKind: repair.workOrderKind,
     hasLinkedAssetIssue: Boolean(linkedIssue),
   });
-  const pmContext = presentPmWorkOrderContext({
-    workOrderKind: repair.workOrderKind,
-    now,
-    timeZone: tz,
-    facilityToday: facilityCivilToday(tz, now),
-    departmentId: repair.responsibleDepartmentId,
-    placeId: repair.space?.id ?? null,
-    assetId: repair.asset?.id ?? null,
-    repairId: repair.id,
-    pmOccurrence: repair.pmOccurrence,
-  });
+  const occurrenceRepairs: PmAuthorizedRepair[] = repair.pmOccurrence?.workOrders ?? [];
+  const viewedRepair: PmAuthorizedRepair = {
+    id: repair.id,
+    status: repair.status,
+    spaceId: repair.spaceId,
+    unitId: repair.unitId,
+  };
+  const authorizedRepairs = hasAtLeastRole(session.role, "SUPERVISOR")
+    ? occurrenceRepairs.some((row) => row.id === repair.id)
+      ? occurrenceRepairs
+      : [...occurrenceRepairs, viewedRepair]
+    : [viewedRepair];
+  const pmContext = repair.pmOccurrence
+    ? presentPmRepairDetail({
+        now,
+        timeZone: tz,
+        facilityToday: facilityCivilToday(tz, now),
+        departmentId: repair.responsibleDepartmentId,
+        assetId: repair.asset?.id ?? null,
+        repair,
+        occurrence: repair.pmOccurrence,
+        authorizedRepairs,
+      })
+    : null;
   const responsibility = projectAssetResponsibility({
     department: repair.asset?.department ?? repair.responsibleDepartment,
     responsibleOrganization: repair.asset?.responsibleOrganization ?? null,
@@ -474,7 +491,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
           <dl
             className="grid gap-3 text-sm sm:grid-cols-2"
             data-testid="pm-work-order-context"
-            data-occurrence-key={pmContext.timeline.entry.identity.occurrenceKey}
+            data-occurrence-key={pmContext.timeline?.entry.identity.occurrenceKey ?? ""}
           >
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Plan</dt>
@@ -488,7 +505,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Scheduled maintenance</dt>
-              <dd data-testid="pm-context-state">{pmContext.timeline.entry.ownerStatusLabel}</dd>
+              <dd data-testid="pm-context-state">{pmContext.timeline?.entry.ownerStatusLabel ?? "Scheduled"}</dd>
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Asset</dt>

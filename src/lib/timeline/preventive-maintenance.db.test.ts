@@ -10,6 +10,8 @@ import test from "node:test";
 
 import { PrismaClient, RoleKey } from "@prisma/client";
 
+import { addWorkOrderLabor } from "@/lib/asset-operations/work-order-closeout";
+import { completeWorkOrder, updateWorkOrderStatus } from "@/lib/asset-operations/work-order-service";
 import type { FacilitySession } from "@/lib/auth";
 import { composeJobFlowItems } from "@/lib/employee-runtime-flow/job-flow-item";
 import { loadAssignedWorkOrdersForJobFlow } from "@/lib/employee-runtime-flow/load-canonical-contributors";
@@ -551,6 +553,202 @@ test("replacement and skip stay with the existing owners", { skip }, async () =>
       ["2026-11-15", "2026-12-15"],
     );
     assert.equal(nextDates.find((item) => item.status === "SKIPPED")?.scheduledDate.toISOString().slice(0, 10), "2026-11-15");
+  } finally {
+    await db.$disconnect();
+  }
+});
+
+test("a moved asset keeps one scoped repair history through closeout", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = randomBytes(4).toString("hex");
+  const zone = "America/New_York";
+  const now = new Date("2026-12-15T17:00:00.000Z");
+  const window = getFacilityLocalTodayWindow(zone, now);
+  try {
+    for (const key of Object.values(RoleKey)) {
+      await db.role.upsert({ where: { key }, create: { key, name: key }, update: { isActive: true } });
+    }
+    const supervisorRole = await db.role.findUniqueOrThrow({ where: { key: RoleKey.SUPERVISOR } });
+    const org = await db.organization.create({ data: { name: `TL02D scope ${suffix}` } });
+    const facility = await db.facility.create({
+      data: { organizationId: org.id, displayName: `Scope Park ${suffix}`, timezone: zone },
+    });
+    const plant = await db.department.create({
+      data: { facilityId: facility.id, key: "PLANT", name: "Plant Operations", isActive: true },
+    });
+    const unit = await db.unit.create({
+      data: { facilityId: facility.id, name: `Scope ${suffix}`, unitType: "SERVERY", hierarchyRole: "NEIGHBORHOOD" },
+    });
+    const roomC = await db.unitSpace.create({
+      data: { facilityId: facility.id, unitId: unit.id, name: `2C ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    const roomD = await db.unitSpace.create({
+      data: { facilityId: facility.id, unitId: unit.id, name: `2D ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    const category = await db.maintenanceCategory.create({
+      data: { facilityId: facility.id, key: `scope-${suffix}`, label: "Cooling" },
+    });
+    const cooler = await db.asset.create({
+      data: {
+        assetCode: `SCOPE-${suffix}`,
+        name: "Scope cooler",
+        equipmentType: "REFRIGERATION",
+        unitId: unit.id,
+        spaceId: roomC.id,
+        departmentId: plant.id,
+        status: "OPERATIONAL",
+      },
+    });
+    const supervisorUser = await db.user.create({
+      data: {
+        email: `tl02d-scope-${suffix}@example.test`,
+        displayName: "Scope Supervisor",
+        facilityId: facility.id,
+        roleId: supervisorRole.id,
+        primaryDepartmentId: plant.id,
+        isActive: true,
+      },
+    });
+    const tech = await db.employee.create({
+      data: {
+        facilityId: facility.id,
+        firstName: "Scope",
+        lastName: "Technician",
+        status: "ACTIVE",
+        roleType: "STAFF",
+        primaryDepartmentId: plant.id,
+      },
+    });
+    const plan = await db.preventiveMaintenancePlan.create({
+      data: { facilityId: facility.id, departmentId: plant.id, assetId: cooler.id, status: "PUBLISHED" },
+    });
+    const version = await db.preventiveMaintenancePlanVersion.create({
+      data: {
+        planId: plan.id,
+        version: 1,
+        status: "PUBLISHED",
+        name: "Check cooler",
+        intervalMonths: 1,
+        anchorDate: new Date("2026-01-15T00:00:00.000Z"),
+        effectiveDate: new Date("2026-01-01T00:00:00.000Z"),
+        generationLeadDays: 7,
+        maintenanceCategoryId: category.id,
+      },
+    });
+    const occurrence = await db.preventiveMaintenanceOccurrence.create({
+      data: {
+        planId: plan.id,
+        planVersionId: version.id,
+        scheduledDate: new Date("2026-12-15T00:00:00.000Z"),
+        status: "OPEN",
+      },
+    });
+    const original = await db.repair.create({
+      data: {
+        repairCode: `OLD-${suffix}`,
+        title: "Check cooler",
+        description: "Original room",
+        unitId: unit.id,
+        spaceId: roomC.id,
+        assetId: cooler.id,
+        pmOccurrenceId: occurrence.id,
+        workOrderKind: "PREVENTIVE",
+        status: "ASSIGNED",
+        responsibleDepartmentId: plant.id,
+      },
+    });
+    const supervisor = session(facility.id, supervisorUser.id, plant.id, "SUPERVISOR");
+    const pmKey = `pm:${occurrence.id}`;
+    await updateWorkOrderStatus(supervisor, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: original.id,
+      toStatus: "CANCELLED",
+      comment: "Cooler check needs a replacement Work Order",
+      client: db,
+      now,
+    });
+    await db.asset.update({ where: { id: cooler.id }, data: { spaceId: roomD.id } });
+
+    const args = { facilityId: facility.id, departmentId: plant.id, now, client: db };
+    const oldOnly = await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomC.id]) });
+    const movedOnly = await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomD.id]) });
+    assert.equal(oldOnly.grouped.dueToday.find((item) => item.occurrenceId === occurrence.id)?.timeline?.entry.identity.occurrenceKey, pmKey);
+    assert.equal(movedOnly.grouped.dueToday.some((item) => item.occurrenceId === occurrence.id), false);
+
+    const replacement = await createPreventiveWorkOrderForOccurrence({ occurrenceId: occurrence.id, client: db, now });
+    assert.equal(replacement.created, true);
+    assert.equal(replacement.repair.spaceId, roomD.id);
+    await db.repair.update({ where: { id: replacement.repair.id }, data: { assignedEmployeeId: tech.id, status: "ASSIGNED" } });
+
+    const department = await loadPmRunBoard(supervisor, args);
+    const oldRoom = await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomC.id]) });
+    const newRoom = await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomD.id]) });
+    const departmentRow = [...department.grouped.dueToday, ...department.grouped.overdue].find((item) => item.occurrenceId === occurrence.id);
+    const scoped = newRoom.grouped.dueToday.find((item) => item.occurrenceId === occurrence.id);
+    assert.equal(departmentRow?.timeline?.entry.identity.occurrenceKey, pmKey);
+    assert.equal(scoped?.timeline?.entry.identity.occurrenceKey, pmKey);
+    assert.equal(departmentRow?.timeline?.activeRepairId, replacement.repair.id);
+    assert.deepEqual(departmentRow?.workOrders.map((item) => item.id).sort(), [original.id, replacement.repair.id].sort());
+    assert.equal(oldRoom.counts.dueToday, 0);
+    assert.deepEqual(scoped?.workOrders.map((item) => item.id), [replacement.repair.id]);
+    assert.deepEqual(scoped?.timeline?.relatedRepairIds, [replacement.repair.id]);
+    assert.equal(JSON.stringify(newRoom.grouped).includes(original.id), false);
+    assert.equal(JSON.stringify(newRoom.grouped).includes(`OLD-${suffix}`), false);
+
+    const assigned = await loadAssignedWorkOrdersForJobFlow({
+      facilityId: facility.id,
+      departmentId: plant.id,
+      employeeId: tech.id,
+      serviceDayStartsAt: window.start,
+      serviceDayEndsAt: window.end,
+    });
+    assert.deepEqual(assigned.map((item) => item.id), [replacement.repair.id]);
+    const next = resolveEmployeeNextAction({
+      items: composeJobFlowItems({ workOrders: assigned, preventiveMaintenance: [], evaluatedAt: now, timeZone: zone }),
+      evaluatedAt: now,
+      currentAssignment: null,
+      upcomingAssignment: null,
+      locationNext: null,
+    });
+    assert.equal(next.sourceId, replacement.repair.id);
+
+    await addWorkOrderLabor(supervisor, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: replacement.repair.id,
+      minutes: 15,
+      employeeId: tech.id,
+      client: db,
+    });
+    await completeWorkOrder(supervisor, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: replacement.repair.id,
+      workPerformed: "Checked the cooler after the move",
+      assetConditionReview: "NO_CHANGE",
+      client: db,
+      now,
+    });
+    const counts = async () => ({
+      occurrences: await db.preventiveMaintenanceOccurrence.count({ where: { plan: { facilityId: facility.id } } }),
+      repairs: await db.repair.count({ where: { unit: { facilityId: facility.id } } }),
+    });
+    const beforeReads = await counts();
+    const closedRoom = await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomD.id]) });
+    const closedDepartment = await loadPmRunBoard(supervisor, args);
+    await loadPmRunBoard(supervisor, { ...args, spaceIdFilter: new Set([roomD.id]) });
+    assert.deepEqual(await counts(), beforeReads);
+    const closed = closedRoom.grouped.completed.find((item) => item.occurrenceId === occurrence.id);
+    assert.equal(closed?.timeline?.entry.identity.occurrenceKey, pmKey);
+    assert.equal(closed?.timeline?.activeRepairId, null);
+    assert.deepEqual(closed?.workOrders.map((item) => item.id), [replacement.repair.id]);
+    assert.equal(JSON.stringify(closedRoom.grouped).includes(original.id), false);
+    assert.deepEqual(
+      closedDepartment.grouped.completed.find((item) => item.occurrenceId === occurrence.id)?.workOrders.map((item) => item.id).sort(),
+      [original.id, replacement.repair.id].sort(),
+    );
   } finally {
     await db.$disconnect();
   }

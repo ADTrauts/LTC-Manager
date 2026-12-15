@@ -55,6 +55,25 @@ async function safe<T>(load: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
+/** PM reads only. A thrown message is an operational failure. Permission is an explicit flag or canView. */
+async function readPmBoard<T extends { authority?: { canView?: boolean } | null }>(
+  load: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; denied: boolean }> {
+  try {
+    const value = await load();
+    if (value.authority?.canView === false) return { ok: false, denied: true };
+    return { ok: true, value };
+  } catch (error) {
+    const denied = Boolean(
+      error &&
+        typeof error === "object" &&
+        "authorizationDenied" in error &&
+        (error as { authorizationDenied?: boolean }).authorizationDenied === true,
+    );
+    return { ok: false, denied };
+  }
+}
+
 async function readSource<T>(load: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; denied: boolean }> {
   try {
     return { ok: true, value: await load() };
@@ -388,15 +407,21 @@ export async function loadPm(input: CardLoadInput): Promise<CardResult<Dashboard
         const board = await input.facts.pmBoard(id);
         if (board.authority && board.authority.canView === false) return { kind: "denied" as const };
         return { kind: "ok" as const, board };
-      } catch {
-        return { kind: "failed" as const };
+      } catch (error) {
+        const denied = Boolean(
+          error &&
+            typeof error === "object" &&
+            "authorizationDenied" in error &&
+            (error as { authorizationDenied?: boolean }).authorizationDenied === true,
+        );
+        return denied ? { kind: "denied" as const } : { kind: "failed" as const };
       }
     }),
   );
   const present = reads.flatMap((row) => (row.kind === "ok" ? [row.board] : []));
   const failed = reads.some((row) => row.kind === "failed");
   if (present.length === 0 && failed) return { state: "unavailable", reason: "error" };
-  if (present.length === 0) return quiet("Preventive maintenance is up to date.");
+  if (present.length === 0) return quiet("Preventive maintenance is restricted.");
   const counts = present.reduce((sum, board) => addPmCounts(sum, board.counts), emptyPmRunBoardCounts());
   const publishedPlanCount = present.reduce((sum, board) => sum + board.publishedPlanCount, 0);
   return presentPm({ counts, publishedPlanCount, incomplete: failed });
@@ -539,10 +564,10 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
       if (capability?.has.has("plant.maintenance")) {
         const access = departmentContribution(viewer, departmentId);
         if (access !== "none") {
-          const boardResult = await readSource(() => facts.pmBoard(departmentId));
+          const boardResult = await readPmBoard(() => facts.pmBoard(departmentId));
           if (!boardResult.ok) {
             if (!boardResult.denied) pmReadFailed = true;
-          } else if (boardResult.value.authority?.canView !== false) {
+          } else {
             const items = attentionFromPlantPm({ departmentId, counts: boardResult.value.counts });
             lists.push(access === "summary" ? items.map((item) => ({ ...item, href: null })) : items);
           }

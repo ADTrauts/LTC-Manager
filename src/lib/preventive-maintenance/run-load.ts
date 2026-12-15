@@ -288,6 +288,17 @@ async function occurrenceToRow(
   );
 }
 
+/** Keep the governing place, then drop repairs whose room is outside the caller's rooms. */
+function scopeReturnedHistory(
+  row: PmRunRowInput,
+  rooms: ReadonlySet<string>,
+  clock: { now: Date; timeZone?: string | null },
+): PmRunRowInput {
+  const workOrders = row.workOrders.filter((order) => order.spaceId != null && rooms.has(order.spaceId));
+  if (workOrders.length === row.workOrders.length) return row;
+  return withPmTimeline({ ...row, workOrders }, { ...clock, mode: row.occurrenceId ? "operational" : "forecast" });
+}
+
 export async function loadPmRunBoard(
   session: FacilitySession,
   input: {
@@ -346,8 +357,22 @@ export async function loadPmRunBoard(
     };
   }
 
+  const roomIds = input.spaceIdFilter ? [...input.spaceIdFilter] : null;
   const plans = await client.preventiveMaintenancePlan.findMany({
-    where: { facilityId: input.facilityId, departmentId: input.departmentId },
+    where: {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      // A room read still loads the full work-order history so the governing snapshot
+      // can stay in the old room after the asset moves. Returned orders are scoped later.
+      ...(roomIds
+        ? {
+            OR: [
+              { asset: { spaceId: { in: roomIds } } },
+              { occurrences: { some: { workOrders: { some: { spaceId: { in: roomIds } } } } } },
+            ],
+          }
+        : {}),
+    },
     include: {
       asset: {
         select: {
@@ -386,7 +411,13 @@ export async function loadPmRunBoard(
     },
   });
 
-  const publishedPlanCount = plans.filter((row) => row.status === "PUBLISHED").length;
+  const loadedPublished = plans.filter((row) => row.status === "PUBLISHED").length;
+  const publishedPlanCount =
+    roomIds && typeof client.preventiveMaintenancePlan.count === "function"
+      ? await client.preventiveMaintenancePlan.count({
+          where: { facilityId: input.facilityId, departmentId: input.departmentId, status: "PUBLISHED" },
+        })
+      : loadedPublished;
   const rows: PmRunRowInput[] = [];
   const through = addMonthsClamped(facilityToday, 12);
 
@@ -453,10 +484,9 @@ export async function loadPmRunBoard(
   }
 
   const visible = input.spaceIdFilter
-    ? rows.filter((row) => {
-        const place = row.spaceId;
-        return Boolean(place && input.spaceIdFilter!.has(place));
-      })
+    ? rows
+        .filter((row) => Boolean(row.spaceId && input.spaceIdFilter!.has(row.spaceId)))
+        .map((row) => scopeReturnedHistory(row, input.spaceIdFilter!, clock))
     : rows;
   const grouped = groupPmRunBoard(visible);
   return {

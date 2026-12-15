@@ -6,7 +6,16 @@
 
 import { projectPreventiveMaintenance, type ProjectedPreventiveMaintenance } from "@/lib/timeline";
 
+import { isPmActiveWorkOrderStatus } from "./active-work-order";
 import { type CivilDate, facilityCivilToday, parseCivilDate } from "./civil-date";
+
+/** One repair the caller is allowed to include in this obligation's history. */
+export type PmAuthorizedRepair = {
+  id: string;
+  status: string;
+  spaceId?: string | null;
+  unitId?: string | null;
+};
 
 export type WorkOrderPmContext = {
   occurrenceId: string;
@@ -18,7 +27,8 @@ export type WorkOrderPmContext = {
   procedureLabel?: string | null;
   requirementLabels?: string[];
   assetName?: string | null;
-  timeline: ProjectedPreventiveMaintenance;
+  /** Absent when the caller did not supply the stored occurrence status. */
+  timeline: ProjectedPreventiveMaintenance | null;
 };
 
 export function presentPmWorkOrderContext(input: {
@@ -30,6 +40,8 @@ export function presentPmWorkOrderContext(input: {
   placeId?: string | null;
   assetId?: string | null;
   repairId?: string | null;
+  /** Authorized history. The active repair is the owner's active status in this list, not the viewed id. */
+  repairs?: readonly PmAuthorizedRepair[];
   pmOccurrence?: {
     id: string;
     scheduledDate: Date | string;
@@ -52,28 +64,8 @@ export function presentPmWorkOrderContext(input: {
   const planName = input.pmOccurrence.planVersion?.name?.trim();
   if (!planName) return null;
   const procedure = input.pmOccurrence.planVersion?.procedureVersion;
-  const now = input.now ?? new Date();
   const scheduledDate = parseCivilDate(input.pmOccurrence.scheduledDate);
-  const facilityToday = input.facilityToday ?? facilityCivilToday(input.timeZone, now);
-  const timeline = projectPreventiveMaintenance({
-    occurrenceId: input.pmOccurrence.id,
-    planId: input.pmOccurrence.planId ?? "",
-    planVersionId: input.pmOccurrence.planVersionId ?? input.pmOccurrence.planVersion?.id ?? null,
-    scheduledDate,
-    status: input.pmOccurrence.status ?? "OPEN",
-    facilityToday,
-    now,
-    timeZone: input.timeZone,
-    departmentId: input.departmentId ?? null,
-    placeId: input.placeId ?? null,
-    assetId: input.assetId ?? null,
-    relatedRepairIds: input.repairId ? [input.repairId] : [],
-    activeRepairId: input.repairId ?? null,
-    label: planName,
-    completedAt: input.pmOccurrence.completedAt,
-    skippedAt: input.pmOccurrence.skippedAt,
-  });
-  return {
+  const labels = {
     occurrenceId: input.pmOccurrence.id,
     planId: input.pmOccurrence.planId,
     planName,
@@ -87,6 +79,61 @@ export function presentPmWorkOrderContext(input: {
       input.pmOccurrence.planVersion?.recordRequirements
         ?.flatMap((row) => (row.templateName ? [row.templateName] : [])) ?? [],
     assetName: input.pmOccurrence.plan?.asset?.name ?? null,
-    timeline,
+    timeline: null as ProjectedPreventiveMaintenance | null,
   };
+  const status = input.pmOccurrence.status;
+  if (!status) return labels;
+  const now = input.now ?? new Date();
+  const facilityToday = input.facilityToday ?? facilityCivilToday(input.timeZone, now);
+  const history = input.repairs ?? [];
+  const active = history.find((row) => isPmActiveWorkOrderStatus(row.status)) ?? null;
+  labels.timeline = projectPreventiveMaintenance({
+    occurrenceId: input.pmOccurrence.id,
+    planId: input.pmOccurrence.planId ?? "",
+    planVersionId: input.pmOccurrence.planVersionId ?? input.pmOccurrence.planVersion?.id ?? null,
+    scheduledDate,
+    status,
+    facilityToday,
+    now,
+    timeZone: input.timeZone,
+    departmentId: input.departmentId ?? null,
+    placeId: input.placeId ?? null,
+    assetId: input.assetId ?? null,
+    relatedRepairIds: history.map((row) => row.id),
+    activeRepairId: active?.id ?? null,
+    label: planName,
+    completedAt: input.pmOccurrence.completedAt,
+    skippedAt: input.pmOccurrence.skippedAt,
+  });
+  return labels;
+}
+
+/** The repair page's adapter. Place falls back to the unit. History is only the list the caller may see. */
+export function presentPmRepairDetail(input: {
+  now?: Date;
+  timeZone?: string | null;
+  facilityToday?: CivilDate | Date;
+  departmentId?: string | null;
+  assetId?: string | null;
+  repair: {
+    id: string;
+    workOrderKind?: string | null;
+    unitId?: string | null;
+    space?: { id: string } | null;
+  };
+  occurrence: NonNullable<Parameters<typeof presentPmWorkOrderContext>[0]["pmOccurrence"]>;
+  authorizedRepairs: readonly PmAuthorizedRepair[];
+}): WorkOrderPmContext | null {
+  return presentPmWorkOrderContext({
+    workOrderKind: input.repair.workOrderKind,
+    now: input.now,
+    timeZone: input.timeZone,
+    facilityToday: input.facilityToday,
+    departmentId: input.departmentId,
+    placeId: input.repair.space?.id ?? input.repair.unitId ?? null,
+    assetId: input.assetId,
+    repairId: input.repair.id,
+    repairs: input.authorizedRepairs,
+    pmOccurrence: input.occurrence,
+  });
 }

@@ -15,7 +15,7 @@ import { composeJobFlowItems } from "@/lib/employee-runtime-flow/job-flow-item";
 import type { JobFlowWorkOrderSource } from "@/lib/employee-runtime-flow/job-flow-item";
 import { resolveEmployeeNextAction } from "@/lib/employee-runtime-flow/next-action";
 import { facilityCivilToday } from "@/lib/preventive-maintenance/civil-date";
-import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
+import { presentPmRepairDetail, presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
 import {
   distinctPmOccurrenceCount,
   groupPmRunBoard,
@@ -315,6 +315,7 @@ test("the repair context uses the same obligation entry, and the Work Order keep
     placeId: "2C",
     assetId: "a",
     repairId: "r1",
+    repairs: [{ id: "r1", status: "ASSIGNED", spaceId: "2C", unitId: "u" }],
     pmOccurrence: {
       id: "o1",
       planId: "plan",
@@ -324,9 +325,9 @@ test("the repair context uses the same obligation entry, and the Work Order keep
       planVersion: { id: "v1", name: "Check cooler" },
     },
   });
-  assert.equal(context?.timeline.entry.identity.occurrenceKey, "pm:o1");
-  assert.equal(context?.timeline.entry.ownerStatusLabel, "Due today");
-  assert.equal(context?.timeline.entry.acceptsCompletion, false);
+  assert.equal(context?.timeline?.entry.identity.occurrenceKey, "pm:o1");
+  assert.equal(context?.timeline?.entry.ownerStatusLabel, "Due today");
+  assert.equal(context?.timeline?.entry.acceptsCompletion, false);
   const repair = projectWorkOrder({
     id: "r1",
     status: "ASSIGNED",
@@ -343,7 +344,7 @@ test("the repair context uses the same obligation entry, and the Work Order keep
   });
   assert.equal(repair.entry.identity.occurrenceKey, "work-order:r1");
   assert.equal(repair.pmOccurrenceId, "o1");
-  assert.notEqual(repair.entry.identity.occurrenceKey, context?.timeline.entry.identity.occurrenceKey);
+  assert.notEqual(repair.entry.identity.occurrenceKey, context?.timeline?.entry.identity.occurrenceKey);
   assert.equal(repair.dueAt.toISOString(), "2026-12-16T05:00:00.000Z");
 });
 
@@ -495,6 +496,7 @@ test("Dashboard keeps due soon, configuration, retired work, and a failed read",
     size: "M",
   });
   assert.equal(none.state, "quiet");
+  if (none.state === "quiet") assert.equal(none.message, "Preventive maintenance is restricted.");
 });
 
 test("Summary attention stays aggregate, and a partial failure keeps the verified row", async () => {
@@ -551,6 +553,119 @@ test("Summary attention stays aggregate, and a partial failure keeps the verifie
   }
 });
 
+test("an all-clear requires a successful authorized preventive maintenance read", async () => {
+  const zeros = {
+    overdue: 0,
+    dueToday: 0,
+    dueSoon: 0,
+    unassigned: 0,
+    needsConfiguration: 0,
+    completed: 0,
+    skipped: 0,
+    projected: 0,
+  };
+  const healthy = await loadPm({
+    viewer: viewer({ p: "MANAGE" }),
+    facts: boardFacts(async () => ({
+      authority: { canView: true },
+      counts: zeros,
+      publishedPlanCount: 1,
+      departmentId: "p",
+    })),
+    size: "S",
+  });
+  assert.equal(healthy.state, "quiet");
+  if (healthy.state === "quiet") assert.equal(healthy.message, "Preventive maintenance is up to date.");
+
+  const overdue = await loadPm({
+    viewer: viewer({ p: "VIEW" }),
+    facts: boardFacts(async () => ({
+      authority: { canView: true },
+      counts: { ...zeros, overdue: 1 },
+      publishedPlanCount: 1,
+      departmentId: "p",
+    })),
+    size: "S",
+  });
+  assert.equal(overdue.state, "ready");
+  if (overdue.state === "ready") assert.equal(overdue.model.metrics.find((metric) => metric.label === "Overdue")?.value, 1);
+
+  const deniedFacts = boardFacts(async () => ({
+    authority: { canView: false },
+    counts: zeros,
+    publishedPlanCount: 0,
+    departmentId: "p",
+  }));
+  const denied = await loadPm({ viewer: viewer({ p: "SUMMARY" }), facts: deniedFacts, size: "S" });
+  const deniedAttention = await loadAttention({ viewer: viewer({ p: "SUMMARY" }), facts: deniedFacts, size: "S" });
+  assert.equal(denied.state, "quiet");
+  if (denied.state === "quiet") assert.equal(denied.message, "Preventive maintenance is restricted.");
+  assert.notEqual(denied.state === "quiet" ? denied.message : "", "Preventive maintenance is up to date.");
+  assert.equal(deniedAttention.state, "quiet");
+
+  const summary = await loadAttention({
+    viewer: viewer({ p: "SUMMARY" }),
+    facts: boardFacts(async () => ({
+      authority: { canView: true },
+      counts: { ...zeros, overdue: 1 },
+      publishedPlanCount: 1,
+      departmentId: "p",
+    })),
+    size: "M",
+  });
+  assert.equal(summary.state, "ready");
+  if (summary.state === "ready") assert.ok(summary.attention?.every((item) => item.source !== "plant_pm" || item.href == null));
+
+  for (const message of ["database connection lost", "database connection denied"]) {
+    const facts = boardFacts(async () => {
+      throw new Error(message);
+    });
+    const card = await loadPm({ viewer: viewer({ p: "VIEW" }), facts, size: "S" });
+    const attention = await loadAttention({ viewer: viewer({ p: "MANAGE" }), facts, size: "M" });
+    assert.equal(card.state, "unavailable", message);
+    assert.equal(attention.state, "unavailable", message);
+  }
+
+  const flagged = boardFacts(async () => {
+    throw Object.assign(new Error("Preventive maintenance view is not permitted"), { authorizationDenied: true });
+  });
+  const permission = await loadPm({ viewer: viewer({ p: "VIEW" }), facts: flagged, size: "S" });
+  const permissionAttention = await loadAttention({ viewer: viewer({ p: "VIEW" }), facts: flagged, size: "S" });
+  assert.equal(permission.state, "quiet");
+  if (permission.state === "quiet") assert.equal(permission.message, "Preventive maintenance is restricted.");
+  assert.equal(permissionAttention.state, "quiet");
+
+  const partialFacts = boardFacts(async (id: string) => {
+    if (id === "q") throw new Error("database connection denied");
+    return { authority: { canView: true }, counts: { ...zeros, overdue: 1 }, publishedPlanCount: 1, departmentId: id };
+  }, ["p", "q"]);
+  const partialCard = await loadPm({ viewer: viewer({ p: "VIEW", q: "MANAGE" }), facts: partialFacts, size: "S" });
+  const partialAttention = await loadAttention({
+    viewer: viewer({ p: "VIEW", q: "MANAGE" }),
+    facts: partialFacts,
+    size: "M",
+  });
+  assert.equal(partialCard.state, "ready");
+  if (partialCard.state === "ready") {
+    assert.equal(partialCard.model.metrics.find((metric) => metric.label === "Overdue")?.value, 1);
+    assert.ok(partialCard.model.lines.some((line) => line.id === "pm-incomplete"));
+  }
+  assert.equal(partialAttention.state, "ready");
+  if (partialAttention.state === "ready") assert.ok(partialAttention.model.lines.some((line) => line.id === "pm-incomplete"));
+
+  const unrelated = boardFacts(async () => ({
+    authority: { canView: true },
+    counts: zeros,
+    publishedPlanCount: 1,
+    departmentId: "p",
+  }));
+  unrelated.workOrders = async () => {
+    throw new Error("access denied");
+  };
+  const preserved = await loadAttention({ viewer: viewer({ p: "MANAGE" }), facts: unrelated, size: "S" });
+  assert.equal(preserved.state, "quiet");
+});
+
 test("Run and detail share the pinned entry, and a denied detail reads nothing", async () => {
   const require = createRequire(import.meta.url);
   const authorityId = require.resolve("../preventive-maintenance/authority.ts");
@@ -594,6 +709,7 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
   const repair = {
     id: "r1",
     repairCode: "R1",
+    workOrderKind: "PREVENTIVE" as const,
     status: "ASSIGNED",
     assignedEmployeeId: "tech",
     unitId: "u",
@@ -635,11 +751,14 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
   const plans = [
     { ...occurrence.plan, versions: [version, successor], occurrences: [occurrence, unknownOccurrence] },
   ];
+  let lastPlanWhere: { departmentId?: string } | null = null;
   const client = {
     facility: { findFirst: async () => ({ timezone: ZONE }) },
     preventiveMaintenancePlan: {
-      findMany: async (args?: { where?: { departmentId?: string } }) =>
-        args?.where?.departmentId === "dietary" ? [] : plans,
+      findMany: async (args?: { where?: { departmentId?: string } }) => {
+        lastPlanWhere = args?.where ?? null;
+        return args?.where?.departmentId === "dietary" ? [] : plans;
+      },
       count: async () => 1,
     },
     preventiveMaintenanceOccurrence: {
@@ -714,6 +833,224 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
     client: client as never,
   });
   assert.equal(otherDepartment.grouped.dueToday.length, 0);
+
+  const cancelled = {
+    ...repair,
+    status: "CANCELLED",
+    repairCode: "OLD-C",
+    assignedEmployeeId: "former-tech",
+    assignedEmployee: { firstName: "Former", lastName: "Technician" },
+  };
+  const replacement = {
+    ...repair,
+    id: "r2",
+    repairCode: "NEW-D",
+    status: "ASSIGNED",
+    spaceId: "2D",
+    space: { id: "2D", name: "2D" },
+    assignedEmployeeId: "next-tech",
+    assignedEmployee: { firstName: "New", lastName: "Technician" },
+  };
+  occurrence.workOrders = [cancelled];
+  const cancelOnlyOld = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(["2C"]),
+  });
+  const cancelOnlyNew = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(["2D"]),
+  });
+  assert.equal(cancelOnlyOld.counts.dueToday, 1);
+  assert.equal(cancelOnlyNew.counts.dueToday, 0);
+  occurrence.workOrders = [cancelled, replacement];
+  const departmentBoard = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+  });
+  const oldRoom = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(["2C"]),
+  });
+  const newRoom = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(["2D"]),
+  });
+  const departmentRow = departmentBoard.grouped.dueToday.find((item) => item.occurrenceId === "o1");
+  const scopedRow = newRoom.grouped.dueToday.find((item) => item.occurrenceId === "o1");
+  assert.deepEqual(departmentRow?.workOrders.map((item) => item.id).sort(), ["r1", "r2"]);
+  assert.equal(departmentRow?.timeline?.activeRepairId, "r2");
+  assert.equal(oldRoom.counts.dueToday, 0);
+  assert.equal(newRoom.counts.dueToday, 1);
+  assert.equal(scopedRow?.spaceId, "2D");
+  assert.deepEqual(scopedRow?.workOrders.map((item) => item.id), ["r2"]);
+  assert.deepEqual(scopedRow?.timeline?.relatedRepairIds, ["r2"]);
+  assert.equal(scopedRow?.timeline?.entry.identity.occurrenceKey, departmentRow?.timeline?.entry.identity.occurrenceKey);
+  assert.equal(/OLD-C|former-tech|Former Technician|2C|"r1"/.test(JSON.stringify(newRoom.grouped)), false);
+  assert.match(JSON.stringify(lastPlanWhere), /workOrders/);
+  assert.match(JSON.stringify(lastPlanWhere), /2D/);
+  const emptyAfter = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(),
+  });
+  assert.equal(emptyAfter.counts.dueToday, 0);
+  assert.equal(emptyAfter.publishedPlanCount, 1);
+
+  function viewed(order: typeof replacement) {
+    return presentPmRepairDetail({
+      now: BEFORE_MIDNIGHT,
+      timeZone: ZONE,
+      departmentId: "p",
+      assetId: "a",
+      repair: order,
+      occurrence: {
+        id: occurrence.id,
+        planId: "p1",
+        planVersionId: "v1",
+        scheduledDate: occurrence.scheduledDate,
+        status: occurrence.status,
+        completedAt: occurrence.completedAt,
+        skippedAt: occurrence.skippedAt,
+        plan: { asset: { name: "Cooler" } },
+        planVersion: { id: "v1", name: "Check cooler" },
+      },
+      authorizedRepairs: occurrence.workOrders.map((item) => ({
+        id: item.id,
+        status: item.status,
+        spaceId: item.spaceId,
+        unitId: item.unitId,
+      })),
+    })?.timeline;
+  }
+  const openDetail = await loadPmOccurrenceDetail(session, {
+    facilityId: "f",
+    departmentId: "p",
+    occurrenceId: "o1",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+  });
+  assert.equal(viewed(cancelled)?.activeRepairId, openDetail.row?.timeline?.activeRepairId);
+  assert.equal(viewed(replacement)?.activeRepairId, "r2");
+  assert.deepEqual(
+    [...(viewed(cancelled)?.relatedRepairIds ?? [])].sort(),
+    [...(openDetail.row?.timeline?.relatedRepairIds ?? [])].sort(),
+  );
+  const staffView = presentPmRepairDetail({
+    now: BEFORE_MIDNIGHT,
+    timeZone: ZONE,
+    departmentId: "p",
+    assetId: "a",
+    repair: replacement,
+    occurrence: {
+      id: occurrence.id,
+      scheduledDate: occurrence.scheduledDate,
+      status: occurrence.status,
+      planVersion: { name: "Check cooler" },
+    },
+    authorizedRepairs: [{ id: "r2", status: "ASSIGNED", spaceId: "2D", unitId: "u" }],
+  });
+  assert.deepEqual(staffView?.timeline?.relatedRepairIds, ["r2"]);
+  assert.equal(JSON.stringify(staffView).includes("r1"), false);
+  const held = presentPmRepairDetail({
+    now: BEFORE_MIDNIGHT,
+    timeZone: ZONE,
+    departmentId: "p",
+    assetId: "a",
+    repair: cancelled,
+    occurrence: {
+      id: occurrence.id,
+      scheduledDate: occurrence.scheduledDate,
+      status: "OPEN",
+      planVersion: { name: "Check cooler" },
+    },
+    authorizedRepairs: [
+      { id: "r1", status: "CANCELLED", spaceId: "2C", unitId: "u" },
+      { id: "hold", status: "ON_HOLD", spaceId: "2D", unitId: "u" },
+    ],
+  });
+  assert.equal(held?.timeline?.activeRepairId, "hold");
+  assert.equal(held?.timeline?.entry.acceptsCompletion, false);
+  occurrence.status = "COMPLETED";
+  occurrence.completedAt = BEFORE_MIDNIGHT;
+  occurrence.workOrders = [cancelled, { ...replacement, status: "COMPLETED" }];
+  const closedRoom = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+    spaceIdFilter: new Set(["2D"]),
+  });
+  const closedDepartment = await loadPmRunBoard(session, {
+    facilityId: "f",
+    departmentId: "p",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+  });
+  assert.equal(closedRoom.counts.completed, 1);
+  assert.equal(/OLD-C|former-tech|Former Technician|2C|"r1"/.test(JSON.stringify(closedRoom.grouped)), false);
+  assert.deepEqual(
+    closedDepartment.grouped.completed.find((item) => item.occurrenceId === "o1")?.workOrders.map((item) => item.id).sort(),
+    ["r1", "r2"],
+  );
+  const closedDetail = await loadPmOccurrenceDetail(session, {
+    facilityId: "f",
+    departmentId: "p",
+    occurrenceId: "o1",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+  });
+  const closedRepair = { ...replacement, status: "COMPLETED", space: null, spaceId: null };
+  occurrence.workOrders = [closedRepair];
+  const unitDetail = await loadPmOccurrenceDetail(session, {
+    facilityId: "f",
+    departmentId: "p",
+    occurrenceId: "o1",
+    now: BEFORE_MIDNIGHT,
+    client: client as never,
+  });
+  const unitPage = presentPmRepairDetail({
+    now: BEFORE_MIDNIGHT,
+    timeZone: ZONE,
+    departmentId: "p",
+    assetId: "a",
+    repair: closedRepair,
+    occurrence: {
+      id: occurrence.id,
+      scheduledDate: occurrence.scheduledDate,
+      status: occurrence.status,
+      completedAt: occurrence.completedAt,
+      planVersion: { id: "v1", name: "Check cooler" },
+    },
+    authorizedRepairs: [{ id: closedRepair.id, status: closedRepair.status, spaceId: null, unitId: "u" }],
+  });
+  assert.equal(unitDetail.row?.timeline?.entry.identity.placeId, "u");
+  assert.equal(unitPage?.timeline?.entry.identity.placeId, "u");
+  assert.equal(closedDetail.row?.timeline?.activeRepairId, null);
+  assert.equal(viewed({ ...replacement, status: "COMPLETED" })?.activeRepairId, null);
+  const labelOnly = presentPmWorkOrderContext({
+    workOrderKind: "PREVENTIVE",
+    now: BEFORE_MIDNIGHT,
+    timeZone: ZONE,
+    pmOccurrence: { id: occurrence.id, scheduledDate: occurrence.scheduledDate, planVersion: { name: "Check cooler" } },
+  });
+  assert.equal(labelOnly?.planName, "Check cooler");
+  assert.notEqual(labelOnly?.timeline?.entry?.ownerStatus, "OPEN");
 
   allowed = false;
   const before = detailReads;
