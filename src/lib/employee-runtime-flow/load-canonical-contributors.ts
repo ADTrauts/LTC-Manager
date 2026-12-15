@@ -28,13 +28,27 @@ const OPEN_WO_STATUSES = [
   "ON_HOLD",
 ] as const;
 
+/** Completed and cancelled history for one local service day: [start, end). */
+export function assignedWorkOrderHistoryRange(input: {
+  serviceDayStartsAt: Date;
+  serviceDayEndsAt?: Date;
+}): { gte: Date; lt?: Date } {
+  return input.serviceDayEndsAt
+    ? { gte: input.serviceDayStartsAt, lt: input.serviceDayEndsAt }
+    : { gte: input.serviceDayStartsAt };
+}
+
 export async function loadAssignedWorkOrdersForJobFlow(input: {
   facilityId: string;
   departmentId: string;
   employeeId: string;
   /** Facility service-day start (UTC instant) for including today's completions. */
   serviceDayStartsAt: Date;
+  /** Exclusive end of that local day. Completions at the next midnight stay on the next day. */
+  serviceDayEndsAt?: Date;
 }): Promise<JobFlowWorkOrderSource[]> {
+  const historyAt = assignedWorkOrderHistoryRange(input);
+  const completedAt = historyAt;
   const rows = await prisma.repair.findMany({
     where: {
       responsibleDepartmentId: input.departmentId,
@@ -44,7 +58,11 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
         { status: { in: [...OPEN_WO_STATUSES] } },
         {
           status: "COMPLETED",
-          completedAt: { gte: input.serviceDayStartsAt },
+          completedAt,
+        },
+        {
+          status: "CANCELLED",
+          updatedAt: historyAt,
         },
       ],
     },

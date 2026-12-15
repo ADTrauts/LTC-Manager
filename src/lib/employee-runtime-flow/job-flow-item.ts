@@ -13,6 +13,8 @@ import {
   isKeyPointExecutionClosed,
   keyPointReviewRequired,
   projectRecordRequirement,
+  workOrderEmployeeAttention,
+  workOrderOccurrenceKey,
   workOrderPriorityRank,
   type TimelineEntry,
 } from "@/lib/timeline";
@@ -75,6 +77,9 @@ export type JobFlowItem = {
   href: string | null;
   /** Lower is more urgent. Absent shares the routine rank at selection time. */
   domainPriorityRank?: number | null;
+  /** Shared Timeline occurrence key when the owner has one. */
+  occurrenceKey?: string;
+
   /** Late completion stays reviewable after execution closes. */
   reviewRequired?: boolean;
   /**
@@ -99,6 +104,8 @@ export type JobFlowWorkOrderSource = {
   workOrderKind: string;
   /** Stored Repair priority. Absent shares the routine rank. */
   priority?: string | null;
+  /** Owner response requirement. It does not change the deadline band. */
+  responseRequirement?: string | null;
 };
 
 export type JobFlowAssignmentExceptionSource = {
@@ -325,27 +332,14 @@ export function jobFlowItemsFromMilestones(
   return rows.map(jobFlowItemFromMilestone);
 }
 
-function workOrderAttention(status: string): JobFlowItemAttention {
-  switch (status) {
-    case "COMPLETED":
-    case "CANCELLED":
-      return "completed";
-    case "WAITING_ON_VENDOR":
-    case "ON_HOLD":
-      return "informational";
-    case "OPEN":
-    case "ASSIGNED":
-    case "IN_PROGRESS":
-      return "due_now";
-    default:
-      return "informational";
-  }
-}
-
-export function jobFlowItemFromWorkOrder(row: JobFlowWorkOrderSource): JobFlowItem {
+export function jobFlowItemFromWorkOrder(
+  row: JobFlowWorkOrderSource,
+  evaluatedAt: Date | null = null,
+): JobFlowItem {
   return {
     ownerKind: "WORK_ORDER",
     ownerId: row.id,
+    occurrenceKey: workOrderOccurrenceKey(row.id),
     place: {
       unitId: row.unitId,
       spaceId: row.spaceId,
@@ -361,17 +355,23 @@ export function jobFlowItemFromWorkOrder(row: JobFlowWorkOrderSource): JobFlowIt
     ownerState: row.pmOccurrenceId
       ? `${row.status}:pm:${row.pmOccurrenceId}`
       : row.status,
-    attention: workOrderAttention(row.status),
+    attention: workOrderEmployeeAttention({
+      status: row.status,
+      dueAt: row.dueAt,
+      evaluatedAt,
+    }),
     label: row.title.trim() || row.repairCode,
     href: `/repairs/${row.id}`,
     domainPriorityRank: workOrderPriorityRank(row.priority),
+    acceptsCompletion: false,
   };
 }
 
 export function jobFlowItemsFromWorkOrders(
   rows: readonly JobFlowWorkOrderSource[],
+  evaluatedAt: Date | null = null,
 ): JobFlowItem[] {
-  return rows.map(jobFlowItemFromWorkOrder);
+  return rows.map((row) => jobFlowItemFromWorkOrder(row, evaluatedAt));
 }
 
 /**
@@ -500,12 +500,14 @@ export function composeJobFlowItems(input: {
   workOrders?: readonly JobFlowWorkOrderSource[];
   preventiveMaintenance?: readonly JobFlowPreventiveMaintenanceSource[];
   assignmentExceptions?: readonly JobFlowAssignmentExceptionSource[];
+  /** The same instant the rest of the Timeline uses. Absent does not invent an overdue repair. */
+  evaluatedAt?: Date | null;
 }): JobFlowItem[] {
   const merged = [
     ...jobFlowItemsFromHarborEvidence(input.harborEvidence ?? []),
     ...jobFlowItemsFromTemplateEvidence(input.templateEvidence ?? []),
     ...jobFlowItemsFromMilestones(input.milestones ?? []),
-    ...jobFlowItemsFromWorkOrders(input.workOrders ?? []),
+    ...jobFlowItemsFromWorkOrders(input.workOrders ?? [], input.evaluatedAt ?? null),
     ...jobFlowItemsFromPreventiveMaintenance(input.preventiveMaintenance ?? []),
     ...jobFlowItemsFromAssignmentExceptions(input.assignmentExceptions ?? []),
   ];

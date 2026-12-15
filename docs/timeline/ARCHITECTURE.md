@@ -78,4 +78,18 @@ Build edits the recurring plan, including the day column. Calendar displays fact
 
 CAL-05 controlled activation is not merged here. `origin/feat/cal-05-controlled-activation` at `61586336` is two commits ahead of the main this branch started from. Preview and activation stay separate. An unsupported dependent Key Point still surfaces as a comparison conflict.
 
-Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.
+## Work Orders
+
+A Work Order is one repair. The occurrence key is `work-order:{Repair.id}`. A deadline edit, hold, reassignment, midnight, or local clock change keeps that key. A replacement repair has its own id. The raw repair id stays on the entry for `/repairs/{id}` and the owner closeout. Forecast mode keeps the key and clears the writable id.
+
+The deadline is the repair's `dueAt`, read through `evaluateWorkOrderDueState` at the shared instant. A missing deadline stays missing. The projection does not substitute `requestedAt`, `targetDate`, a preventive date, midnight, or priority. The local clock of that instant stays with the entry, including when the viewing day is different.
+
+Employee execution is open only for OPEN, ASSIGNED, and IN_PROGRESS. ON_HOLD and WAITING_ON_VENDOR stay visible context and are not Employee Next. COMPLETED leaves the next action. CANCELLED keeps its own timestamp and is not completion. Completion does not resolve an Issue, restore an Asset, close intake, or generate another repair. The projection does not accept completion. Closeout stays on the owner page. Offline submission stays disabled. Immediate response stays an owner fact and does not reorder the bands.
+
+Within a band, Emergency, Urgent, and High precede Routine. LOW and MEDIUM are Routine. Then the earliest deadline, then the stable repair id. An overdue routine repair precedes an upcoming urgent one.
+
+Plant owns the Work Order. A requesting department keeps the intake context and does not receive Plant execution rights. Repair assignment is `Repair.assignedEmployeeId`. It is not a daily Assignment. A room's asset count does not create a technician action. The preventive occurrence stays a link. It is not the repair id.
+
+Dashboard counts merge the same repair when it also arrives as an asset exception. An Issue linked to that repair keeps its own id. Location-only work reaches attention. An overdue repair carries its deadline. Urgency is not lateness. A failed read is unavailable. A partial failure keeps the verified rows and says the result is incomplete, including on a small card and a summary. A healthy empty result stays quiet. Open counts come from the open queue, so newer closed repairs cannot hide an older open one.
+
+Preventive Maintenance scheduling, Notifications, and Audit reconstruction still apply their own status rules.

@@ -169,18 +169,19 @@ async function loadCardView({
   const shownMetrics =
     eligible.form === "summary" || size !== "S" ? metrics : knownMetrics.length > 0 ? knownMetrics : metrics.slice(0, 1);
   const availabilityLine = (item: DashboardReadyModel["lines"][number]) =>
-    item.id === "call-offs-incomplete" || item.id === "coverage-incomplete";
+    item.id === "call-offs-incomplete" || item.id === "coverage-incomplete" || item.id === "maintenance-incomplete";
   const criticalLines = lines.filter(availabilityLine);
   const ordinaryLines = lines.filter((item) => !availabilityLine(item));
   const keptLines = ordinaryLines.slice(0, lineLimit(size));
   const keptIds = new Set(keptLines.map((item) => item.id));
-  const shownLines =
+  const visibleLines =
     eligible.accessMode === "SUMMARY"
-      ? []
-      : [...keptLines, ...criticalLines.filter((item) => !keptIds.has(item.id))].map((item) => ({
-          ...item,
-          href: item.href && isDashboardHrefAuthorized(viewer, item.href) ? dashboardHrefForViewer(viewer, item.href) : null,
-        }));
+      ? criticalLines
+      : [...keptLines, ...criticalLines.filter((item) => !keptIds.has(item.id))];
+  const shownLines = visibleLines.map((item) => ({
+    ...item,
+    href: item.href && isDashboardHrefAuthorized(viewer, item.href) ? dashboardHrefForViewer(viewer, item.href) : null,
+  }));
   const headerHref = eligible.drillDown?.href ? dashboardHrefForViewer(viewer, eligible.drillDown.href) : null;
   return { state, message, metrics: shownMetrics, lines: shownLines, headerHref };
 }

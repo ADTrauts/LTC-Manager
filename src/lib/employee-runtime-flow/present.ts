@@ -93,7 +93,7 @@ export type EmployeeRuntimeExperienceView = {
   operationLabel: string | null;
   currentAssignment: { roleLabel: string; locationSummary: string | null } | null;
   upcomingAssignment: { roleLabel: string; locationSummary: string | null; startsAtLabel: string | null } | null;
-  next: { label: string; href: string | null } | null;
+  next: { label: string; href: string | null; actionLabel: "Open" | "Start" } | null;
   locationNext: { label: string; timeLabel: string } | null;
   deviceMismatch: boolean;
   mismatchLabel: string | null;
@@ -304,15 +304,22 @@ function presentWorkOrderItem(
   item: JobFlowItem,
   flow: EmployeeRuntimeFlow,
 ): EmployeeRuntimePresentedItem {
+  const closed = item.attention === "completed" || item.attention === "not_applicable";
+  const stateLabel =
+    item.attention === "needs_attention"
+      ? "Overdue"
+      : item.attention === "upcoming" && item.time.dueAt == null
+        ? "Assigned"
+        : attentionStateLabel(item.attention, item.ownerState.split(":")[0] ?? item.ownerState);
   return {
     id: item.ownerId,
     kind: "work_order",
     label: item.label,
-    stateLabel: attentionStateLabel(item.attention, item.ownerState.split(":")[0] ?? item.ownerState),
+    stateLabel,
     spaceId: item.place.spaceId,
     spaceName: spaceNameFor(item.place.spaceId, flow.locations),
     href: item.href,
-    actionLabel: item.attention === "completed" ? "View" : "Open",
+    actionLabel: closed ? "View" : "Open",
     ownerKind: "WORK_ORDER",
   };
 }
@@ -494,7 +501,9 @@ export function presentEmployeeRuntimeExperience(input: {
   const presented = showExecution
     ? presentItemsFromCanonical(flow, landingUnitId, effectiveFilter)
     : {
-        workOrders: [] as EmployeeRuntimePresentedItem[],
+        workOrders: flow.items
+          .filter((item) => item.ownerKind === "WORK_ORDER")
+          .map((item) => presentWorkOrderItem(item, flow)),
         evidence: [] as EmployeeRuntimePresentedItem[],
         milestones: [] as EmployeeRuntimePresentedMilestone[],
         exceptions: [] as EmployeeRuntimePresentedException[],
@@ -551,10 +560,13 @@ export function presentEmployeeRuntimeExperience(input: {
         }
       : null,
     next:
-      showExecution && flow.next.kind !== "none"
+      flow.next.kind !== "none" &&
+      (showExecution || flow.next.kind === "due_work_order" || flow.next.kind === "upcoming_work_order")
         ? {
             label: flow.next.label,
             href: nextHref(landingUnitId, workOrders, evidenceItems, flow),
+            actionLabel:
+              flow.next.kind === "due_work_order" || flow.next.kind === "upcoming_work_order" ? "Open" : "Start",
           }
         : null,
     locationNext:

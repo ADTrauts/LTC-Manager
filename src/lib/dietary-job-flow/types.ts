@@ -295,6 +295,8 @@ export type SupervisorOperationsBoard = {
     waitingParts: number;
     overdueWorkOrders: number;
     unassignedWorkOrders: number;
+    requestsIncomplete?: boolean;
+    workOrdersIncomplete?: boolean;
     requests: Array<{
       id: string;
       requestCode: string;

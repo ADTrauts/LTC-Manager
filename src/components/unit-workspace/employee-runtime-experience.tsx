@@ -118,7 +118,7 @@ export function EmployeeRuntimeExperience({ view, extras }: Props) {
       {view.next || view.locationNext ? (
         <Card title="Next" testId="employee-runtime-next">
           {view.next ? <p className="text-base font-semibold text-zinc-900">{view.next.label}</p> : null}
-          {view.next?.href ? <ActionLink href={view.next.href}>Start</ActionLink> : null}
+          {view.next?.href ? <ActionLink href={view.next.href}>{view.next.actionLabel}</ActionLink> : null}
           {view.locationNext ? (
             <p className="text-sm text-zinc-600" data-testid="employee-runtime-location-next">
               Location next: {view.locationNext.label}
@@ -152,7 +152,7 @@ export function EmployeeRuntimeExperience({ view, extras }: Props) {
         </Card>
       ) : null}
 
-      {view.showExecution ? (
+      {view.showExecution || view.workOrders.length > 0 ? (
         <Card title="What needs you" testId="employee-runtime-work-evidence">
           {view.workOrders.length === 0 &&
           view.evidenceGroups.length === 0 ? (

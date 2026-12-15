@@ -194,6 +194,7 @@ export default async function SupervisorOperationsBoardPage() {
                 overdueWorkOrders: plantOperations.overdueWorkOrders,
                 unassignedWorkOrders: plantOperations.unassignedWorkOrders,
                 outOfServiceAssets: plantOperations.outOfServiceAssets,
+                listIncomplete: Boolean(plantOperations.requestsIncomplete || plantOperations.workOrdersIncomplete),
               }}
             />
           ) : null}

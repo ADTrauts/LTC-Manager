@@ -51,6 +51,7 @@ type Props = {
     overdueWorkOrders: number;
     unassignedWorkOrders: number;
     outOfServiceAssets: number;
+    listIncomplete?: boolean;
   };
 };
 
@@ -127,6 +128,9 @@ export function PlantTriagePanel({
         className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-4"
         data-testid="plant-triage-summary"
       >
+      {summary.listIncomplete ? (
+        <p className="col-span-full text-sm text-amber-800">Some results are incomplete.</p>
+      ) : null}
         {summaryCards.map(([label, value]) => (
           <div key={String(label)} className="rounded-md border border-zinc-200 px-3 py-2">
             <div className="text-xs uppercase tracking-wide text-zinc-500">{label}</div>

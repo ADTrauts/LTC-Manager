@@ -4,7 +4,7 @@ import test from "node:test";
 
 import ts from "typescript";
 
-import { loadCallOffs, loadCoverage } from "@/lib/dashboard/cards/load";
+import { loadCallOffs, loadCoverage, loadMaintenance } from "@/lib/dashboard/cards/load";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
@@ -29,10 +29,14 @@ function loadCardView() {
   )(isDashboardHrefAuthorized, dashboardHrefForViewer) as (input: {
     viewer: DashboardViewer;
     facts: DashboardFactPack;
-    eligible: { card: { id: string; load: typeof loadCoverage }; form: "full"; accessMode: "MANAGE" };
+    eligible: {
+      card: { id: string; load: typeof loadCoverage };
+      form: "full" | "summary";
+      accessMode: "MANAGE" | "SUMMARY";
+    };
     size: "S" | "M";
     faultCardId: string | null;
-  }) => Promise<{ state: string; metrics: { label: string; value: unknown }[]; lines: { title: string }[]; message: string }>;
+  }) => Promise<{ state: string; metrics: { label: string; value: unknown }[]; lines: { title: string; id?: string }[]; message: string }>;
 }
 
 test("a small Dashboard card keeps the known issue and the incomplete warning", async () => {
@@ -96,5 +100,56 @@ test("a small Dashboard card keeps the known issue and the incomplete warning", 
         else assert.match(shown, /Childcare unavailable/);
       }
     }
+  }
+});
+
+test("a small or summary maintenance card keeps the incomplete work order warning", async () => {
+  const view = loadCardView();
+  const viewer = {
+    role: "FACILITY_ADMINISTRATOR",
+    scope: { kind: "DEPARTMENT", departmentId: "plant" },
+    scopeDepartmentIds: ["plant"],
+    routeFlags: {},
+    session: { facilityId: "f", role: "FACILITY_ADMINISTRATOR", authKind: "user" },
+    departments: [{ id: "plant", name: "Plant" }],
+    operators: {},
+    departmentAccess: { plant: "MANAGE" },
+  } as unknown as DashboardViewer;
+  const facts = {
+    departmentIds: ["plant"],
+    now: new Date("2026-12-15T17:08:00.000Z"),
+    timezone: "America/New_York",
+    assetExceptions: async () => {
+      throw new Error("synthetic unavailable read");
+    },
+    workOrders: async () => [
+      {
+        workOrder: {
+          id: "wo",
+          title: "Repair cooler",
+          repairCode: "R-7",
+          status: "ASSIGNED",
+          dueAt: new Date("2026-12-15T17:08:00.000Z"),
+          unit: { name: "2C" },
+        },
+        presentation: { status: "ASSIGNED", priority: "MEDIUM" },
+      },
+    ],
+  } as unknown as DashboardFactPack;
+  for (const access of [
+    { size: "S" as const, form: "full" as const, accessMode: "MANAGE" as const },
+    { size: "M" as const, form: "summary" as const, accessMode: "SUMMARY" as const },
+  ]) {
+    const result = await view({
+      viewer,
+      facts,
+      faultCardId: null,
+      size: access.size,
+      eligible: { card: { id: "maintenance", load: loadMaintenance }, form: access.form, accessMode: access.accessMode },
+    });
+    assert.equal(result.state, "ready");
+    assert.ok(result.lines.some((line) => line.id === "maintenance-incomplete"));
+    assert.equal(result.lines.some((line) => line.title === "Repair cooler"), false);
+    assert.ok(result.metrics.some((metric) => metric.label === "Open"));
   }
 });

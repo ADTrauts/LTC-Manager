@@ -50,6 +50,8 @@ export type ComposeEmployeeRuntimeFlowInput = {
   /** Pre-WO PM rows; omit when WO owns execution. */
   preventiveMaintenance?: readonly JobFlowPreventiveMaintenanceSource[];
   assignmentExceptions?: readonly JobFlowAssignmentExceptionSource[];
+  /** Shared evaluation instant. Work Order bands use this clock and no other. */
+  evaluatedAt?: Date | null;
   deviceBoundUnitId?: string | null;
   offline?: {
     bundleRevision?: string | null;
@@ -249,17 +251,26 @@ export function composeEmployeeRuntimeFlow(
 
   if (!input.currentAssignment && !input.upcomingAssignment) {
     const signedIn = emptyFlow(input, "no_confirmed_assignment", mismatch);
+    const items = composeJobFlowItems({
+      workOrders: input.workOrders,
+      preventiveMaintenance: input.preventiveMaintenance,
+      assignmentExceptions: input.assignmentExceptions,
+      evaluatedAt: input.evaluatedAt ?? null,
+    });
     return {
       ...signedIn,
       responsibility: {
         ...signedIn.responsibility,
         unitId: input.deviceBoundUnitId ?? null,
       },
-      items: composeJobFlowItems({
-          workOrders: input.workOrders,
-          preventiveMaintenance: input.preventiveMaintenance,
-          assignmentExceptions: input.assignmentExceptions,
-        }),
+      items,
+      next: resolveEmployeeNextAction({
+        items,
+        currentAssignment: null,
+        upcomingAssignment: null,
+        locationNext: null,
+        evaluatedAt: input.evaluatedAt ?? null,
+      }),
     };
   }
 
@@ -282,6 +293,7 @@ export function composeEmployeeRuntimeFlow(
   const milestones = collectMilestones(states);
   const issues = collectIssues(states);
   const locationNext = earliestLocationNext(states);
+  const evaluatedAt = input.evaluatedAt ?? states.find((state) => state.asOf?.now)?.asOf.now ?? null;
   const items = composeJobFlowItems({
       harborEvidence,
       templateEvidence,
@@ -289,13 +301,14 @@ export function composeEmployeeRuntimeFlow(
       workOrders: input.workOrders,
       preventiveMaintenance: input.preventiveMaintenance,
       assignmentExceptions: input.assignmentExceptions,
+      evaluatedAt,
     });
   const next = resolveEmployeeNextAction({
     items,
     currentAssignment: input.currentAssignment,
     upcomingAssignment: input.upcomingAssignment,
     locationNext,
-    evaluatedAt: states.find((state) => state.asOf?.now)?.asOf.now ?? null,
+    evaluatedAt,
   });
 
   return {

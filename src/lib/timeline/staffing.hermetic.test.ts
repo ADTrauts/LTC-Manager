@@ -687,6 +687,7 @@ test("a failed attention read is not an empty attention list, and a partial floo
     capabilities: async () => new Map(),
     callOffs: async () => ({ dateIso: DAY, items: [], summary: { total: 0, open: 0, covered: 0 } }),
     assetExceptions: async () => [],
+    workOrders: async () => [],
   } as unknown as DashboardFactPack;
   const empty = await loadAttention({ viewer, facts: emptyFacts, size: "M" });
   const missing = await loadAttention({

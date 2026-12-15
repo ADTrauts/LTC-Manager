@@ -276,7 +276,7 @@ test("next-action ignores informational exceptions and completed items", () => {
     ],
   });
 
-  assert.equal(items.next.kind, "due_work_order");
+  assert.equal(items.next.kind, "upcoming_work_order");
   assert.equal(items.next.sourceId, "wo-due");
   assert.notEqual(items.next.kind, "none");
 

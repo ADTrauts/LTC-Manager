@@ -328,7 +328,17 @@ async function loadPlantOverlay(
   departmentId: string,
   now: Date,
 ): Promise<NonNullable<SupervisorOperationsBoard["plantOperations"]>> {
-  const [requests, workOrders, oosAssets, requestingDepts, technicians] = await Promise.all([
+  const openWorkOrderWhere = {
+    responsibleDepartmentId: departmentId,
+    unit: { facilityId },
+    status: { in: [...OPEN_WORK_ORDER_STATUSES] },
+  };
+  const openRequestWhere = {
+    facilityId,
+    responsibleDepartmentId: departmentId,
+    status: { in: [...OPEN_OPERATIONAL_REQUEST_STATUSES] },
+  };
+  const [requests, workOrders, oosAssets, requestingDepts, technicians, workOrderStatuses, overdueWorkOrders, unassignedWorkOrders, waitingParts, requestStatuses, urgentRequests] = await Promise.all([
     prisma.operationalRequest.findMany({
       where: {
         facilityId,
@@ -387,25 +397,50 @@ async function loadPlantOverlay(
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
       take: 100,
     }),
+    prisma.repair.groupBy({
+      by: ["status"],
+      where: openWorkOrderWhere,
+      _count: { _all: true },
+    }),
+    prisma.repair.count({
+      where: { ...openWorkOrderWhere, dueAt: { lte: now } },
+    }),
+    prisma.repair.count({
+      where: { ...openWorkOrderWhere, assignedEmployeeId: null },
+    }),
+    prisma.repair.count({
+      where: { ...openWorkOrderWhere, status: "ON_HOLD", holdReason: "WAITING_FOR_PART" },
+    }),
+    prisma.operationalRequest.groupBy({
+      by: ["status"],
+      where: openRequestWhere,
+      _count: { _all: true },
+    }),
+    prisma.operationalRequest.count({
+      where: { ...openRequestWhere, priority: { in: ["URGENT", "HIGH"] } },
+    }),
   ]);
+  const statusCount = (groups: readonly { status: string; _count: { _all: number } }[], status: string) =>
+    groups.find((row) => row.status === status)?._count._all ?? 0;
+  const openWorkOrderTotal = workOrderStatuses.reduce((sum, row) => sum + row._count._all, 0);
+  const openRequestTotal = requestStatuses.reduce((sum, row) => sum + row._count._all, 0);
 
-  const untriagedStatuses = new Set(["REPORTED", "ACKNOWLEDGED", "REOPENED"]);
   return {
-    newRequests: requests.filter((row) => row.status === "REPORTED").length,
-    untriaged: requests.filter((row) => untriagedStatuses.has(row.status)).length,
-    urgent: requests.filter((row) => row.priority === "URGENT" || row.priority === "HIGH").length,
+    newRequests: statusCount(requestStatuses, "REPORTED"),
+    untriaged:
+      statusCount(requestStatuses, "REPORTED") +
+      statusCount(requestStatuses, "ACKNOWLEDGED") +
+      statusCount(requestStatuses, "REOPENED"),
+    urgent: urgentRequests,
     outOfServiceAssets: oosAssets,
-    openWorkOrders: workOrders.filter((row) => row.status === "OPEN" || row.status === "ASSIGNED")
-      .length,
-    inProgressWorkOrders: workOrders.filter((row) => row.status === "IN_PROGRESS").length,
-    waitingVendor: workOrders.filter((row) => row.status === "WAITING_ON_VENDOR").length,
-    waitingParts: workOrders.filter(
-      (row) => row.status === "ON_HOLD" && row.holdReason === "WAITING_FOR_PART",
-    ).length,
-    overdueWorkOrders: workOrders.filter(
-      (row) => evaluateWorkOrderDueState({ status: row.status, dueAt: row.dueAt, now }) === "OVERDUE",
-    ).length,
-    unassignedWorkOrders: workOrders.filter((row) => !row.assignedEmployeeId).length,
+    openWorkOrders: statusCount(workOrderStatuses, "OPEN") + statusCount(workOrderStatuses, "ASSIGNED"),
+    inProgressWorkOrders: statusCount(workOrderStatuses, "IN_PROGRESS"),
+    waitingVendor: statusCount(workOrderStatuses, "WAITING_ON_VENDOR"),
+    waitingParts,
+    overdueWorkOrders,
+    unassignedWorkOrders,
+    requestsIncomplete: openRequestTotal > requests.length,
+    workOrdersIncomplete: openWorkOrderTotal > workOrders.length,
     requests: requests.map((row) => {
       const projectedStatus = presentRequesterStatus({
         status: row.status,
