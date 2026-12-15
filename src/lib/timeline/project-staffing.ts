@@ -86,9 +86,12 @@ export function projectStaffingResponsibility(input: {
     id: string;
     employeeId: string | null;
     label: string;
+    status: string;
   }[];
   absences: readonly {
     shiftId: string | null;
+    /** Service date of the Shift. The need keeps its own date. */
+    serviceDate: string | null;
     employeeId: string;
     label: string;
   }[];
@@ -140,15 +143,16 @@ export function projectStaffingResponsibility(input: {
       assignmentId: assignment.id,
       employeeId: assignment.employeeId,
       label: assignment.label,
+      status: assignment.status,
       mode,
       parentRef: identity.occurrenceKey,
     }),
   );
   const absences = input.absences.flatMap((absence) => {
-    if (!absence.shiftId) return [];
+    if (!absence.shiftId || !absence.serviceDate) return [];
     return [
       projectShiftAbsence({
-        serviceDate: input.serviceDate,
+        serviceDate: absence.serviceDate,
         departmentId: input.departmentId,
         placeId: input.spaceId,
         shiftId: absence.shiftId,
@@ -168,6 +172,7 @@ export function projectAssignment(input: {
   assignmentId: string;
   employeeId: string | null;
   label: string;
+  status: string;
   mode?: TimelineMode;
   parentRef: string | null;
 }): TimelineEntry {
@@ -191,8 +196,8 @@ export function projectAssignment(input: {
       recordedAt: null,
       effectiveInstant: null,
     },
-    ownerStatus: "ACTIVE",
-    ownerStatusLabel: "Assigned",
+    ownerStatus: input.status,
+    ownerStatusLabel: input.status === "ACTIVE" ? "Assigned" : input.status === "PLANNED" ? "Planned" : input.status,
     factKind: mode === "forecast" ? "forecast" : "established",
     mode,
     executionOpen: false,

@@ -21,6 +21,20 @@ import type {
 
 const ELIGIBLE_ASSIGNMENT_STATUSES = new Set(["PLANNED", "ACTIVE"]);
 
+const COVERAGE_STATE_SEVERITY: Record<CanonicalCoverageState, number> = {
+  UNCOVERED: 5,
+  AT_RISK: 4,
+  NOT_CONFIRMED: 3,
+  NOT_YET_ASSIGNED: 2,
+  COVERED: 1,
+  NOT_APPLICABLE: 0,
+};
+
+/** Higher means the need is less filled. One grain keeps the more severe state. */
+export function coverageStateSeverity(state: CanonicalCoverageState): number {
+  return COVERAGE_STATE_SEVERITY[state];
+}
+
 export function planLifecycleFromStatus(
   status: string | null | undefined,
 ): CoveragePlanLifecycle {

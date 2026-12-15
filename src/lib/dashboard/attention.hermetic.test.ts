@@ -45,6 +45,7 @@ function location(input: {
   pace?: "ready" | "on_time" | "at_risk" | "idle";
   wrong?: RuntimeException[];
   need?: { teamName: string; state: "COVERED" | "UNCOVERED" | "AT_RISK" | "NOT_APPLICABLE" }[];
+  callOffShiftIds?: string[];
   coverage?: "evaluated" | "feature_disabled";
   evidence?: Partial<RuntimeLocationState["evidence"]["items"][number]>[];
 }): RuntimeLocationState {
@@ -59,7 +60,14 @@ function location(input: {
       },
       displayName: `Room ${input.spaceId}`,
     },
-    coverage: { availability: input.coverage ?? "evaluated", planLifecycle: null, slots: [] },
+    coverage: {
+      availability: input.coverage ?? "evaluated",
+      planLifecycle: input.callOffShiftIds?.length ? "RUNTIME_VISIBLE" : null,
+      slots: (input.callOffShiftIds ?? []).map((shiftId) => ({
+        state: "UNCOVERED",
+        absences: [{ shiftId, assignmentId: `oa-${shiftId}`, employeeId: shiftId }],
+      })),
+    },
     evidence: {
       items: (input.evidence ?? []).map((item, index) => ({
         requirementKey: `req-${input.spaceId}-${index}`,
@@ -126,7 +134,25 @@ test("runtime locations: at-risk locations only, severity by the RLS exception r
 });
 
 const callDowns = (open: number): CallDownData => ({
-  items: [],
+  items: Array.from({ length: open }, (_, index) => ({
+    id: `shift-${index + 1}`,
+    employeeId: `employee-${index + 1}`,
+    employeeName: `Person ${index + 1}`,
+    templateKey: "call-off" as const,
+    templateLabel: "Call-off",
+    reason: "Call-off",
+    reasonDetails: null,
+    oldUnitId: null,
+    oldUnitName: null,
+    newUnitId: null,
+    newUnitName: null,
+    mealType: null,
+    status: "open" as const,
+    statusLabel: "Call-off",
+    changedAt: new Date("2026-10-20T12:00:00.000Z"),
+    staffingHref: "/staffing?date=2026-10-20",
+    coverageHref: "/staffing/assignments?date=2026-10-20",
+  })),
   summary: { total: open, open, covered: 0 },
   dateIso: "2026-10-20",
 });
@@ -135,7 +161,11 @@ test("coverage: uncovered acts now, at risk is due soon, call-offs belong to the
   const items = attentionFromCoverage({
     departmentId: FN,
     states: [
-      location({ spaceId: "a", need: [{ teamName: "Cooks", state: "UNCOVERED" }, { teamName: "Aides", state: "AT_RISK" }] }),
+      location({
+        spaceId: "a",
+        need: [{ teamName: "Cooks", state: "UNCOVERED" }, { teamName: "Aides", state: "AT_RISK" }],
+        callOffShiftIds: ["shift-1", "shift-2"],
+      }),
       location({ spaceId: "b", need: [{ teamName: "Aides", state: "AT_RISK" }] }),
       location({ spaceId: "c", need: [{ teamName: "Aides", state: "COVERED" }] }),
       location({ spaceId: "d", coverage: "feature_disabled", need: [{ teamName: "Aides", state: "UNCOVERED" }] }),

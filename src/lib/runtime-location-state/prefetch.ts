@@ -24,7 +24,7 @@ import {
 } from "@/lib/operational-time";
 import {
   assignmentCallOffExclusion,
-  previousServiceDateKey,
+  coverageCallOffQueryDates,
   type CalledOffShift,
 } from "@/lib/scheduling/call-off-window";
 import type { ExcludedCoverageAssignment } from "./compose";
@@ -234,7 +234,7 @@ export async function prefetchRuntimeLocationInputs(
   }
 
   stats.coveragePrefetchSets += 1;
-  const previousDate = facilityLocalDateToServiceDate(previousServiceDateKey(operationalDateKey));
+  const callOffDates = coverageCallOffQueryDates(operationalDateKey);
   const [templateRows, planRows, assignmentRows, callOffRows] = oaEnabled
     ? await Promise.all([
         prisma.operationalAssignmentTemplate.findMany({
@@ -288,7 +288,7 @@ export async function prefetchRuntimeLocationInputs(
           where: {
             calledOffAt: { not: null },
             departmentId: { in: departmentIds },
-            date: { in: [previousDate, serviceDate] },
+            date: { in: callOffDates },
             employee: { facilityId: input.facilityId },
           },
           select: {
@@ -366,7 +366,11 @@ export async function prefetchRuntimeLocationInputs(
           timeZone: facilityTimeZone,
         });
         if (exclusion.excluded) {
-          excluded.push({ ...actual, shiftId: exclusion.shiftId });
+          excluded.push({
+            ...actual,
+            shiftId: exclusion.shiftId,
+            shiftServiceDateKey: exclusion.serviceDateKey,
+          });
         } else {
           counting.push(actual);
         }

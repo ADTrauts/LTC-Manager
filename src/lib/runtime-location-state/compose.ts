@@ -34,7 +34,9 @@ import {
   selectGoverningKeyPointTimings,
   shiftOccurrenceKey,
 } from "@/lib/timeline";
+import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
 import {
+  coverageStateSeverity,
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
   matchingAssignmentsForSlot,
@@ -44,6 +46,7 @@ import {
   type CoverageAssignmentActual,
   type CoverageCycleRef,
   type CoverageTemplateVersionRow,
+  type EvaluatedCoverageSlot,
 } from "@/lib/scheduling/coverage-expectations";
 
 import { deriveRuntimeLocationAnswers } from "./answers";
@@ -124,10 +127,45 @@ export type RuntimeLocationComposeInput = {
 
 export type ExcludedCoverageAssignment = CoverageAssignmentActual & {
   shiftId: string | null;
+  /** Service date of the one Shift that established the exclusion. Null when the link is ambiguous. */
+  shiftServiceDateKey: string | null;
 };
 
 function emptyCoverage(availability: RuntimeCoverageState["availability"]): RuntimeCoverageState {
   return { availability, planLifecycle: null, slots: [] };
+}
+
+function mergeSlotsByGrain(
+  slots: readonly EvaluatedCoverageSlot[],
+  input: { facilityId: string; serviceDate: string; departmentId: string; spaceId: string },
+): EvaluatedCoverageSlot[] {
+  const merged = new Map<string, EvaluatedCoverageSlot>();
+  for (const slot of slots) {
+    const cycleStableKey = slot.expectation.cycleStableKey;
+    const key = cycleStableKey
+      ? coverageGrainKey({
+          facilityId: input.facilityId,
+          serviceDate: input.serviceDate,
+          departmentId: input.departmentId,
+          spaceId: input.spaceId,
+          responsibility: slot.expectation.roleKey,
+          cycleStableKey,
+        })
+      : `item:${slot.expectation.sourceItemId ?? slot.expectation.id}`;
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, slot);
+      continue;
+    }
+    const winner =
+      coverageStateSeverity(slot.state) > coverageStateSeverity(existing.state) ? slot : existing;
+    const other = winner === slot ? existing : slot;
+    merged.set(key, {
+      ...winner,
+      fillingAssignmentIds: [...new Set([...winner.fillingAssignmentIds, ...other.fillingAssignmentIds])],
+    });
+  }
+  return [...merged.values()];
 }
 
 function periodCycleRefs(cycles: readonly OperationalCycleDefinition[]): CoverageCycleRef[] {
@@ -322,14 +360,22 @@ function composeTemplateCoverage(input: {
   }
 
   const windows = cycleWindows(input.cycles, input.operationalDateKey, input.timezone);
-  const evaluated = evaluateCoverageSlots({
-    expectations,
-    assignments: input.assignments,
-    spaceId: input.space.spaceId,
-    unitId: input.space.unitId,
-    plan,
-    cycleWindows: windows,
-  });
+  const evaluated = mergeSlotsByGrain(
+    evaluateCoverageSlots({
+      expectations,
+      assignments: input.assignments,
+      spaceId: input.space.spaceId,
+      unitId: input.space.unitId,
+      plan,
+      cycleWindows: windows,
+    }),
+    {
+      facilityId: input.facilityId,
+      serviceDate: input.operationalDateKey,
+      departmentId: input.space.departmentId,
+      spaceId: input.space.spaceId,
+    },
+  );
 
   const assignmentById = new Map(input.assignments.map((row) => [row.id, row]));
   const cycleByKey = new Map(input.cycles.map((cycle) => [cycle.stableKey, cycle]));
@@ -363,9 +409,11 @@ function composeTemplateCoverage(input: {
         employeeId: assignment.employeeId ?? "",
         employeeDisplayName: assignment.employeeDisplayName ?? null,
         shiftId: assignment.shiftId,
-        shiftOccurrenceKey: assignment.shiftId
-          ? shiftOccurrenceKey(input.operationalDateKey, assignment.shiftId)
-          : null,
+        shiftServiceDateKey: assignment.shiftServiceDateKey,
+        shiftOccurrenceKey:
+          assignment.shiftId && assignment.shiftServiceDateKey
+            ? shiftOccurrenceKey(assignment.shiftServiceDateKey, assignment.shiftId)
+            : null,
       }));
       const timeline = projectStaffingResponsibility({
         facilityId: input.facilityId,
@@ -381,16 +429,18 @@ function composeTemplateCoverage(input: {
         templateVersion: slot.expectation.templateVersion,
         plannedLocal: cycle?.startLocal ?? null,
         effectiveLocal: cycle?.endLocal ?? null,
-        effectiveInstant: window?.startsAt ?? null,
+        effectiveInstant: cycle?.endLocal ? window?.endsAt ?? null : null,
         fillingAssignments: filling.map((row) => ({
           id: row.assignmentId,
           employeeId: row.employeeId,
           label: row.label,
+          status: assignmentById.get(row.assignmentId)?.status ?? "PLANNED",
         })),
         absences: absences
           .filter((row) => row.employeeId)
           .map((row) => ({
             shiftId: row.shiftId,
+            serviceDate: row.shiftServiceDateKey,
             employeeId: row.employeeId,
             label: row.employeeDisplayName?.trim() || "Called off",
           })),

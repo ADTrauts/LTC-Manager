@@ -60,13 +60,17 @@ Dashboard attention merges the location fact and the Run requirement by that key
 
 ## Coverage and Assignments
 
-A Coverage need is derived at read time. The projection does not store it and does not open a Coverage episode. When the need has a room and a cycle, its occurrence key is `coverageGrainKey`: facility, service date, department, room, role, and cycle. A need without a cycle uses `coverage-need:{serviceDate}:{departmentId}:{place}:{roleKey}:no-cycle` and keeps its times unknown. An assignment is `assignment:{serviceDate}:{assignmentId}`. A recorded absence is `shift:{serviceDate}:{shiftId}`, and only when one called-off shift establishes that link.
+A Coverage need is derived at read time. The projection does not store it and does not open a Coverage episode. When the need has a room and a cycle, its occurrence key is `coverageGrainKey`: facility, service date, department, room, role, and cycle. Several source items for that grain become one need. The more severe state wins, and every source id stays on it. A need without a cycle uses `coverage-need:{serviceDate}:{departmentId}:{place}:{roleKey}:no-cycle` and keeps its times unknown. An assignment is `assignment:{serviceDate}:{assignmentId}` and keeps the assignment's own status. A recorded absence is `shift:{shiftServiceDate}:{shiftId}`, and only when one called-off shift establishes that link. The need keeps its own service date.
 
-The need does not accept completion and is not an employee task. Filling assignments and the absence keep their own identities. The assignment row stays when the person calls off. The call-off removes that person from the filled count for the overlapping shift window. A replacement fills the same need. A null-department shift can appear on the presence list and does not exclude another department's Coverage.
+The need does not accept completion and is not an employee task. Filling assignments and the absence keep their own identities. The assignment row stays when the person calls off. The call-off removes that person from the filled count for the overlapping shift window. Planning, the owner snapshot, and Runtime read the previous, current, and next service dates for that overlap. A replacement fills the same need. A null-department shift can appear on the presence list and does not exclude another department's Coverage.
 
-The room, the Dashboard gap count, and the owner snapshot use that same exclusion. A team view counts rooms in the team. An empty room set is quiet and does not say coverage is in place. The department view includes the department's rooms. A failed Coverage or call-off read is unavailable when it would otherwise look all clear. Known gaps still show.
+The effective local time and the effective instant are the same window boundary. The planned local time remains the window start. An untimed need stays untimed.
 
-Call-off lists use the facility service date. The shift date is that UTC-midnight key. A `calledOffAt` value identifies the absence, including a plain "Call-off". A missing unit stays unknown.
+The room, the Dashboard gap count, and the owner snapshot use that same exclusion. A team view shows a call-off only when that shift is linked to a visible assignment in an authorized room. A draft plan does not authorize the detail. An empty room set is quiet and does not say coverage is in place. The department view still includes the recorded absences in its scope. A recorded absence is not itself an uncovered need. It becomes an alert only while a linked evaluated need is uncovered or at risk. Filling one room does not clear a second open need on the same shift.
+
+A failed Coverage or call-off read is unavailable when it would otherwise look all clear. A successful empty result stays quiet. When one source fails and another has a verified row, the verified row stays and the card says the result is incomplete.
+
+The daily presence list uses the facility service date. A `calledOffAt` value identifies the absence, including a plain "Call-off". A missing unit stays unknown.
 
 ## Boundaries
 

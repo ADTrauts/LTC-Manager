@@ -13,7 +13,7 @@ import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-publis
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import {
   assignmentCallOffExclusion,
-  previousServiceDateKey,
+  coverageCallOffQueryDates,
   type CalledOffShift,
 } from "@/lib/scheduling/call-off-window";
 import {
@@ -22,6 +22,7 @@ import {
   toServiceDateKey,
 } from "@/lib/operational-time";
 import {
+  coverageStateSeverity,
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
   planLifecycleFromStatus,
@@ -57,15 +58,6 @@ export type CoverageSlotSnapshot = {
   fillingAssignmentIds: string[];
 };
 
-const SEVERITY: Record<CanonicalCoverageState, number> = {
-  UNCOVERED: 5,
-  AT_RISK: 4,
-  NOT_CONFIRMED: 3,
-  NOT_YET_ASSIGNED: 2,
-  COVERED: 1,
-  NOT_APPLICABLE: 0,
-};
-
 export async function loadCoverageSlotSnapshot(
   client: DbClient,
   input: {
@@ -74,8 +66,8 @@ export async function loadCoverageSlotSnapshot(
     serviceDateKey: string;
   },
 ): Promise<Map<string, CoverageSlotSnapshot>> {
-  const serviceDate = new Date(`${input.serviceDateKey}T00:00:00.000Z`);
-  const previousDate = facilityLocalDateToServiceDate(previousServiceDateKey(input.serviceDateKey));
+  const serviceDate = facilityLocalDateToServiceDate(input.serviceDateKey);
+  const callOffDates = coverageCallOffQueryDates(input.serviceDateKey);
   const [facility, plan, assignments, callOffRows, templateRows, cycles, spaces] = await Promise.all([
     client.facility.findUnique({
       where: { id: input.facilityId },
@@ -112,7 +104,7 @@ export async function loadCoverageSlotSnapshot(
       where: {
         calledOffAt: { not: null },
         departmentId: input.departmentId,
-        date: { in: [previousDate, serviceDate] },
+        date: { in: callOffDates },
         employee: { facilityId: input.facilityId },
       },
       select: {
@@ -270,7 +262,7 @@ export async function loadCoverageSlotSnapshot(
         continue;
       }
       const sourceItemIds = [...new Set([...existing.sourceItemIds, ...snapshot.sourceItemIds])];
-      if (SEVERITY[snapshot.state] > SEVERITY[existing.state]) {
+      if (coverageStateSeverity(snapshot.state) > coverageStateSeverity(existing.state)) {
         slots.set(snapshot.key, { ...snapshot, sourceItemIds });
       } else {
         existing.sourceItemIds = sourceItemIds;

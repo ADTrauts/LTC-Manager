@@ -1,21 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadCallOffs, loadCoverage } from "@/lib/dashboard/cards/load";
+import { loadAttention, loadCallOffs, loadCoverage } from "@/lib/dashboard/cards/load";
 import { presentCallOffs, presentCoverage } from "@/lib/dashboard/cards/present";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
-import { attentionFromCoverage } from "@/lib/dashboard/attention-mappers/coverage";
+import { attentionFromCoverage, callOffsForPlaces } from "@/lib/dashboard/attention-mappers/coverage";
 import {
   getFacilityLocalTodayWindow,
   getFacilityServiceDate,
   parseFacilityLocalScheduledStartOnDate,
 } from "@/lib/operational-time";
-import { assignmentCallOffExclusion, type CalledOffShift } from "@/lib/scheduling/call-off-window";
+import { assignmentCallOffExclusion, coverageCallOffQueryDates, type CalledOffShift } from "@/lib/scheduling/call-off-window";
 import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
 import {
   evaluateCoverageSlots,
+  resolveCoverageExpectationsForLocation,
   type CoverageAssignmentActual,
+  type CoverageExpectationItemInput,
   type ResolvedCoverageExpectation,
 } from "@/lib/scheduling/coverage-expectations";
 import { buildPresenceCallOffItems } from "@/lib/scheduling/load-presence-call-offs";
@@ -153,8 +155,8 @@ test("one Coverage need stays one identity through call-off and replacement", ()
     plannedLocal: "11:00",
     effectiveLocal: "13:00",
     effectiveInstant: parseFacilityLocalScheduledStartOnDate("11:00", DAY, ZONE),
-    fillingAssignments: [{ id: "oa-B", employeeId: "B", label: "B" }],
-    absences: [{ shiftId: "shift-A", employeeId: "A", label: "A" }],
+    fillingAssignments: [{ id: "oa-B", employeeId: "B", label: "B", status: "ACTIVE" }],
+    absences: [{ shiftId: "shift-A", serviceDate: DAY, employeeId: "A", label: "A" }],
   });
   assert.equal(projected.need.identity.occurrenceKey, grain);
   assert.equal(projected.need.identity.ownerKind, "COVERAGE_NEED");
@@ -165,6 +167,40 @@ test("one Coverage need stays one identity through call-off and replacement", ()
   assert.equal(projected.absences[0]?.identity.ownerKind, "SHIFT");
   assert.equal(projected.absences[0]?.identity.occurrenceKey, "shift:2026-12-14:shift-A");
   assert.equal(projected.absences[0]?.acceptsCompletion, false);
+});
+
+test("two requirements for one room stay one need and keep both sources", () => {
+  const item = (id: string, requiredCount: number, target: { spaceId?: string | null; unitId?: string | null }): CoverageExpectationItemInput => ({
+    id,
+    templateId: "template-server",
+    templateStableKey: "server",
+    templateVersion: 1,
+    templateStatus: "PUBLISHED",
+    effectiveFrom: DAY,
+    effectiveTo: null,
+    roleKey: "SERVER",
+    roleLabel: "Server",
+    requiredCount,
+    unitId: target.unitId ?? null,
+    spaceId: target.spaceId ?? null,
+    applicableOperationalCycleStableKeys: ["lunch"],
+  });
+  for (const items of [
+    [item("i", 1, { spaceId: "2C" }), item("j", 2, { spaceId: "2C" })],
+    [item("j", 2, { spaceId: "2C" }), item("i", 1, { spaceId: "2C" })],
+    [item("i", 1, { spaceId: "2C" }), item("j", 2, { unitId: "unit-2" })],
+  ]) {
+    const resolved = resolveCoverageExpectationsForLocation({
+      items,
+      context: { departmentId: "dietary", spaceId: "2C", unitId: "unit-2" },
+      cycles: [{ stableKey: "lunch", label: "Lunch" }],
+    });
+    assert.deepEqual(resolved.map((row) => row.sourceItemId).sort(), ["i", "j"]);
+    const evaluated = evaluateAt("2C", "unit-2", [assignment("oa-A", "A")], resolved);
+    assert.equal(evaluated.length, 2);
+    assert.equal(evaluated.some((slot) => slot.state === "AT_RISK"), true);
+    assert.equal(evaluated.some((slot) => slot.filledCount === 1), true);
+  }
 });
 
 test("a need for two with one person stays at risk, and duplicate rows count once", () => {
@@ -452,7 +488,7 @@ function callOff(id: string, employeeId: string) {
 
 test("team, empty, and department views agree on placed call-offs only", () => {
   const states = [room("2C", "A", true), room("2D", "D", true)];
-  const callOffs = [callOff("a", "A"), callOff("stranger", "Z")];
+  const callOffs = [callOff("shift-A", "A"), callOff("shift-D", "A"), callOff("stranger", "Z")];
   const team = presentCoverage({
     departmentIds: ["dietary"],
     states,
@@ -464,7 +500,8 @@ test("team, empty, and department views agree on placed call-offs only", () => {
   });
   assert.equal(team.state, "ready");
   if (team.state === "ready") {
-    assert.equal(team.model.lines.some((row) => row.title === "A"), true);
+    assert.equal(team.model.lines.some((row) => row.id === "shift-A"), true);
+    assert.equal(team.model.lines.some((row) => row.id === "shift-D"), false);
     assert.equal(team.model.lines.some((row) => row.title === "Z"), false);
     assert.equal(team.model.metrics.find((row) => row.label === "Coverage gaps")?.value, 1);
   }
@@ -517,4 +554,173 @@ test("a failed Coverage source is unavailable instead of all clear", async () =>
   assert.equal(/Coverage is in place|No call-offs today/i.test(JSON.stringify(coverage)), false);
   assert.equal(/Coverage is in place|No call-offs today/i.test(JSON.stringify(callOffCard)), false);
   assert.equal(presentCallOffs({ callOffs: [], unavailable: true }).state, "unavailable");
+});
+
+test("a filled need keeps the absence, and a second open need on that shift still alerts", () => {
+  const covered = room("2C", "B", false);
+  covered.coverage.slots[0]!.absences = [{
+    assignmentId: "oa-A",
+    employeeId: "A",
+    employeeDisplayName: "A",
+    shiftId: "shift-A",
+    shiftOccurrenceKey: `shift:${DAY}:shift-A`,
+  }];
+  const open = room("2D", "A", true);
+  const callOffs = [callOff("shift-A", "A")];
+  const filled = presentCoverage({
+    departmentIds: ["dietary"],
+    states: [covered],
+    callOffs,
+    coverage: [],
+    team: false,
+    mode: "summary",
+  });
+  assert.equal(filled.state, "ready");
+  if (filled.state === "ready") {
+    assert.equal(filled.model.metrics.find((row) => row.label === "Call-offs not covered")?.value, 0);
+  }
+  const alerts = attentionFromCoverage({ departmentId: "dietary", states: [covered], callDowns: callOffs[0]! });
+  assert.equal(alerts.some((item) => /not covered/i.test(item.title)), false);
+  const history = presentCallOffs({ callOffs, unresolvedShiftIds: new Set() });
+  assert.equal(history.state, "ready");
+  if (history.state === "ready") assert.equal(history.model.lines.some((row) => row.id === "shift-A"), true);
+
+  const stillOpen = presentCoverage({
+    departmentIds: ["dietary"],
+    states: [covered, open],
+    callOffs,
+    coverage: [],
+    team: false,
+    mode: "summary",
+  });
+  assert.equal(stillOpen.state, "ready");
+  if (stillOpen.state === "ready") {
+    assert.equal(stillOpen.model.metrics.find((row) => row.label === "Call-offs not covered")?.value, 1);
+    assert.equal(stillOpen.model.metrics.find((row) => row.label === "Coverage gaps")?.value, 1);
+  }
+});
+
+test("a draft plan and an unrelated shift do not authorize team call-off details", () => {
+  const draft = room("2C", "A", true);
+  draft.coverage.planLifecycle = "DRAFT";
+  const hidden = callOffsForPlaces(callOff("shift-A", "A"), [draft], new Set(["2C"]));
+  assert.equal(hidden.items.length, 0);
+  const visible = room("2C", "A", true);
+  const unrelated = callOffsForPlaces(
+    { ...callOff("shift-D", "A"), items: [...callOff("shift-A", "A").items, ...callOff("shift-D", "A").items] },
+    [visible],
+    new Set(["2C"]),
+  );
+  assert.deepEqual(unrelated.items.map((item) => item.id), ["shift-A"]);
+});
+
+test("adjacent call-off dates include the next service date, and the matched shift keeps its own date", () => {
+  assert.deepEqual(
+    coverageCallOffQueryDates(DAY).map((date) => date.toISOString().slice(0, 10)),
+    ["2026-12-13", "2026-12-14", "2026-12-15"],
+  );
+  const linked = assignmentCallOffExclusion({
+    employeeId: "A",
+    departmentId: "dietary",
+    startsAt: parseFacilityLocalScheduledStartOnDate("01:00", DAY, ZONE),
+    endsAt: parseFacilityLocalScheduledStartOnDate("05:00", DAY, ZONE),
+    serviceDateKey: DAY,
+    timeZone: ZONE,
+    callOffs: [shift({ serviceDateKey: "2026-12-13", plannedStart: "22:00", plannedEnd: "06:00" })],
+  });
+  assert.equal(linked.excluded, true);
+  assert.equal(linked.shiftId, "shift-A");
+  assert.equal(linked.serviceDateKey, "2026-12-13");
+  const nextDay = assignmentCallOffExclusion({
+    employeeId: "A",
+    departmentId: "dietary",
+    startsAt: new Date("2026-12-15T03:00:00.000Z"),
+    endsAt: new Date("2026-12-15T11:00:00.000Z"),
+    serviceDateKey: DAY,
+    timeZone: ZONE,
+    callOffs: [shift({
+      serviceDateKey: "2026-12-15",
+      plannedStart: "01:00",
+      plannedEnd: "05:00",
+    })],
+  });
+  assert.equal(nextDay.excluded, true);
+  assert.equal(nextDay.serviceDateKey, "2026-12-15");
+});
+
+test("a planned assignment stays planned, and an absence uses the shift date", () => {
+  const projected = projectStaffingResponsibility({
+    facilityId: "f",
+    serviceDate: DAY,
+    departmentId: "dietary",
+    spaceId: "2C",
+    unitId: "unit-2",
+    roleKey: "SERVER",
+    roleLabel: "Server",
+    cycleStableKey: "lunch",
+    state: "NOT_CONFIRMED",
+    templateId: "template-server",
+    templateVersion: 1,
+    plannedLocal: "11:00",
+    effectiveLocal: "13:00",
+    effectiveInstant: parseFacilityLocalScheduledStartOnDate("13:00", DAY, ZONE),
+    fillingAssignments: [{ id: "oa-A", employeeId: "A", label: "A", status: "PLANNED" }],
+    absences: [{ shiftId: "shift-A", serviceDate: "2026-12-13", employeeId: "A", label: "A" }],
+  });
+  assert.equal(projected.assignments[0]?.ownerStatus, "PLANNED");
+  assert.equal(projected.need.identity.serviceDate, DAY);
+  assert.equal(projected.absences[0]?.identity.occurrenceKey, "shift:2026-12-13:shift-A");
+  assert.equal(projected.absences[0]?.identity.serviceDate, "2026-12-13");
+  assert.equal(
+    new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" }).format(
+      projected.need.timing.effectiveInstant!,
+    ),
+    projected.need.timing.effectiveLocal,
+  );
+});
+
+test("a failed attention read is not an empty attention list, and a partial floor stays visible", async () => {
+  const viewer = { scope: { kind: "DEPARTMENT", departmentId: "dietary" }, scopeDepartmentIds: ["dietary"] } as DashboardViewer;
+  const emptyFacts = {
+    departmentIds: ["dietary"],
+    runtimeLocations: async () => [],
+    capabilities: async () => new Map(),
+    callOffs: async () => ({ dateIso: DAY, items: [], summary: { total: 0, open: 0, covered: 0 } }),
+    assetExceptions: async () => [],
+  } as unknown as DashboardFactPack;
+  const empty = await loadAttention({ viewer, facts: emptyFacts, size: "M" });
+  const missing = await loadAttention({
+    viewer,
+    facts: { ...emptyFacts, callOffs: async () => { throw new Error("synthetic unavailable read"); } } as DashboardFactPack,
+    size: "M",
+  });
+  assert.equal(empty.state, "quiet");
+  assert.equal(missing.state, "unavailable");
+  assert.notEqual(JSON.stringify(empty), JSON.stringify(missing));
+
+  const partialViewer = {
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["dietary", "other"],
+  } as DashboardViewer;
+  const presence = callOff("shift-A", "A Pilot");
+  const facts = {
+    departmentIds: ["dietary", "other"],
+    runtimeLocations: async () => [],
+    callOffs: async (id: string) => {
+      if (id === "dietary") return presence;
+      throw new Error("synthetic unavailable read");
+    },
+    dailyCoverage: async (id: string) => ({
+      summary: { floorUncoveredCount: id === "dietary" ? 1 : 0 },
+      employees: [],
+    }),
+  } as unknown as DashboardFactPack;
+  const coverage = await loadCoverage({ viewer: partialViewer, facts, size: "M" });
+  const callOffCard = await loadCallOffs({ viewer: partialViewer, facts, size: "M" });
+  assert.equal(coverage.state, "ready");
+  if (coverage.state === "ready") {
+    assert.equal(coverage.model.metrics.find((row) => row.label === "Floors uncovered")?.value, 1);
+  }
+  assert.match(JSON.stringify(callOffCard), /A Pilot/);
+  assert.match(JSON.stringify(callOffCard), /incomplete/i);
 });

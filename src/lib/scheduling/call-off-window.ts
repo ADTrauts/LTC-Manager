@@ -28,6 +28,19 @@ export function previousServiceDateKey(serviceDateKey: string): string {
   return toServiceDateKey(date);
 }
 
+export function nextServiceDateKey(serviceDateKey: string): string {
+  const date = facilityLocalDateToServiceDate(serviceDateKey);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return toServiceDateKey(date);
+}
+
+/** Previous, current, and next service dates. Planning, the owner snapshot, and Runtime use this same set. */
+export function coverageCallOffQueryDates(serviceDateKey: string): Date[] {
+  return [previousServiceDateKey(serviceDateKey), serviceDateKey, nextServiceDateKey(serviceDateKey)].map((key) =>
+    facilityLocalDateToServiceDate(key),
+  );
+}
+
 export function calledOffShiftInterval(
   shift: Pick<CalledOffShift, "plannedStart" | "plannedEnd" | "serviceDateKey">,
   timeZone: string,
@@ -116,7 +129,7 @@ export function assignmentCallOffExclusion(input: {
   serviceDateKey: string;
   callOffs: readonly CalledOffShift[];
   timeZone: string;
-}): { excluded: boolean; shiftId: string | null } {
+}): { excluded: boolean; shiftId: string | null; serviceDateKey: string | null } {
   const matches = input.callOffs.filter((shift) =>
     calledOffShiftExcludesAssignment({
       shift,
@@ -130,9 +143,16 @@ export function assignmentCallOffExclusion(input: {
       timeZone: input.timeZone,
     }),
   );
-  if (matches.length === 0) return { excluded: false, shiftId: null };
-  const shiftIds = [
-    ...new Set(matches.map((shift) => shift.id).filter((id): id is string => Boolean(id))),
+  if (matches.length === 0) return { excluded: false, shiftId: null, serviceDateKey: null };
+  const identified = matches.filter((shift) => shift.id);
+  const shiftIds = [...new Set(identified.map((shift) => shift.id).filter((id): id is string => Boolean(id)))];
+  if (shiftIds.length !== 1) return { excluded: true, shiftId: null, serviceDateKey: null };
+  const dates = [
+    ...new Set(identified.filter((shift) => shift.id === shiftIds[0]).map((shift) => shift.serviceDateKey)),
   ];
-  return { excluded: true, shiftId: shiftIds.length === 1 ? shiftIds[0]! : null };
+  return {
+    excluded: true,
+    shiftId: shiftIds[0]!,
+    serviceDateKey: dates.length === 1 ? dates[0]! : null,
+  };
 }

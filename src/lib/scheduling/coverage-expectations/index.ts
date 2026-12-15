@@ -36,6 +36,7 @@ export {
 export {
   assignmentCoversLocation,
   assignmentOverlapsCycle,
+  coverageStateSeverity,
   evaluateCoverageSlotState,
   evaluateCoverageSlots,
   matchingAssignmentsForSlot,

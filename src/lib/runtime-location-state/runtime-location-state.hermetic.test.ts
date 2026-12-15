@@ -689,6 +689,92 @@ test("coverage states: AT_RISK, NOT_YET_ASSIGNED, NOT_CONFIRMED", () => {
     }),
   )[0]!;
   assert.equal(notConfirmed.coverage.slots[0]?.state, "NOT_CONFIRMED");
+  assert.equal(notConfirmed.coverage.slots[0]?.timeline?.assignments[0]?.ownerStatus, "ACTIVE");
+});
+
+test("a planned assignment is not projected active", () => {
+  const state = composeRuntimeLocationStates(
+    composeInput({
+      spaces: [space({ spaceId: "servery-a", departmentId: "dept-1" })],
+      runModelsByDepartmentId: new Map([["dept-1", runModel({ cycles: breakfastCycles("servery-a") })]]),
+      coverageTemplatesByDepartmentId: new Map([
+        ["dept-1", [template({ spaceId: "servery-a", cycle: "breakfast", items: [{ roleKey: "SERVER", roleLabel: "Server", requiredCount: 1 }] })]],
+      ]),
+      coveragePlanByDepartmentId: new Map([["dept-1", "DRAFT"]]),
+      assignmentsByDepartmentId: new Map([
+        ["dept-1", [assignment({ id: "oa-1", roleKey: "SERVER", status: "PLANNED" })]],
+      ]),
+    }),
+  )[0]!;
+  assert.equal(state.coverage.slots[0]?.state, "NOT_CONFIRMED");
+  assert.equal(state.coverage.slots[0]?.timeline?.assignments[0]?.ownerStatus, "PLANNED");
+});
+
+test("overlapping room requirements stay one need, and the effective instant matches its local time", () => {
+  const lunchNow = new Date("2026-12-14T17:08:00.000Z");
+  const lunch = cycle({
+    stableKey: "lunch",
+    label: "Lunch",
+    startLocal: "11:00",
+    endLocal: "13:00",
+    spaceIds: ["2C"],
+  });
+  const model = runModel({ cycles: [lunch], now: lunchNow });
+  model.timezone = "America/New_York";
+  model.operationalDateKey = "2026-12-14";
+  model.nowLocalHhMm = "12:08";
+  function rendered(order: "forward" | "reverse") {
+    const items = [
+      { id: "i", roleKey: "SERVER", roleLabel: "Server", requiredCount: 1, unitId: null, spaceId: "2C", applicableOperationalCycleStableKeys: ["lunch"] },
+      { id: "j", roleKey: "SERVER", roleLabel: "Server", requiredCount: 2, unitId: null, spaceId: "2C", applicableOperationalCycleStableKeys: ["lunch"] },
+    ];
+    return composeRuntimeLocationStates(
+      composeInput({
+        now: lunchNow,
+        operationalDateKey: "2026-12-14",
+        timezone: "America/New_York",
+        nowLocalHhMm: "12:08",
+        spaces: [space({ spaceId: "2C", departmentId: "dept-1", unitId: "unit-2", name: "2C" })],
+        runModelsByDepartmentId: new Map([["dept-1", model]]),
+        coverageTemplatesByDepartmentId: new Map([[
+          "dept-1",
+          [{
+            id: "t",
+            stableKey: "server",
+            version: 1,
+            status: "PUBLISHED",
+            isActive: true,
+            effectiveFrom: "2026-08-01",
+            effectiveTo: null,
+            items: order === "forward" ? items : [...items].reverse(),
+          }],
+        ]]),
+        assignmentsByDepartmentId: new Map([[
+          "dept-1",
+          [assignment({
+            id: "oa-A",
+            roleKey: "SERVER",
+            coveredSpaceIds: ["2C"],
+            startsAt: new Date("2026-12-14T16:00:00.000Z"),
+            endsAt: new Date("2026-12-14T20:00:00.000Z"),
+          })],
+        ]]),
+      }),
+    )[0]!;
+  }
+  for (const state of [rendered("forward"), rendered("reverse")]) {
+    assert.equal(state.coverage.slots.length, 1);
+    assert.equal(state.coverage.slots[0]?.state, "AT_RISK");
+    const timing = state.coverage.slots[0]?.timeline?.need.timing;
+    const hhmm = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(timing?.effectiveInstant ?? new Date(0));
+    assert.equal(timing?.effectiveLocal, "13:00");
+    assert.equal(timing?.effectiveLocal, hhmm);
+    assert.equal(timing?.plannedLocal, "11:00");
+  }
 });
 
 test("coverage assignment refs carry employee identity already present on OA actuals", () => {

@@ -3,8 +3,8 @@ import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windo
 import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { cycleAppliesToSpace, cycleAppliesToUnit } from "@/lib/operational-cycles/resolve-operational-cycle";
-import { calledOffShiftExcludesAssignment } from "../call-off-window";
-import { facilityLocalDateToServiceDate, loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
+import { calledOffShiftExcludesAssignment, coverageCallOffQueryDates } from "../call-off-window";
+import { loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
 import { resolveCoverageExpectationsForLocation } from "./match-expectation";
 import { flattenCoverageTemplateItems, selectRuntimeCoverageTemplates } from "./publication";
 
@@ -13,11 +13,6 @@ export async function loadPlanningCoverageDay(
   input: { facilityId: string; departmentId: string; serviceDateKey: string; facilityTimezone?: string | null },
 ) {
   const { facilityId, departmentId, serviceDateKey } = input;
-  const date = facilityLocalDateToServiceDate(serviceDateKey);
-  const previous = new Date(date);
-  previous.setUTCDate(previous.getUTCDate() - 1);
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + 1);
   const [versions, cycles, spaces, unitsWithoutRooms, shiftCallOffs, timezone] = await Promise.all([
     client.operationalAssignmentTemplate.findMany({
       where: { facilityId, departmentId, status: "PUBLISHED", isActive: true },
@@ -48,7 +43,7 @@ export async function loadPlanningCoverageDay(
       orderBy: { id: "asc" },
     }),
     client.scheduleEntry.findMany({
-      where: { employee: { facilityId }, departmentId, calledOffAt: { not: null }, date: { gte: previous, lte: next } },
+      where: { employee: { facilityId }, departmentId, calledOffAt: { not: null }, date: { in: coverageCallOffQueryDates(serviceDateKey) } },
       select: { employeeId: true, departmentId: true, plannedStart: true, plannedEnd: true, date: true },
     }),
     input.facilityTimezone ?? loadFacilityTimezone(client, facilityId),
