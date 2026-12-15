@@ -67,7 +67,8 @@ test("PM Work Order projection exposes plan name, scheduled date, and occurrence
       planVersion: { name: "Quarterly Dishwasher PM" },
     },
   });
-  assert.deepEqual(ctx, {
+  const { timeline, ...rest } = ctx ?? {};
+  assert.deepEqual(rest, {
     occurrenceId: "occ1",
     planId: undefined,
     planName: "Quarterly Dishwasher PM",
@@ -78,6 +79,12 @@ test("PM Work Order projection exposes plan name, scheduled date, and occurrence
     requirementLabels: [],
     assetName: null,
   });
+  assert.equal(timeline?.entry.identity.ownerKind, "PREVENTIVE_MAINTENANCE");
+  assert.equal(timeline?.entry.identity.occurrenceKey, "pm:occ1");
+  assert.equal(timeline?.entry.identity.occurrenceId, "occ1");
+  assert.equal(timeline?.entry.executionOpen, false);
+  assert.equal(timeline?.entry.acceptsCompletion, false);
+  assert.equal(timeline?.entry.timing.effectiveInstant, null);
   assert.equal(
     presentPmWorkOrderContext({
       workOrderKind: "CORRECTIVE",

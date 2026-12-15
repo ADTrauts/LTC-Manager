@@ -368,20 +368,45 @@ export function presentMaintenance(input: {
   );
 }
 
-export function presentPm(input: { counts: PmRunBoardCounts; publishedPlanCount: number }): CardResult<DashboardReadyModel> {
-  if (input.publishedPlanCount === 0) {
+export function presentPm(input: {
+  counts: PmRunBoardCounts;
+  publishedPlanCount: number;
+  incomplete?: boolean;
+}): CardResult<DashboardReadyModel> {
+  const actionable =
+    input.counts.overdue +
+    input.counts.dueToday +
+    input.counts.dueSoon +
+    input.counts.unassigned +
+    input.counts.needsConfiguration;
+  if (input.publishedPlanCount === 0 && actionable === 0 && !input.incomplete) {
     return { state: "not_configured", reason: { capability: "plant.maintenance", message: "No preventive maintenance plans are published." } };
   }
-  const late = input.counts.overdue;
-  const soon = input.counts.dueToday + input.counts.dueSoon + input.counts.unassigned;
-  if (late === 0 && soon === 0) return quiet("Preventive maintenance is up to date.");
+  const lines = [
+    ...(input.counts.needsConfiguration > 0
+      ? [line({ id: "pm-needs-configuration", title: "Needs configuration", tone: "attention" })]
+      : []),
+    ...(input.incomplete
+      ? [line({ id: "pm-incomplete", title: "Some preventive maintenance results are incomplete", tone: "attention" })]
+      : []),
+  ];
+  if (actionable === 0) {
+    if (input.incomplete) {
+      return ready([metric("Overdue", 0, "ok")], lines);
+    }
+    return quiet("Preventive maintenance is up to date.");
+  }
   return ready(
     [
       metric("Overdue", input.counts.overdue, tone(input.counts.overdue, 0)),
       metric("Due today", input.counts.dueToday, tone(0, input.counts.dueToday)),
       metric("Unassigned", input.counts.unassigned, tone(0, input.counts.unassigned)),
+      ...(input.counts.dueSoon > 0 ? [metric("Due soon", input.counts.dueSoon, tone(0, input.counts.dueSoon))] : []),
+      ...(input.counts.needsConfiguration > 0
+        ? [metric("Needs configuration", input.counts.needsConfiguration, tone(0, input.counts.needsConfiguration))]
+        : []),
     ],
-    [],
+    lines,
   );
 }
 

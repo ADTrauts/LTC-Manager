@@ -92,4 +92,18 @@ Plant owns the Work Order. A requesting department keeps the intake context and 
 
 Dashboard counts merge the same repair when it also arrives as an asset exception. A verified repair replaces an exception for that id. An Issue linked to that repair keeps its own id. Location-only work reaches attention. An overdue repair carries its deadline. Urgency is not lateness. A failed read is unavailable. A partial failure keeps the verified rows and says the result is incomplete, including on a small card, a summary, and Needs attention. A truncated issue page carries the same incomplete warning. A healthy empty result stays quiet. Open counts come from the open queue, so newer closed repairs cannot hide an older open one. Manage and View may read the queue. Summary contributes the aggregate only. None contributes nothing. An authorization denial is not a failed source and does not widen the exception list.
 
-Preventive Maintenance scheduling, Notifications, and Audit reconstruction still apply their own status rules.
+## Preventive Maintenance
+
+A Preventive Maintenance obligation is one scheduled civil day. The occurrence key is `pm:{PreventiveMaintenanceOccurrence.id}`. A forecast is `forecast:pm:{planId}:{planVersionId}:{scheduledDate}` and has no writable occurrence id. A stored row for that plan and date takes precedence. The pinned plan version id is `sourceRevision`. A cancellation, replacement, move, repair-deadline edit, or midnight keeps the stored key.
+
+`scheduledDate` is the service date. Planned and effective clocks, and the effective instant, stay empty. Completion and skip keep their own timestamps. The date band comes from the facility civil day and the stored status stays separate. Forecast and historical modes do not accept completion. A stored future obligation inside its lead window is established.
+
+The generated Work Order remains `work-order:{Repair.id}`. Its deadline is the next facility-local midnight after the scheduled day, including both 2026 New York clock changes. The preventive occurrence id is the link. It is not the repair id. The schedule entry does not open employee execution and does not accept completion. Employee Next and closeout stay on the Work Order. The live and offline loaders pass an empty standalone Preventive Maintenance list.
+
+An active repair snapshot supplies the room for established work. After the Asset moves, that snapshot stays on the obligation and a forecast may show the current room as a preview. An empty room set returns no rows and does not report that the department has no plans. A room id that cannot be verified is left out of a room filter. One occurrence may be overdue and unassigned. Those groups stay separate. A distinct total uses the occurrence key once.
+
+Dashboard shows a nonzero Due soon count at small and medium sizes and names a configuration blocker. Open work on a retired plan stays visible. "No plans" is a successful read with no published plans and no actionable obligation. A failed read is unavailable. A partial failure keeps the verified rows and an incomplete warning, including on a small card. Summary attention is the aggregate and has no run-board link. None does not query. A denied detail returns no row, plan, version, cadence, or room, and does not read the occurrence.
+
+Hold and vendor wait still block skip and another generated repair, and they are not Employee Next. An optional Procedure may be absent. Retirement stops future generation and keeps history. Skip requires a reason and is not a completion. Late completion does not move the next scheduled date. Generation and the existing cron stay with the Preventive Maintenance owner.
+
+Notifications and Audit reconstruction still apply their own status rules.

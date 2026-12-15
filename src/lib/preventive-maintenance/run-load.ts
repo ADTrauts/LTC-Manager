@@ -20,6 +20,7 @@ import {
   groupPmRunBoard,
   isPmProcedureOptionalAbsence,
   presentPmConfigurationIssue,
+  withPmTimeline,
   type PmRunBoardCounts,
   type PmRunConfigurationIssue,
   type PmRunRowInput,
@@ -41,8 +42,10 @@ const occurrenceInclude = {
           name: true,
           assetCode: true,
           status: true,
-          unit: { select: { name: true } },
-          space: { select: { name: true } },
+          unitId: true,
+          spaceId: true,
+          unit: { select: { id: true, name: true } },
+          space: { select: { id: true, name: true } },
         },
       },
     },
@@ -81,8 +84,10 @@ const occurrenceInclude = {
       status: true,
       assignedEmployeeId: true,
       priority: true,
-      unit: { select: { name: true } },
-      space: { select: { name: true } },
+      unitId: true,
+      spaceId: true,
+      unit: { select: { id: true, name: true } },
+      space: { select: { id: true, name: true } },
       assignedEmployee: { select: { firstName: true, lastName: true } },
     },
     orderBy: { createdAt: "asc" as const },
@@ -172,6 +177,10 @@ function toWorkOrders(
     status: string;
     assignedEmployeeId: string | null;
     priority: string;
+    unitId?: string | null;
+    spaceId?: string | null;
+    unit?: { name: string } | null;
+    space?: { name: string } | null;
     assignedEmployee: { firstName: string; lastName: string } | null;
   }>,
 ): PmRunWorkOrderSummary[] {
@@ -182,6 +191,14 @@ function toWorkOrders(
     assignedEmployeeId: row.assignedEmployeeId,
     assigneeLabel: assigneeLabel(row),
     priority: row.priority,
+    unitId: row.unitId ?? null,
+    spaceId: row.spaceId ?? null,
+    locationLabel: row.unit
+      ? formatAssetLocationLabel({
+          unitName: row.unit.name,
+          spaceName: row.space?.name ?? null,
+        })
+      : null,
   }));
 }
 
@@ -206,13 +223,22 @@ export async function loadPlantRunDepartment(session: FacilitySession, client: D
   return department;
 }
 
+function placeIdOf(row: { spaceId?: string | null; unitId?: string | null } | null | undefined): {
+  spaceId: string | null;
+  unitId: string | null;
+} {
+  return { spaceId: row?.spaceId ?? null, unitId: row?.unitId ?? null };
+}
+
 async function occurrenceToRow(
   client: DbClient,
   occurrence: Prisma.PreventiveMaintenanceOccurrenceGetPayload<{ include: typeof occurrenceInclude }>,
   facilityToday: CivilDate,
+  clock: { now: Date; timeZone?: string | null },
 ): Promise<PmRunRowInput> {
   const active = occurrence.workOrders.find((row) => isPmActiveWorkOrderStatus(row.status)) ?? null;
-  const locationFromWo = snapshotLocation(active);
+  const snapshot = active ?? occurrence.workOrders[occurrence.workOrders.length - 1] ?? null;
+  const locationFromSnapshot = snapshotLocation(snapshot);
   const currentAssetLocation = formatAssetLocationLabel({
     unitName: occurrence.plan.asset.unit.name,
     spaceName: occurrence.plan.asset.space?.name ?? null,
@@ -225,30 +251,41 @@ async function occurrenceToRow(
       version: occurrence.planVersion,
     });
   }
-  return {
-    occurrenceId: occurrence.id,
-    planId: occurrence.plan.id,
-    planName: occurrence.planVersion.name,
-    planStatus: occurrence.plan.status,
-    assetName: occurrence.plan.asset.name,
-    assetCode: occurrence.plan.asset.assetCode,
-    assetStatus: occurrence.plan.asset.status,
-    locationLabel: locationFromWo ?? currentAssetLocation,
-    locationIsPreview: !locationFromWo,
-    scheduledDate: parseCivilDate(occurrence.scheduledDate),
-    occurrenceStatus: occurrence.status,
-    generationLeadDays: occurrence.planVersion.generationLeadDays,
-    facilityToday,
-    categoryLabel: occurrence.planVersion.maintenanceCategory?.label ?? null,
-    priority: occurrence.planVersion.priority,
-    procedureLabel: procedureLabel(occurrence.planVersion.procedureVersion),
-    workOrders: toWorkOrders(occurrence.workOrders),
-    skipReason: occurrence.skipReason,
-    skippedAt: occurrence.skippedAt ? occurrence.skippedAt.toISOString() : null,
-    skippedByLabel: occurrence.skippedByUser?.displayName ?? null,
-    completedAt: occurrence.completedAt ? occurrence.completedAt.toISOString() : null,
-    configurationIssue,
-  };
+  const repairPlace = placeIdOf(snapshot);
+  const assetPlace = placeIdOf(occurrence.plan.asset);
+  const place = locationFromSnapshot ? repairPlace : assetPlace;
+  return withPmTimeline(
+    {
+      occurrenceId: occurrence.id,
+      planId: occurrence.plan.id,
+      planVersionId: occurrence.planVersionId,
+      departmentId: occurrence.plan.departmentId,
+      assetId: occurrence.plan.asset.id,
+      unitId: place.unitId,
+      spaceId: place.spaceId,
+      planName: occurrence.planVersion.name,
+      planStatus: occurrence.plan.status,
+      assetName: occurrence.plan.asset.name,
+      assetCode: occurrence.plan.asset.assetCode,
+      assetStatus: occurrence.plan.asset.status,
+      locationLabel: locationFromSnapshot ?? currentAssetLocation,
+      locationIsPreview: !locationFromSnapshot,
+      scheduledDate: parseCivilDate(occurrence.scheduledDate),
+      occurrenceStatus: occurrence.status,
+      generationLeadDays: occurrence.planVersion.generationLeadDays,
+      facilityToday,
+      categoryLabel: occurrence.planVersion.maintenanceCategory?.label ?? null,
+      priority: occurrence.planVersion.priority,
+      procedureLabel: procedureLabel(occurrence.planVersion.procedureVersion),
+      workOrders: toWorkOrders(occurrence.workOrders),
+      skipReason: occurrence.skipReason,
+      skippedAt: occurrence.skippedAt ? occurrence.skippedAt.toISOString() : null,
+      skippedByLabel: occurrence.skippedByUser?.displayName ?? null,
+      completedAt: occurrence.completedAt ? occurrence.completedAt.toISOString() : null,
+      configurationIssue,
+    },
+    clock,
+  );
 }
 
 export async function loadPmRunBoard(
@@ -279,7 +316,10 @@ export async function loadPmRunBoard(
     where: { id: input.facilityId },
     select: { timezone: true },
   });
-  const facilityToday = facilityCivilToday(facility?.timezone, input.now);
+  const now = input.now ?? new Date();
+  const facilityToday = facilityCivilToday(facility?.timezone, now);
+  const clock = { now, timeZone: facility?.timezone };
+  const empty = groupPmRunBoard([]);
 
   if (!authority.canView) {
     return {
@@ -287,23 +327,38 @@ export async function loadPmRunBoard(
       facilityToday,
       departmentId: input.departmentId,
       publishedPlanCount: 0,
-      grouped: groupPmRunBoard([]),
-      counts: groupPmRunBoard([]).counts,
+      grouped: empty,
+      counts: empty.counts,
+    };
+  }
+
+  if (input.spaceIdFilter && input.spaceIdFilter.size === 0) {
+    const publishedPlanCount = await client.preventiveMaintenancePlan.count({
+      where: { facilityId: input.facilityId, departmentId: input.departmentId, status: "PUBLISHED" },
+    });
+    return {
+      authority,
+      facilityToday,
+      departmentId: input.departmentId,
+      publishedPlanCount,
+      grouped: empty,
+      counts: empty.counts,
     };
   }
 
   const plans = await client.preventiveMaintenancePlan.findMany({
-    where: { facilityId: input.facilityId, departmentId: input.departmentId,
-      ...(input.spaceIdFilter ? { asset: { spaceId: { in: [...input.spaceIdFilter] } } } : {}),
-    },
+    where: { facilityId: input.facilityId, departmentId: input.departmentId },
     include: {
       asset: {
         select: {
+          id: true,
           name: true,
           assetCode: true,
           status: true,
-          unit: { select: { name: true } },
-          space: { select: { name: true } },
+          unitId: true,
+          spaceId: true,
+          unit: { select: { id: true, name: true } },
+          space: { select: { id: true, name: true } },
         },
       },
       versions: {
@@ -337,7 +392,7 @@ export async function loadPmRunBoard(
 
   for (const plan of plans) {
     for (const occurrence of plan.occurrences) {
-      rows.push(await occurrenceToRow(client, occurrence, facilityToday));
+      rows.push(await occurrenceToRow(client, occurrence, facilityToday, clock));
     }
     if (plan.status !== "PUBLISHED") continue;
     const have = new Set(plan.occurrences.map((row) => parseCivilDate(row.scheduledDate)));
@@ -360,34 +415,50 @@ export async function loadPmRunBoard(
       if (parseCivilDate(item.scheduledDate) === facilityToday) continue;
       const version = plan.versions.find((row) => row.id === item.planVersionId);
       if (!version) continue;
-      rows.push({
-        occurrenceId: null,
-        planId: plan.id,
-        planName: version.name,
-        planStatus: plan.status,
-        assetName: plan.asset.name,
-        assetCode: plan.asset.assetCode,
-        assetStatus: plan.asset.status,
-        locationLabel: currentLocation,
-        locationIsPreview: true,
-        scheduledDate: item.scheduledDate,
-        occurrenceStatus: "PROJECTED",
-        generationLeadDays: version.generationLeadDays,
-        facilityToday,
-        categoryLabel: version.maintenanceCategory?.label ?? null,
-        priority: version.priority,
-        procedureLabel: procedureLabel(version.procedureVersion),
-        workOrders: [],
-        skipReason: null,
-        skippedAt: null,
-        skippedByLabel: null,
-        completedAt: null,
-        configurationIssue: null,
-      });
+      rows.push(
+        withPmTimeline(
+          {
+            occurrenceId: null,
+            planId: plan.id,
+            planVersionId: version.id,
+            departmentId: plan.departmentId,
+            assetId: plan.asset.id,
+            unitId: plan.asset.unitId,
+            spaceId: plan.asset.spaceId,
+            planName: version.name,
+            planStatus: plan.status,
+            assetName: plan.asset.name,
+            assetCode: plan.asset.assetCode,
+            assetStatus: plan.asset.status,
+            locationLabel: currentLocation,
+            locationIsPreview: true,
+            scheduledDate: item.scheduledDate,
+            occurrenceStatus: "PROJECTED",
+            generationLeadDays: version.generationLeadDays,
+            facilityToday,
+            categoryLabel: version.maintenanceCategory?.label ?? null,
+            priority: version.priority,
+            procedureLabel: procedureLabel(version.procedureVersion),
+            workOrders: [],
+            skipReason: null,
+            skippedAt: null,
+            skippedByLabel: null,
+            completedAt: null,
+            configurationIssue: null,
+          },
+          { ...clock, mode: "forecast" },
+        ),
+      );
     }
   }
 
-  const grouped = groupPmRunBoard(rows);
+  const visible = input.spaceIdFilter
+    ? rows.filter((row) => {
+        const place = row.spaceId;
+        return Boolean(place && input.spaceIdFilter!.has(place));
+      })
+    : rows;
+  const grouped = groupPmRunBoard(visible);
   return {
     authority,
     facilityToday,
@@ -419,7 +490,18 @@ export async function loadPmOccurrenceDetail(
     where: { id: input.facilityId },
     select: { timezone: true },
   });
-  const facilityToday = facilityCivilToday(facility?.timezone, input.now);
+  const now = input.now ?? new Date();
+  const facilityToday = facilityCivilToday(facility?.timezone, now);
+  if (!authority.canView) {
+    return {
+      authority,
+      facilityToday,
+      row: null as PmRunRowInput | null,
+      planHref: null as string | null,
+      cadenceSummary: null as string | null,
+      versionNumber: null as number | null,
+    };
+  }
   const occurrence = await client.preventiveMaintenanceOccurrence.findFirst({
     where: {
       id: input.occurrenceId,
@@ -429,7 +511,7 @@ export async function loadPmOccurrenceDetail(
   });
   if (!occurrence) return { authority, facilityToday, row: null as PmRunRowInput | null, planHref: null as string | null, cadenceSummary: null as string | null, versionNumber: null as number | null };
 
-  const row = await occurrenceToRow(client, occurrence, facilityToday);
+  const row = await occurrenceToRow(client, occurrence, facilityToday, { now, timeZone: facility?.timezone });
   return {
     authority,
     facilityToday,

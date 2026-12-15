@@ -50,11 +50,9 @@ import { formatIssueTimestamp } from "@/lib/work/issues/format-issue-time";
 import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
 import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentation";
 import {
-  presentPmOccurrenceStateLabel,
   presentPmProcedureField,
   presentPmWorkOrderKindLabel,
 } from "@/lib/preventive-maintenance/run-board";
-import { presentPmOccurrence } from "@/lib/preventive-maintenance/version-semantics";
 import { facilityCivilToday } from "@/lib/preventive-maintenance/civil-date";
 import {
   getIssueCopy,
@@ -131,8 +129,12 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
           scheduledDate: true,
           status: true,
           plan: { select: { asset: { select: { name: true, assetCode: true } } } },
+          planVersionId: true,
+          completedAt: true,
+          skippedAt: true,
           planVersion: {
             select: {
+              id: true,
               name: true,
               maintenanceCategory: { select: { label: true } },
               procedureVersion: {
@@ -266,6 +268,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   });
   const plantOrAssetOps = await isSharedAssetOperationsEnabled(session.facilityId, session);
   const tz = facility.timezone;
+  const now = new Date();
   const deptNav = await resolveActiveDepartmentForShell(session, await cookies());
   const closeoutDepartmentId =
     repair.responsibleDepartmentId ?? deptNav.activeDepartmentId ?? repair.unit.facilityId;
@@ -329,6 +332,13 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   });
   const pmContext = presentPmWorkOrderContext({
     workOrderKind: repair.workOrderKind,
+    now,
+    timeZone: tz,
+    facilityToday: facilityCivilToday(tz, now),
+    departmentId: repair.responsibleDepartmentId,
+    placeId: repair.space?.id ?? null,
+    assetId: repair.asset?.id ?? null,
+    repairId: repair.id,
     pmOccurrence: repair.pmOccurrence,
   });
   const responsibility = projectAssetResponsibility({
@@ -461,7 +471,11 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
 
       {pmContext ? (
         <AppCard title="Preventive Maintenance" subtitle="Scheduled obligation for this Work Order">
-          <dl className="grid gap-3 text-sm sm:grid-cols-2" data-testid="pm-work-order-context">
+          <dl
+            className="grid gap-3 text-sm sm:grid-cols-2"
+            data-testid="pm-work-order-context"
+            data-occurrence-key={pmContext.timeline.entry.identity.occurrenceKey}
+          >
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Plan</dt>
               <dd data-testid="pm-context-plan">{pmContext.planName}</dd>
@@ -474,17 +488,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Scheduled maintenance</dt>
-              <dd data-testid="pm-context-state">
-                {pmContext.occurrenceStatus
-                  ? presentPmOccurrenceStateLabel(
-                      presentPmOccurrence({
-                        status: pmContext.occurrenceStatus,
-                        scheduledDate: pmContext.scheduledDate,
-                        facilityToday: facilityCivilToday(facility.timezone),
-                      }),
-                    )
-                  : "—"}
-              </dd>
+              <dd data-testid="pm-context-state">{pmContext.timeline.entry.ownerStatusLabel}</dd>
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Asset</dt>

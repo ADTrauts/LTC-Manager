@@ -28,8 +28,8 @@ export type DashboardAttentionItem = {
   detail: string | null;
   /** ISO instant; the facility timezone is applied at render. */
   dueAt: string | null;
-  /** Owner page; must pass `authorizeRoute`. */
-  href: string;
+  /** Owner page when the viewer may open it. Null keeps the aggregate and grants no navigation. */
+  href: string | null;
 };
 
 export const ATTENTION_SEVERITY_RANK: Readonly<Record<AttentionSeverity, number>> = {
@@ -112,7 +112,11 @@ export function scopeAttentionToViewer(
   items: readonly DashboardAttentionItem[],
 ): DashboardAttentionItem[] {
   const inScope = new Set(viewer.scopeDepartmentIds);
-  return items.filter((item) => inScope.has(item.departmentId) && isDashboardHrefAuthorized(viewer, item.href));
+  return items.filter((item) => {
+    if (!inScope.has(item.departmentId)) return false;
+    if (!item.href) return true;
+    return isDashboardHrefAuthorized(viewer, item.href);
+  });
 }
 
 export function plural(count: number, singular: string, pluralForm = `${singular}s`): string {

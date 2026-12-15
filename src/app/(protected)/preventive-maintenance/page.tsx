@@ -30,6 +30,7 @@ export default async function PreventiveMaintenanceRunPage({ searchParams }: Pag
     facilityId: session.facilityId,
     departmentId: department.id,
   });
+  if (!board.authority.canView) notFound();
 
   return (
     <section className="space-y-6" data-testid="pm-run-page">

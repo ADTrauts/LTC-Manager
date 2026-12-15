@@ -3,6 +3,9 @@
  * Pure Facility-civil projections. Does not persist dashboard state.
  */
 
+import type { TimelineMode } from "@/lib/timeline";
+import { projectPreventiveMaintenance, type ProjectedPreventiveMaintenance } from "@/lib/timeline";
+
 import type { CivilDate } from "./civil-date";
 import { compareCivilDates, parseCivilDate } from "./civil-date";
 import { getMaterializationDate, isOccurrenceEligibleForMaterialization } from "./schedule";
@@ -30,6 +33,10 @@ export type PmRunWorkOrderSummary = {
   assignedEmployeeId: string | null;
   assigneeLabel: string | null;
   priority: string;
+  unitId?: string | null;
+  spaceId?: string | null;
+  /** Null when the repair snapshot has no room. Undefined on rows built before the snapshot was loaded. */
+  locationLabel?: string | null;
 };
 
 export type PmRunConfigurationIssue = {
@@ -60,10 +67,70 @@ export type PmRunRowInput = {
   skippedByLabel: string | null;
   completedAt: string | null;
   configurationIssue: PmRunConfigurationIssue | null;
+  planVersionId?: string | null;
+  departmentId?: string | null;
+  assetId?: string | null;
+  unitId?: string | null;
+  spaceId?: string | null;
+  timeline?: ProjectedPreventiveMaintenance | null;
 };
 
 export function presentPmWorkOrderKindLabel(kind: string | null | undefined): string {
   return kind === "PREVENTIVE" ? "Preventive" : "Corrective";
+}
+
+/** The row label comes from the shared projection when the loader attached one. */
+export function pmRunStateLabel(row: PmRunRowInput): string {
+  if (row.timeline) return row.timeline.entry.ownerStatusLabel;
+  if (!row.occurrenceId) return presentPmOccurrenceStateLabel("PROJECTED");
+  if (row.configurationIssue && row.occurrenceStatus === "OPEN") return "Needs configuration";
+  return presentPmOccurrenceStateLabel(
+    presentPmOccurrence({
+      status: row.occurrenceStatus,
+      scheduledDate: row.scheduledDate,
+      facilityToday: row.facilityToday,
+    }),
+  );
+}
+
+export function withPmTimeline(
+  row: PmRunRowInput,
+  clock: { now: Date; timeZone?: string | null; mode?: TimelineMode },
+): PmRunRowInput {
+  const active = activePmRunWorkOrder(row.workOrders);
+  const timeline = projectPreventiveMaintenance({
+    occurrenceId: row.occurrenceId,
+    planId: row.planId,
+    planVersionId: row.planVersionId ?? null,
+    scheduledDate: row.scheduledDate,
+    status: row.occurrenceStatus,
+    facilityToday: row.facilityToday,
+    now: clock.now,
+    timeZone: clock.timeZone,
+    mode: row.occurrenceId ? clock.mode ?? "operational" : "forecast",
+    departmentId: row.departmentId ?? null,
+    placeId: row.spaceId ?? row.unitId ?? null,
+    assetId: row.assetId ?? null,
+    relatedRepairIds: row.workOrders.map((item) => item.id),
+    activeRepairId: active?.id ?? null,
+    label: row.planName,
+    completedAt: row.completedAt,
+    skippedAt: row.skippedAt,
+    needsConfiguration: Boolean(row.configurationIssue),
+  });
+  return { ...row, timeline };
+}
+
+/** One obligation can sit in more than one group. A total uses the occurrence key once. */
+export function distinctPmOccurrenceCount(rows: readonly PmRunRowInput[]): number {
+  const keys = new Set<string>();
+  for (const row of rows) {
+    keys.add(
+      row.timeline?.entry.identity.occurrenceKey ??
+        (row.occurrenceId ? `pm:${row.occurrenceId}` : `${row.planId}:${String(row.scheduledDate)}`),
+    );
+  }
+  return keys.size;
 }
 
 export function presentPmOccurrenceStateLabel(state: PmOccurrencePresentation | "PROJECTED"): string {

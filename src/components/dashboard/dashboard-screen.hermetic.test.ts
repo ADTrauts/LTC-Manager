@@ -4,7 +4,7 @@ import test from "node:test";
 
 import ts from "typescript";
 
-import { loadCallOffs, loadCoverage, loadMaintenance } from "@/lib/dashboard/cards/load";
+import { loadCallOffs, loadCoverage, loadMaintenance, loadPm } from "@/lib/dashboard/cards/load";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
@@ -151,5 +151,57 @@ test("a small or summary maintenance card keeps the incomplete work order warnin
     assert.ok(result.lines.some((line) => line.id === "maintenance-incomplete"));
     assert.equal(result.lines.some((line) => line.title === "Repair cooler"), false);
     assert.ok(result.metrics.some((metric) => metric.label === "Open"));
+  }
+});
+
+test("a small preventive maintenance card keeps due soon and the incomplete warning", async () => {
+  const view = loadCardView();
+  const viewer = {
+    role: "FACILITY_ADMINISTRATOR",
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["plant", "other"],
+    routeFlags: {},
+    session: { facilityId: "f", role: "FACILITY_ADMINISTRATOR", authKind: "user" },
+    departments: [
+      { id: "plant", name: "Plant" },
+      { id: "other", name: "Other" },
+    ],
+    operators: {},
+    departmentAccess: { plant: "MANAGE", other: "MANAGE" },
+  } as unknown as DashboardViewer;
+  const counts = {
+    overdue: 0,
+    dueToday: 0,
+    dueSoon: 1,
+    unassigned: 0,
+    needsConfiguration: 1,
+    completed: 0,
+    skipped: 0,
+    projected: 0,
+  };
+  const facts = {
+    departmentIds: ["plant", "other"],
+    capabilities: async () =>
+      new Map([
+        ["plant", { has: new Set(["plant.maintenance"]) }],
+        ["other", { has: new Set(["plant.maintenance"]) }],
+      ]),
+    pmBoard: async (id: string) => {
+      if (id === "other") throw new Error("temporary PM read failure");
+      return { authority: { canView: true }, counts, publishedPlanCount: 1 };
+    },
+  } as unknown as DashboardFactPack;
+  for (const size of ["S", "M"] as const) {
+    const result = await view({
+      viewer,
+      facts,
+      faultCardId: null,
+      size,
+      eligible: { card: { id: "pm_due", load: loadPm }, form: "full", accessMode: "MANAGE" },
+    });
+    assert.equal(result.state, "ready");
+    assert.ok(result.metrics.some((metric) => metric.label === "Due soon" && metric.value === 1));
+    assert.ok(result.metrics.some((metric) => metric.label === "Needs configuration"));
+    assert.ok(result.lines.some((line) => line.id === "pm-incomplete"));
   }
 });

@@ -12,7 +12,9 @@ export type {
 export {
   establishedKeyPointOccurrenceKey,
   forecastKeyPointIdentity,
+  forecastPreventiveMaintenanceOccurrenceKey,
   keyPointGroupOccurrenceKey,
+  preventiveMaintenanceOccurrenceKey,
   workOrderOccurrenceKey,
 } from "./identity";
 
@@ -35,6 +37,12 @@ export {
 export { projectRecordRequirement, recordExecutionClosed } from "./project-record";
 
 export { projectWorkOrder, workOrderEmployeeAttention, type ProjectedWorkOrder } from "./project-work-order";
+
+export {
+  projectPreventiveMaintenance,
+  type PmCalendarBand,
+  type ProjectedPreventiveMaintenance,
+} from "./project-preventive-maintenance";
 
 export {
   assignmentOccurrenceKey,

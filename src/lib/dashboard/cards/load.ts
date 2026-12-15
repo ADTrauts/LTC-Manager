@@ -381,11 +381,25 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
 export async function loadPm(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
   const plantIds = await plantDepartmentIds(input.facts);
   if (plantIds.length === 0) return quiet("Preventive maintenance is up to date.");
-  const boards = await Promise.all(plantIds.map((id) => safe(() => input.facts.pmBoard(id), null)));
-  const present = boards.filter((board): board is NonNullable<typeof board> => board != null);
+  const reads = await Promise.all(
+    plantIds.map(async (id) => {
+      if (departmentContribution(input.viewer, id) === "none") return { kind: "none" as const };
+      try {
+        const board = await input.facts.pmBoard(id);
+        if (board.authority && board.authority.canView === false) return { kind: "denied" as const };
+        return { kind: "ok" as const, board };
+      } catch {
+        return { kind: "failed" as const };
+      }
+    }),
+  );
+  const present = reads.flatMap((row) => (row.kind === "ok" ? [row.board] : []));
+  const failed = reads.some((row) => row.kind === "failed");
+  if (present.length === 0 && failed) return { state: "unavailable", reason: "error" };
+  if (present.length === 0) return quiet("Preventive maintenance is up to date.");
   const counts = present.reduce((sum, board) => addPmCounts(sum, board.counts), emptyPmRunBoardCounts());
   const publishedPlanCount = present.reduce((sum, board) => sum + board.publishedPlanCount, 0);
-  return presentPm({ counts, publishedPlanCount });
+  return presentPm({ counts, publishedPlanCount, incomplete: failed });
 }
 
 export async function loadTriage(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
@@ -403,6 +417,7 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   const places = teamPlaces(viewer);
   let callOffReadFailed = false;
   let maintenanceReadFailed = false;
+  let pmReadFailed = false;
   const repairCandidates: { id: string; item: DashboardAttentionItem | null; verified: boolean; suppress: boolean }[] = [];
   const selectedOwners = new Set(facts.departmentIds.filter((id) => departmentContribution(viewer, id) === "detail"));
   const ownerReads = new Map<string, "ok" | "denied" | "failed">();
@@ -522,8 +537,16 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
         );
       }
       if (capability?.has.has("plant.maintenance")) {
-        const board = await safe(() => facts.pmBoard(departmentId), null);
-        if (board) lists.push(attentionFromPlantPm({ departmentId, counts: board.counts }));
+        const access = departmentContribution(viewer, departmentId);
+        if (access !== "none") {
+          const boardResult = await readSource(() => facts.pmBoard(departmentId));
+          if (!boardResult.ok) {
+            if (!boardResult.denied) pmReadFailed = true;
+          } else if (boardResult.value.authority?.canView !== false) {
+            const items = attentionFromPlantPm({ departmentId, counts: boardResult.value.counts });
+            lists.push(access === "summary" ? items.map((item) => ({ ...item, href: null })) : items);
+          }
+        }
         const queue = await safe(() => facts.triage(departmentId), null);
         if (queue) lists.push(attentionFromPlantRequests({ plantDepartmentId: departmentId, requests: queue }));
       }
@@ -564,14 +587,34 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
         },
       }
     : presented;
-  if (!callOffReadFailed) return withMaintenance;
-  if (withMaintenance.state !== "ready") return { state: "unavailable", reason: "error" };
+  const withPm = pmReadFailed && withMaintenance.state !== "ready"
+    ? { state: "unavailable" as const, reason: "error" as const }
+    : pmReadFailed && withMaintenance.state === "ready" && !withMaintenance.model.lines.some((line) => line.id === "pm-incomplete")
+      ? {
+          ...withMaintenance,
+          model: {
+            ...withMaintenance.model,
+            lines: [
+              ...withMaintenance.model.lines,
+              {
+                id: "pm-incomplete",
+                title: "Some preventive maintenance results are incomplete",
+                detail: null,
+                tone: "attention" as const,
+                href: null,
+              },
+            ],
+          },
+        }
+      : withMaintenance;
+  if (!callOffReadFailed) return withPm;
+  if (withPm.state !== "ready") return { state: "unavailable", reason: "error" };
   return {
-    ...withMaintenance,
+    ...withPm,
     model: {
-      ...withMaintenance.model,
+      ...withPm.model,
       lines: [
-        ...withMaintenance.model.lines,
+        ...withPm.model.lines,
         {
           id: "call-offs-incomplete",
           title: "Some call-off results are incomplete",
