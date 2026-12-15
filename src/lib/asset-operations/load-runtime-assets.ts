@@ -142,6 +142,7 @@ export type SupervisorAssetExceptionItem = {
   assetId?: string;
   issueId?: string;
   workOrderId?: string;
+  workOrderOwnerDepartmentId?: string | null;
 };
 
 /**
@@ -214,6 +215,7 @@ export async function loadSupervisorAssetExceptions(
         title: true,
         status: true,
         returnToServiceReady: true,
+        responsibleDepartmentId: true,
         unitId: true,
         assetId: true,
         unit: { select: { name: true } },
@@ -282,6 +284,7 @@ export async function loadSupervisorAssetExceptions(
       sortRank: wo.returnToServiceReady ? 482 : 492,
       assetId: wo.assetId ?? undefined,
       workOrderId: wo.id,
+      workOrderOwnerDepartmentId: wo.responsibleDepartmentId,
     });
   }
 

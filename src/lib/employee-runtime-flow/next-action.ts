@@ -182,17 +182,17 @@ export function resolveRoomNextAction(input: {
   items: readonly JobFlowItem[];
   spaceId: string;
   currentAssignment: JobFlowAssignmentSnapshot | null;
+  upcomingAssignment: JobFlowAssignmentSnapshot | null;
   locationNext: EmployeeRuntimeLocationNext | null;
   evaluatedAt?: Date | null;
 }): EmployeeRuntimeNextAction {
   const items = input.items.filter((item) => item.place.spaceId === input.spaceId);
   const locationNext = input.locationNext?.spaceId === input.spaceId ? input.locationNext : null;
-  const next = resolveEmployeeNextAction({
+  return resolveEmployeeNextAction({
     items,
     currentAssignment: input.currentAssignment,
-    upcomingAssignment: null,
+    upcomingAssignment: input.upcomingAssignment,
     locationNext,
     evaluatedAt: input.evaluatedAt ?? null,
   });
-  return next.kind === "assignment_transition" ? none() : next;
 }

@@ -9,7 +9,7 @@ import { presentHandoffsFromBoard } from "@/lib/staffing/handoffs/present-handof
 import { summarizeCallDowns } from "@/lib/scheduling/call-down";
 
 import { mergeAttentionItems, scopeAttentionToViewer, type DashboardAttentionItem } from "../attention";
-import { attentionFromAssetExceptions } from "../attention-mappers/asset-exceptions";
+import { assetExceptionSourceId, attentionFromAssetExceptions } from "../attention-mappers/asset-exceptions";
 import { attentionFromWorkOrders, type DashboardWorkOrderRow } from "../attention-mappers/work-orders";
 import { attentionFromCoverage, callOffsForPlaces, unresolvedCallOffShiftIds, verifiedCallOffShiftIds } from "../attention-mappers/coverage";
 import { attentionFromMenus } from "../attention-mappers/menus";
@@ -297,7 +297,6 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
         departmentId,
         access,
         orderOk: orderResult.ok,
-        denied: (!orderResult.ok && orderResult.denied) || (!exceptionResult.ok && exceptionResult.denied),
         orderFailed: !orderResult.ok && !orderResult.denied,
         exceptionOk: exceptionResult.ok,
         exceptionFailed: !exceptionResult.ok && !exceptionResult.denied,
@@ -318,13 +317,17 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
   const orders: { id: string; title: string; detail: string; late: boolean; href: string }[] = [];
   const orderIds = new Set<string>();
   const countedIds = new Set<string>();
+  // Only a failed, authorized owner read can be recovered through a requesting department.
+  const failedOwners = new Set(
+    departments.filter((read) => read.access === "detail" && read.orderFailed).map((read) => read.departmentId),
+  );
   for (const read of departments) {
     if (!read.orderOk || read.access === "summary") continue;
-    const ownerFailed = (ownerId: string | null | undefined) => Boolean(ownerId) && !departments.some((row) => row.departmentId === ownerId && row.orderOk);
     for (const order of read.rows) {
       if (closedWorkOrder(order)) continue;
       const ownerId = order.workOrder.responsibleDepartmentId;
-      const show = repairOwnedBy(read.departmentId, order) || (order.workOrder.requestingDepartmentId === read.departmentId && ownerFailed(ownerId));
+      const show = repairOwnedBy(read.departmentId, order) ||
+        (ownerId && failedOwners.has(ownerId) && order.workOrder.requestingDepartmentId === read.departmentId);
       if (!show || orderIds.has(order.workOrder.id)) continue;
       if (!(ownerId && countedOwners.has(ownerId))) countedIds.add(order.workOrder.id);
       orderIds.add(order.workOrder.id);
@@ -359,21 +362,19 @@ export async function loadMaintenance(input: CardLoadInput): Promise<CardResult<
   const exceptionIds = new Set<string>();
   for (const read of departments) {
     if (read.access === "summary") continue;
-    const keepPure = read.orderFailed;
     for (const item of read.exceptions) {
-      const pure = Boolean(item.workOrderId && !item.issueId);
-      if (pure && !keepPure) continue;
-      if (pure && item.workOrderId && (orderIds.has(item.workOrderId) || exceptionIds.has(item.workOrderId))) continue;
-      if (pure && item.workOrderId) exceptionIds.add(item.workOrderId);
+      if (item.workOrderId && !item.issueId) {
+        const owner = item.workOrderOwnerDepartmentId ?? read.departmentId;
+        if (!read.orderFailed || !failedOwners.has(owner) || orderIds.has(item.workOrderId)) continue;
+      }
+      const key = assetExceptionSourceId(item);
+      if (exceptionIds.has(key)) continue;
+      exceptionIds.add(key);
       exceptions.push(item);
     }
   }
   const ownerTotal = departments.reduce((sum, read) => sum + (read.orderOk && read.ownerCount != null ? read.ownerCount : 0), 0);
-  const uncovered = new Set<string>(countedIds);
-  for (const id of exceptionIds) {
-    if (!orderIds.has(id)) uncovered.add(id);
-  }
-  const openCount = ownerTotal + uncovered.size + exceptions.filter((item) => item.issueId).length;
+  const openCount = ownerTotal + countedIds.size + exceptions.length;
   return presentMaintenance({ exceptions, orders, openCount, incomplete: failed });
 }
 
@@ -403,6 +404,8 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   let callOffReadFailed = false;
   let maintenanceReadFailed = false;
   const repairCandidates: { id: string; item: DashboardAttentionItem | null; verified: boolean; suppress: boolean }[] = [];
+  const selectedOwners = new Set(facts.departmentIds.filter((id) => departmentContribution(viewer, id) === "detail"));
+  const ownerReads = new Map<string, "ok" | "denied" | "failed">();
   await Promise.all(
     facts.departmentIds.map(async (departmentId) => {
       const capability = capabilities.get(departmentId);
@@ -435,6 +438,7 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
       );
       const access = departmentContribution(viewer, departmentId);
       if (access !== "none") {
+        if (access === "detail") ownerReads.set(departmentId, orderResult.ok ? "ok" : orderResult.denied ? "denied" : "failed");
         if (!orderResult.ok && !orderResult.denied) maintenanceReadFailed = true;
         if (!exceptionResult.ok && !exceptionResult.denied) maintenanceReadFailed = true;
         if (exceptionResult.ok) {
@@ -448,7 +452,7 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
             const visible = listed.rows.filter((order) => repairOwnedBy(departmentId, order) || order.workOrder.requestingDepartmentId === departmentId);
             const execution = visible.filter((order) => {
               const ownerId = order.workOrder.responsibleDepartmentId;
-              return !ownerId || departmentContribution(viewer, ownerId) === "detail";
+              return !ownerId || selectedOwners.has(ownerId);
             });
             const alerts = attentionFromWorkOrders({
               departmentId,
@@ -464,7 +468,7 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
             }
             for (const order of visible) {
               const ownerId = order.workOrder.responsibleDepartmentId;
-              if (!ownerId || ownerId === departmentId || departmentContribution(viewer, ownerId) !== "none") continue;
+              if (!ownerId || selectedOwners.has(ownerId) || departmentContribution(viewer, ownerId) === "summary") continue;
               const workOrder = order.workOrder;
               repairCandidates.push({
                 id: `maintenance:work_order:${workOrder.id}`,
@@ -527,6 +531,10 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   );
   const repairs = new Map<string, { item: DashboardAttentionItem | null; verified: boolean; suppress: boolean }>();
   for (const candidate of repairCandidates) {
+    // All department reads have finished. A requester can corroborate a failed owner
+    // read only when that owner was selected and allowed to contribute detail.
+    const ownerRead = candidate.item && ownerReads.get(candidate.item.departmentId);
+    if (ownerRead === "denied" || (!candidate.verified && ownerRead !== "failed")) continue;
     const current = repairs.get(candidate.id);
     const candidateWins = !current
       || (candidate.verified && !current.verified)

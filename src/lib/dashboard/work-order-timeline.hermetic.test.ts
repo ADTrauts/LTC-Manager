@@ -553,6 +553,122 @@ test("a failed read does not count the same repair twice, and the owner count ig
   assert.match(glance.state === "ready" ? glance.model.lines.find((line) => line.id === "dietary")?.detail ?? "" : "", /\b80 open repairs\b/);
 });
 
+test("a selected requester keeps status without counting a different department's repair", async () => {
+  for (const departmentAccess of [{ plant: "VIEW", dietary: "MANAGE" }, { dietary: "MANAGE" }]) {
+    const input = {
+      viewer: viewer({
+        scope: { kind: "DEPARTMENT", departmentId: "dietary" },
+        scopeDepartmentIds: Object.keys(departmentAccess),
+        departmentAccess,
+      }),
+      size: "M" as const,
+      facts: facts({
+        departmentIds: ["dietary"],
+        workOrders: async () => [order({ assetId: null })],
+      }),
+    };
+    const [card, attention] = await Promise.all([loadMaintenance(input), loadAttention(input)]);
+    assert.equal(card.state, "quiet");
+    const rows = attention.attention?.filter((item) => item.href === "/repairs/wo");
+    assert.deepEqual(rows?.map((item) => [item.departmentId, item.severity]), [["dietary", "watch"]]);
+  }
+});
+
+test("a denied owner read cannot be recovered as a detail link from the requester", async () => {
+  for (const access of ["SUMMARY", "VIEW"]) {
+    const input = {
+      viewer: viewer({
+        scope: { kind: "FACILITY" },
+        scopeDepartmentIds: ["plant", "dietary"],
+        departmentAccess: { plant: access, dietary: "VIEW" },
+      }),
+      size: "M" as const,
+      facts: facts({
+        departmentIds: ["plant", "dietary"],
+        workOrders: async (id: string) => {
+          if (id === "plant") throw Object.assign(new Error("denied"), { authorizationDenied: true });
+          return [order({ assetId: null })];
+        },
+      }),
+    };
+    const [card, attention] = await Promise.all([loadMaintenance(input), loadAttention(input)]);
+    assert.equal(card.state, "quiet", access);
+    assert.doesNotMatch(JSON.stringify([card, attention]), /Repair cooler|R-7|\/repairs\/wo/, access);
+  }
+});
+
+test("standalone equipment counts once with and without an independent repair", async () => {
+  const outage = {
+    group: "Equipment",
+    status: "Out of service · COOL-1",
+    temporal: "Late",
+    unitId: "unit-2c",
+    unitName: "2C",
+    sourceHref: "/assets/eq",
+    availableActions: [],
+    sortRank: 475,
+    assetId: "eq",
+  };
+  for (const orders of [[], [order({ assetId: null })]]) {
+    const input = {
+      viewer: viewer(),
+      size: "M" as const,
+      facts: facts({ assetExceptions: async () => [outage, { ...outage }], workOrders: async () => orders }),
+    };
+    const card = await loadMaintenance(input);
+    assert.equal(card.state, "ready");
+    if (card.state !== "ready") throw new Error("Expected the equipment outage on the card");
+    assert.equal(card.model.metrics.find((metric) => metric.label === "Open")?.value, 1 + orders.length);
+    assert.equal(card.model.lines.filter((line) => line.href === "/assets/eq").length, 1);
+    const attention = await loadAttention(input);
+    assert.ok(attention.attention?.some((item) => item.href === "/assets/eq" && item.severity === "act_now"));
+  }
+});
+
+test("the only surviving repair exception belongs to its selected owner after a read failure", async () => {
+  for (const plant of ["VIEW", "SUMMARY"]) {
+    const input = {
+      viewer: viewer({
+        scope: { kind: "FACILITY" },
+        scopeDepartmentIds: ["plant", "dietary"],
+        departmentAccess: { plant, dietary: "MANAGE" },
+      }),
+      size: "M" as const,
+      facts: facts({
+        departmentIds: ["plant", "dietary"],
+        workOrders: async () => { throw new Error("temporary read error"); },
+        assetExceptions: async (id: string) => {
+          if (id === "plant") throw new Error("temporary read error");
+          return [{
+            group: "Asset",
+            status: "Assigned · R-7",
+            temporal: "NotConfirmed",
+            unitId: "unit-2c",
+            unitName: "2C",
+            sourceHref: "/repairs/wo",
+            availableActions: [],
+            sortRank: 492,
+            workOrderId: "wo",
+            workOrderOwnerDepartmentId: "plant",
+          }];
+        },
+      }),
+    };
+    const [card, attention] = await Promise.all([loadMaintenance(input), loadAttention(input)]);
+    if (plant === "SUMMARY") {
+      assert.doesNotMatch(JSON.stringify([card, attention]), /R-7|\/repairs\/wo/);
+      continue;
+    }
+    for (const result of [card, attention]) {
+      assert.equal(result.state, "ready");
+      if (result.state !== "ready") throw new Error("Expected partial results");
+      assert.equal(result.model.lines.filter((line) => line.href === "/repairs/wo").length, 1);
+      assert.ok(result.model.lines.some((line) => line.id === "maintenance-incomplete"));
+    }
+    assert.equal(attention.attention?.find((row) => row.href === "/repairs/wo")?.departmentId, "plant");
+  }
+});
+
 test("the open queue is shared by the responsible department and does not grant a second identity", () => {
   const where = workOrderQueueWhere({ facilityId: "facility", departmentId: DEPARTMENT });
   assert.deepEqual(where.OR, [

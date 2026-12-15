@@ -465,6 +465,29 @@ test("a room chooses one next action, and a mismatched device does not name the 
     timezone: ZONE,
   });
   assert.equal(empty.next, null);
+  // Before the assignment starts, only work already due can outrank the transition.
+  for (const minutes of [22, -2]) {
+    const flow = composeEmployeeRuntimeFlow({
+      ...base,
+      currentAssignment: null,
+      upcomingAssignment: {
+        ...assignment,
+        status: "PLANNED",
+        startsAt: new Date(+NOW + 10 * 60_000),
+        endsAt: new Date(+NOW + 60 * 60_000),
+      },
+      workOrders: [{ ...local, dueAt: new Date(+NOW + minutes * 60_000) }],
+    });
+    const room = presentEmployeeRuntimeExperience({
+      flow,
+      grain: "space",
+      spaceId: "2C",
+      landingUnitId: "u",
+      timezone: ZONE,
+    });
+    assert.equal(room.next?.label, minutes > 0 ? "Next assignment: Plant" : "2C cooler");
+    assert.equal(room.next?.href, minutes > 0 ? null : "/repairs/cooler-C");
+  }
   const record = resolveRoomNextAction({
     items: [
       {
@@ -492,6 +515,7 @@ test("a room chooses one next action, and a mismatched device does not name the 
     ],
     spaceId: "2C",
     currentAssignment: assignment,
+    upcomingAssignment: null,
     locationNext: null,
     evaluatedAt: NOW,
   });

@@ -474,6 +474,7 @@ function selectedNext(
       items: flow.items,
       spaceId,
       currentAssignment: flow.currentAssignment,
+      upcomingAssignment: flow.upcomingAssignment,
       locationNext: flow.locationNext,
       evaluatedAt: flow.evaluatedAt ?? null,
     });
