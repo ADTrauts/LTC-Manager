@@ -133,6 +133,10 @@ export type EmployeeRuntimeNextAction = {
 export type EmployeeRuntimeLocationNext = {
   /** Dated Key Point source, when the next event comes from a Key Point. */
   keyPointSourceId?: string;
+  /** Owner kind of the location event, when it is a Key Point or a Record. */
+  ownerKind?: "OPERATING_RHYTHM_KEY_POINT" | "RECORD_REQUIREMENT";
+  /** The owner's occurrence key. Exact; not derived from the room id. */
+  sourceId?: string;
   spaceId: string;
   label: string;
   at: Date;

@@ -56,7 +56,7 @@ One Record requirement is the dated key from `logs-architecture/requirement-key.
 
 The projection reads the owner's product state, review flag, and window instants. It does not calculate a second deadline. `COMPLETED` and `COMPLETED_WITH_EXCEPTION` close employee execution. `NEEDS_REVIEW` keeps the supervisor flag and still closes the slot. A different requirement key remains its own follow-up. Forecast and historical modes do not accept completion. A missing instant stays missing.
 
-Dashboard attention merges the location fact and the Run requirement by that key. The known window end is kept, and the row is counted once inside the authorized department.
+Dashboard attention merges the location fact and the Run requirement by that key. The known window end stays on the one location row, and the row is counted once inside the authorized department. A team view reads the selected rooms. An empty room set reads none. The department view still includes a target that is not a room. A future Record stays read-only when the location fact is the only event.
 
 ## Boundaries
 

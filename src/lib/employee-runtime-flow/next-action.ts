@@ -144,12 +144,13 @@ function resolveFromItems(input: {
 
   if (input.locationNext) {
     // A room event can supply context even when the employee has nothing to do.
-    const pointId = input.locationNext.keyPointSourceId;
-    if (pointId) {
-      const point = input.items.find(
-        (item) => item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.ownerId === pointId,
-      );
-      if (point && !isActionableItem(point, evaluatedAt)) return none();
+    const ownerKind =
+      input.locationNext.ownerKind ??
+      (input.locationNext.keyPointSourceId ? "OPERATING_RHYTHM_KEY_POINT" : undefined);
+    const sourceId = input.locationNext.sourceId ?? input.locationNext.keyPointSourceId;
+    if (ownerKind && sourceId) {
+      const match = input.items.find((item) => item.ownerKind === ownerKind && item.ownerId === sourceId);
+      if (match && !isActionableItem(match, evaluatedAt)) return none();
     }
     return {
       kind: "location_next",

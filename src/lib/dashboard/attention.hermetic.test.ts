@@ -378,6 +378,76 @@ test("merge: duplicates collapse, location-bound coverage and Records fold into 
   assert.equal(merged.find((row) => row.id === "location:a")!.title, "Room A");
 });
 
+test("merge keeps the earliest same-urgency deadline on the location row", () => {
+  const location = item({
+    id: "location:2c",
+    locationId: "2c",
+    severity: "act_now",
+    title: "2C",
+    href: "/unit/u?space=2c",
+  });
+  const later = item({
+    id: "records:later",
+    source: "records",
+    locationId: "2c",
+    severity: "act_now",
+    dueAt: "2026-12-14T17:00:00.000Z",
+    title: "Food Temperature",
+    href: "/staffing/logs/open?room=2c",
+  });
+  const earlier = item({
+    id: "records:earlier",
+    source: "records",
+    locationId: "2c",
+    severity: "act_now",
+    dueAt: "2026-12-14T16:30:00.000Z",
+    title: "Food Temperature",
+    href: "/staffing/logs/open?room=2c",
+  });
+  const undated = item({
+    id: "records:undated",
+    source: "records",
+    locationId: "2c",
+    severity: "act_now",
+    title: "Undated",
+  });
+  const otherUrgency = item({
+    id: "records:soon",
+    source: "records",
+    locationId: "2c",
+    severity: "due_soon",
+    dueAt: "2026-12-14T15:00:00.000Z",
+    title: "Sooner but not overdue",
+  });
+  const otherPlace = item({
+    id: "maintenance:cooler",
+    source: "maintenance",
+    locationId: "2c",
+    severity: "act_now",
+    title: "Cooler",
+    href: "/repairs/1",
+  });
+  const otherDepartment = item({
+    id: "records:nursing",
+    source: "records",
+    departmentId: EVS,
+    locationId: "2c",
+    severity: "act_now",
+    dueAt: "2026-12-14T12:00:00.000Z",
+    title: "Other department",
+  });
+  const merged = mergeAttentionItems([later, undated, otherUrgency, otherPlace, otherDepartment], [location, earlier]);
+  const room = merged.find((row) => row.id === "location:2c");
+  assert.ok(room);
+  assert.equal(room.dueAt, "2026-12-14T16:30:00.000Z");
+  assert.equal(room.severity, "act_now");
+  assert.equal(room.href, "/unit/u?space=2c");
+  assert.equal(merged.some((row) => row.id.startsWith("records:") && row.departmentId === FN && row.locationId === "2c"), false);
+  assert.equal(merged.find((row) => row.id === "maintenance:cooler")!.dueAt, null);
+  assert.equal(merged.find((row) => row.id === "records:nursing")!.dueAt, "2026-12-14T12:00:00.000Z");
+  assert.equal(location.dueAt, null);
+});
+
 test("scope: items outside the viewer's Departments or behind a closed route are dropped", () => {
   const viewer = {
     scopeDepartmentIds: [FN],

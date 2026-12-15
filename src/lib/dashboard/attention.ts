@@ -61,25 +61,49 @@ export function compareAttentionItems(a: DashboardAttentionItem, b: DashboardAtt
 /** A location roll-up already stands for the coverage gaps and Records at that location. */
 const FOLDED_INTO_LOCATION: ReadonlySet<DashboardAttentionSource> = new Set(["coverage", "records"]);
 
-/** Merges mapper outputs: repeated ids collapse, location-bound duplicates fold into their location, then sort. */
+function placeKey(item: DashboardAttentionItem): string | null {
+  if (!item.locationId) return null;
+  return `${item.departmentId}:${item.locationId}`;
+}
+
+/**
+ * Merges mapper outputs. Repeated ids collapse. Coverage and Records at a
+ * location fold into that location's row. The earliest known deadline of the
+ * same department, location, and urgency stays on that one row.
+ */
 export function mergeAttentionItems(
   ...lists: readonly (readonly DashboardAttentionItem[])[]
 ): DashboardAttentionItem[] {
   const byId = new Map<string, DashboardAttentionItem>();
   for (const list of lists) {
     for (const item of list) {
-      if (!byId.has(item.id)) byId.set(item.id, item);
+      if (!byId.has(item.id)) byId.set(item.id, { ...item });
     }
   }
   const items = [...byId.values()];
-  const rolledUp = new Set(
-    items.filter((item) => item.source === "location" && item.locationId).map((item) => item.locationId),
-  );
-  return items
-    .filter(
-      (item) => !(FOLDED_INTO_LOCATION.has(item.source) && item.locationId && rolledUp.has(item.locationId)),
-    )
-    .sort(compareAttentionItems);
+  const locationByPlace = new Map<string, DashboardAttentionItem>();
+  for (const item of items) {
+    if (item.source !== "location") continue;
+    const key = placeKey(item);
+    if (key) locationByPlace.set(key, item);
+  }
+  const kept: DashboardAttentionItem[] = [];
+  for (const item of items) {
+    const key = placeKey(item);
+    const location = key ? locationByPlace.get(key) : undefined;
+    if (FOLDED_INTO_LOCATION.has(item.source) && location) {
+      if (
+        item.severity === location.severity &&
+        item.dueAt &&
+        (location.dueAt === null || item.dueAt < location.dueAt)
+      ) {
+        location.dueAt = item.dueAt;
+      }
+      continue;
+    }
+    kept.push(item);
+  }
+  return kept.sort(compareAttentionItems);
 }
 
 /** Keeps items for Departments in the viewer's scope whose link the viewer can open. */

@@ -273,6 +273,7 @@ export function createDashboardFactPack(
           facilityId,
           departmentId,
           now,
+          ...spaceScopeFor(departmentId),
         });
         return loaded.requirements;
       }),

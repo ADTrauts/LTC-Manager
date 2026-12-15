@@ -44,7 +44,18 @@ type RunLogLoadCommon = {
   client: Db;
   facilityId: string;
   now?: Date;
+  /**
+   * Team room ids. Omitted means the whole department, including targets that
+   * are not a room. An empty set matches no space id, so room Records stay out.
+   * A target without a space id remains on that unfiltered department read.
+   */
+  spaceIdFilter?: ReadonlySet<string>;
 };
+
+function spaceTargetWhere(spaceIdFilter: ReadonlySet<string> | undefined) {
+  if (!spaceIdFilter) return {};
+  return { spaceId: { in: [...spaceIdFilter] } };
+}
 
 /**
  * Internal callers may pass `departmentId: null` for All Departments.
@@ -93,6 +104,7 @@ export async function loadFacilityRunLogRequirements(
       status: { not: "RETIRED" },
       effectiveFrom: { lte: todayDate },
       OR: [{ effectiveTo: null }, { effectiveTo: { gte: todayDate } }],
+      ...spaceTargetWhere(input.spaceIdFilter),
     },
     include: {
       dailyWindows: { orderBy: { displaySequence: "asc" } },
@@ -278,6 +290,7 @@ export async function loadFacilityRunLogRequirements(
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
       status: { not: "RETIRED" },
       effectiveFrom: { gt: todayDate },
+      ...spaceTargetWhere(input.spaceIdFilter),
     },
     orderBy: { effectiveFrom: "asc" },
     take: 24,

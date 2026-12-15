@@ -1,10 +1,11 @@
 /**
  * Signed-in Record on the shared Timeline.
- * Runs after the 17-room Lunch spec in this directory so Second side is the
- * remaining Key Point. The Pass/Needs-attention form saves
- * COMPLETED_WITH_CORRECTIVE_ACTION. NEEDS_REVIEW is then owner-seeded on that
- * same row because the form requires corrective text and will not submit the
- * review status.
+ * The fixture records the assigned room's Lunch start when that actual is
+ * missing, so this spec does not depend on the Lunch spec having saved it.
+ * The form saves COMPLETED_WITH_CORRECTIVE_ACTION. NEEDS_REVIEW is then
+ * owner-seeded on that same row because the form requires corrective text.
+ * Reopening the Start URL checks navigation. One saved row on a repeated
+ * command is the cooler submission test in phase-1-cooler-e2e.test.ts.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -12,6 +13,8 @@ import { join } from "node:path";
 
 import { expect, test, chromium, type BrowserContext, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
+
+import { requireBoundVerificationDatabase } from "../../scripts/verify/lib/timeline-records-guard.mjs";
 
 type TimelineLunch = {
   facilityId: string;
@@ -110,9 +113,8 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
   test.setTimeout(180_000);
   const fx = loadFixtures().timelineLunch;
   const accounts = loadFixtures();
-  const db = new PrismaClient({
-    datasources: { db: { url: process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL } },
-  });
+  const databaseUrl = requireBoundVerificationDatabase();
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   const staff = await openPersistent("timeline-record-staff");
   const supervisor = await openPersistent("timeline-record-supervisor");
   const manager = await openPersistent("timeline-record-manager");
@@ -127,6 +129,12 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
       description: `attachment ${prepared.attachmentId} created=${prepared.created}`,
     });
 
+    const savedWhere = {
+      facilityId: fx.facilityId,
+      logAttachmentId: prepared.attachmentId,
+    };
+    let saved = await db.operationalEvidenceRecord.findFirst({ where: savedWhere });
+
     await loginPassword(staff.page, accounts.adminEmail);
     await bindDevice(staff.page, fx.unitId);
     const deviceCookies = (await staff.context.cookies()).filter(
@@ -139,37 +147,43 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     const spaceUrl = `/unit/${fx.unitId}?space=${fx.assignedSpaceId}`;
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
     const next = staff.page.getByTestId("employee-runtime-next");
-    await expect(next.locator("p").first()).toHaveText("Food Temperature", { timeout: 30_000 });
-    const start = next.getByRole("link", { name: "Start" });
-    const startHref = await start.getAttribute("href");
-    expect(startHref).toContain("/staffing/logs/open");
-    expect(startHref).toContain(`attachmentId=${prepared.attachmentId}`);
-    await start.click();
-    await expect(staff.page.getByTestId("canonical-log-entry-form")).toBeVisible();
-    await staff.page.getByLabel(/Food item/).fill("Soup");
-    await staff.page.getByLabel(/^Temperature/).fill("165");
-    await staff.page.getByRole("button", { name: "Needs attention" }).click();
-    await staff.page.locator("#corrective-action").fill("Reheated the soup and rechecked it.");
-    await staff.page.getByTestId("submit-log").click();
-    await staff.page.waitForURL(/\/staffing\/logs\/records\//, { timeout: 30_000 });
 
-    const savedWhere = {
-      facilityId: fx.facilityId,
-      logAttachmentId: prepared.attachmentId,
-    };
-    expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(1);
-    const saved = await db.operationalEvidenceRecord.findFirstOrThrow({ where: savedWhere });
-    expect(saved.status).toBe("COMPLETED_WITH_CORRECTIVE_ACTION");
-    info.annotations.push({
-      type: "ui-save",
-      description: `record ${saved.id} status ${saved.status} via the employee form`,
-    });
+    if (!saved) {
+      await expect(next.locator("p").first()).toHaveText("Food Temperature", { timeout: 30_000 });
+      const start = next.getByRole("link", { name: "Start" });
+      const startHref = await start.getAttribute("href");
+      expect(startHref).toContain("/staffing/logs/open");
+      expect(startHref).toContain(`attachmentId=${prepared.attachmentId}`);
+      await start.click();
+      await expect(staff.page.getByTestId("canonical-log-entry-form")).toBeVisible();
+      await staff.page.getByLabel(/Food item/).fill("Soup");
+      await staff.page.getByLabel(/^Temperature/).fill("165");
+      await staff.page.getByRole("button", { name: "Needs attention" }).click();
+      await staff.page.locator("#corrective-action").fill("Reheated the soup and rechecked it.");
+      await staff.page.getByTestId("submit-log").click();
+      await staff.page.waitForURL(/\/staffing\/logs\/records\//, { timeout: 30_000 });
 
-    await staff.page.goto(startHref!, { waitUntil: "domcontentloaded" });
-    await expect(staff.page).toHaveURL(new RegExp(`/staffing/logs/records/${saved.id}`));
-    expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(1);
+      expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(1);
+      saved = await db.operationalEvidenceRecord.findFirstOrThrow({ where: savedWhere });
+      expect(saved.status).toBe("COMPLETED_WITH_CORRECTIVE_ACTION");
+      info.annotations.push({
+        type: "ui-save",
+        description: `record ${saved.id} status ${saved.status} via the employee form`,
+      });
 
-    await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
+      await staff.page.goto(startHref!, { waitUntil: "domcontentloaded" });
+      await expect(staff.page).toHaveURL(new RegExp(`/staffing/logs/records/${saved.id}`));
+      info.annotations.push({
+        type: "navigation",
+        description: "reopening Start lands on the saved record; duplicate rejection is phase-1-cooler-e2e",
+      });
+      await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
+    } else {
+      info.annotations.push({
+        type: "retry",
+        description: `reused record ${saved.id} status ${saved.status}; the form was not submitted again`,
+      });
+    }
     await expect(next.locator("p").first()).toHaveText("Second side");
     const food = staff.page.getByTestId("employee-runtime-evidence-item").filter({ hasText: "Food Temperature" });
     await expect(food.getByRole("link", { name: "View" })).toHaveAttribute(
@@ -178,14 +192,18 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     );
     await expect(food.getByRole("link", { name: "Start" })).toHaveCount(0);
 
-    await db.operationalEvidenceRecord.update({
-      where: { id: saved.id },
-      data: { status: "NEEDS_REVIEW" },
-    });
-    info.annotations.push({
-      type: "owner-seed",
-      description: `record ${saved.id} status set to NEEDS_REVIEW after the form save`,
-    });
+    if (saved.status === "COMPLETED_WITH_CORRECTIVE_ACTION") {
+      await db.operationalEvidenceRecord.update({
+        where: { id: saved.id },
+        data: { status: "NEEDS_REVIEW" },
+      });
+      info.annotations.push({
+        type: "owner-seed",
+        description: `record ${saved.id} status set to NEEDS_REVIEW after the form save`,
+      });
+    } else {
+      expect(saved.status).toBe("NEEDS_REVIEW");
+    }
     await staff.page.reload({ waitUntil: "domcontentloaded" });
     await expect(next.locator("p").first()).toHaveText("Second side");
     await expect(food.getByRole("link", { name: "View" })).toBeVisible();

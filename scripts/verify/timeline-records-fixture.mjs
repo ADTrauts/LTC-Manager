@@ -9,29 +9,80 @@ import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { tsImport } from "tsx/esm/api";
 
-import { assertDisposableDatabaseUrl } from "./lib/database-target.mjs";
+import { overdueWindowClocks, requireBoundVerificationDatabase } from "./lib/timeline-records-guard.mjs";
 
-function clock(totalMinutes) {
-  const minutes = ((totalMinutes % 1440) + 1440) % 1440;
-  const hour = Math.floor(minutes / 60);
-  const minute = minutes % 60;
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
-function localMinutes(timeZone, now) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const hour = Number(parts.find((part) => part.type === "hour")?.value);
-  const minute = Number(parts.find((part) => part.type === "minute")?.value);
-  return hour * 60 + minute;
+async function ensureAssignedLunchRecorded(db, input) {
+  const { facilityLocalDateToServiceDate } = await tsImport(
+    "../../src/lib/operational-time/service-date.ts",
+    import.meta.url,
+  );
+  const serviceDate = facilityLocalDateToServiceDate(input.serviceDateKey);
+  const cycle = await db.departmentOperationalCycle.findFirst({
+    where: {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      stableKey: "timeline_lunch_start",
+    },
+    select: { id: true, stableKey: true, version: true },
+  });
+  if (!cycle) throw new Error("Lunch start was not prepared for the assigned room");
+  const expectation = await db.operationalCycleKeyTimeDayExpectation.findFirst({
+    where: {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      serviceDate,
+      cycleId: cycle.id,
+      spaceId: input.spaceId,
+    },
+    select: { id: true, completedAt: true },
+  });
+  if (!expectation) throw new Error("Lunch start expectation is missing for the assigned room");
+  if (expectation.completedAt) return;
+  const existingActual = await db.operationalCycleKeyPointActual.findFirst({
+    where: { cycleId: cycle.id, spaceId: input.spaceId, serviceDate },
+    select: { id: true, actualLocal: true, actorUserId: true },
+  });
+  if (existingActual) {
+    await db.operationalCycleKeyTimeDayExpectation.update({
+      where: { id: expectation.id },
+      data: {
+        actualDueLocal: existingActual.actualLocal,
+        completedAt: new Date(),
+        completedByUserId: existingActual.actorUserId,
+      },
+    });
+    return;
+  }
+  const sample = await db.operationalCycleKeyPointActual.findFirst({
+    where: { facilityId: input.facilityId },
+    select: { actorUserId: true, actualLocal: true },
+  });
+  if (!sample?.actorUserId) throw new Error("Lunch start has no recorded room to copy an actor from");
+  await db.operationalCycleKeyPointActual.create({
+    data: {
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      serviceDate,
+      cycleId: cycle.id,
+      cycleStableKey: cycle.stableKey,
+      cycleVersion: cycle.version,
+      spaceId: input.spaceId,
+      actualLocal: sample.actualLocal,
+      actorUserId: sample.actorUserId,
+    },
+  });
+  await db.operationalCycleKeyTimeDayExpectation.update({
+    where: { id: expectation.id },
+    data: {
+      actualDueLocal: sample.actualLocal,
+      completedAt: new Date(),
+      completedByUserId: sample.actorUserId,
+    },
+  });
 }
 
 export async function prepareTimelineFoodTemperature(db, input) {
-  assertDisposableDatabaseUrl(process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL);
+  requireBoundVerificationDatabase();
   process.env.CANONICAL_LOGS_ENABLED = "true";
   const { upsertPublishedCatalogSeeds } = await tsImport(
     "../../src/lib/canonical-logs/catalog-seed.ts",
@@ -50,6 +101,7 @@ export async function prepareTimelineFoodTemperature(db, input) {
   if (!catalog) throw new Error("Food Temperature catalog was not published");
 
   const stableKey = "timeline-food-temp";
+  await ensureAssignedLunchRecorded(db, input);
   const existing = await db.logAttachment.findFirst({
     where: { facilityId: input.facilityId, stableKey },
     select: { id: true },
@@ -60,15 +112,48 @@ export async function prepareTimelineFoodTemperature(db, input) {
     where: { id: input.facilityId },
     select: { timezone: true },
   });
+  const timeZone = facility.timezone || "America/New_York";
   const now = new Date();
-  const minutes = localMinutes(facility.timezone || "America/New_York", now);
+  const clocks = overdueWindowClocks(timeZone, now);
+  const { resolveLogRequirementsForAttachment } = await tsImport(
+    "../../src/lib/canonical-logs/resolve-log-requirements.ts",
+    import.meta.url,
+  );
+  const [preview] = resolveLogRequirementsForAttachment({
+    attachment: {
+      id: "preview",
+      stableKey: "timeline-food-temp",
+      catalogStableKey: "food_temperature_log",
+      catalogVersion: 1,
+      status: "ACTIVE",
+      facilityId: input.facilityId,
+      departmentId: input.departmentId,
+      effectiveFrom: new Date(`${input.serviceDateKey}T00:00:00.000Z`),
+      effectiveTo: null,
+      timingMode: "DAILY_WINDOWS",
+      targetKind: "SPACE",
+      spaceId: input.spaceId,
+      allowAdHoc: false,
+      cycleSelections: [],
+      dailyWindows: [{ label: "Lunch", startLocal: clocks.startLocal, endLocal: clocks.endLocal, displaySequence: 1 }],
+      catalogDefinition: { id: catalog.id, status: "PUBLISHED", name: "Food Temperature", fields: [{ fieldType: "TEMPERATURE" }] },
+    },
+    operationalDateKey: input.serviceDateKey,
+    now,
+    facilityTimezone: timeZone,
+    publishedCycles: [],
+    existingRecords: [],
+  });
+  if (preview?.productState !== "OVERDUE") {
+    throw new Error(`Food Temperature window ${clocks.startLocal}-${clocks.endLocal} resolved as ${preview?.productState ?? "missing"}, not overdue`);
+  }
   const attachment = await createLogAttachment(db, {
     facilityId: input.facilityId,
     departmentId: input.departmentId,
     catalogDefinitionId: catalog.id,
     target: { kind: "SPACE", spaceId: input.spaceId },
     timingMode: "DAILY_WINDOWS",
-    dailyWindows: [{ label: "Lunch", startLocal: clock(minutes - 80), endLocal: clock(minutes - 20) }],
+    dailyWindows: [{ label: "Lunch", startLocal: clocks.startLocal, endLocal: clocks.endLocal }],
     effectiveFromKey: input.serviceDateKey,
     stableKey,
     localDisplayLabel: "Food Temperature",
@@ -83,7 +168,8 @@ if (isDirectRun) {
   const fixturePath = process.env.DIETARY_PILOT_FIXTURE_PATH;
   if (!fixturePath) throw new Error("DIETARY_PILOT_FIXTURE_PATH is required");
   const lunch = JSON.parse(readFileSync(fixturePath, "utf8")).timelineLunch;
-  const db = new PrismaClient();
+  const url = requireBoundVerificationDatabase();
+  const db = new PrismaClient({ datasources: { db: { url } } });
   try {
     const prepared = await prepareTimelineFoodTemperature(db, {
       facilityId: lunch.facilityId,
