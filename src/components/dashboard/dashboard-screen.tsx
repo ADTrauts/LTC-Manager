@@ -169,7 +169,7 @@ async function loadCardView({
   const shownMetrics =
     eligible.form === "summary" || size !== "S" ? metrics : knownMetrics.length > 0 ? knownMetrics : metrics.slice(0, 1);
   const availabilityLine = (item: DashboardReadyModel["lines"][number]) =>
-    /incomplete|unavailable|partial/i.test(`${item.id} ${item.title} ${item.detail ?? ""}`);
+    item.id === "call-offs-incomplete" || item.id === "coverage-incomplete";
   const criticalLines = lines.filter(availabilityLine);
   const ordinaryLines = lines.filter((item) => !availabilityLine(item));
   const keptLines = ordinaryLines.slice(0, lineLimit(size));

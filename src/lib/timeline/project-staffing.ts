@@ -1,4 +1,4 @@
-import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
+import { coverageNeedOccurrenceKey } from "@/lib/scheduling/coverage-episodes/decide";
 
 import type { TimelineEntry, TimelineMode } from "./types";
 
@@ -11,42 +11,7 @@ const COVERAGE_STATUS_LABEL: Record<string, string> = {
   NOT_APPLICABLE: "Not applicable",
 };
 
-/**
- * The episode grain when a cycle and room are known.
- * A need without a cycle keeps a separate key and does not invent an episode.
- */
-export function coverageNeedOccurrenceKey(input: {
-  facilityId: string;
-  serviceDate: string;
-  departmentId: string;
-  spaceId: string | null;
-  unitId: string | null;
-  roleKey: string;
-  cycleStableKey: string | null;
-}): { occurrenceKey: string; episode: boolean } {
-  if (input.cycleStableKey && input.spaceId) {
-    return {
-      episode: true,
-      occurrenceKey: coverageGrainKey({
-        facilityId: input.facilityId,
-        serviceDate: input.serviceDate,
-        departmentId: input.departmentId,
-        spaceId: input.spaceId,
-        responsibility: input.roleKey,
-        cycleStableKey: input.cycleStableKey,
-      }),
-    };
-  }
-  const place = input.spaceId
-    ? `space:${input.spaceId}`
-    : input.unitId
-      ? `unit:${input.unitId}`
-      : "unplaced";
-  return {
-    episode: false,
-    occurrenceKey: `coverage-need:${input.serviceDate}:${input.departmentId}:${place}:${input.roleKey}:no-cycle`,
-  };
-}
+export { coverageNeedOccurrenceKey };
 
 export function assignmentOccurrenceKey(serviceDate: string, assignmentId: string): string {
   return `assignment:${serviceDate}:${assignmentId}`;

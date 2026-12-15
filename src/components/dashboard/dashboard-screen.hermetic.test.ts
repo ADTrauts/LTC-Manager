@@ -58,7 +58,7 @@ test("a small Dashboard card keeps the known issue and the incomplete warning", 
           employeeName: "A Pilot",
           templateKey: "call-off",
           templateLabel: "Call-off",
-          reason: "Call-off",
+          reason: "Childcare unavailable",
           reasonDetails: null,
           oldUnitId: null,
           oldUnitName: null,
@@ -90,6 +90,11 @@ test("a small Dashboard card keeps the known issue and the incomplete warning", 
       const shown = JSON.stringify(result.state === "ready" ? [result.metrics, result.lines] : result.message);
       assert.match(shown, /partial|unavailable|incomplete/i);
       assert.match(shown, id === "coverage" ? /floor/i : /Recorded|A Pilot/);
+      if (id === "call_offs") {
+        assert.ok(result.lines.some(line => /incomplete/i.test(line.title)));
+        if (size === "S") assert.doesNotMatch(shown, /A Pilot|Childcare unavailable/);
+        else assert.match(shown, /Childcare unavailable/);
+      }
     }
   }
 });

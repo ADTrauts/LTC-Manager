@@ -454,3 +454,39 @@ it("makes the assignment board use the same overlapping need", async () => {
   assert.deepEqual(forward.rows, [[1, 2, "AT_RISK"]]);
   assert.deepEqual(forward.counts, [0, 1, 0]);
 });
+
+it("keeps separate periods and untimed needs on a directly responsible Unit with no child rooms", async () => {
+  const target = { spaceId: null, unitId: "unit-1", roleKey: "SERVER", requiredCount: 1 };
+  const timed = need({ ...target, id: "timed", applicableOperationalCycleStableKeys: ["breakfast", "lunch"] });
+  const untimed = need({ ...target, id: "untimed", applicableOperationalCycleStableKeys: [] });
+  const duplicate = need({ ...target, id: "second-breakfast", applicableOperationalCycleStableKeys: ["breakfast"] });
+  const person = assignment({ id: "oa", employeeId: "A", coveredSpaceIds: [] });
+  const later = { startsAt: new Date("2026-03-15T16:00Z"), endsAt: new Date("2026-03-15T18:00Z") };
+  for (const items of [[timed, untimed, duplicate], [duplicate, untimed, timed]]) {
+    const expectations = resolveCoverageExpectationsForLocation({
+      items, context: { departmentId: "dietary", spaceId: null, unitId: "unit-1" }, cycles,
+    });
+    for (const filled of [false, true]) {
+      const summary = await buildDietaryCoverageSummary({} as never, {
+        facilityId: "f", departmentId: "dietary", serviceDateKey: "2026-03-15", planStatus: "CONFIRMED",
+        assignments: filled ? [{ ...person, unitName: "Unit" }] : [],
+        scheduledEmployeeIds: [], assignedEmployeeIds: filled ? ["A"] : [], callOffEmployeeIds: [],
+        day: {
+          templates: [{ id: "tpl-1" }],
+          windows: new Map([["breakfast", window], ["lunch", later]]),
+          locations: [{
+            space: { id: null, unitId: "unit-1", unit: { name: "Unit" } },
+            applicableCycles: cycles, expectations,
+          }],
+          isCalledOff: () => false,
+        } as never,
+      });
+      assert.equal(summary.rows.length, 3);
+      assert.equal(summary.uncovered, filled ? 1 : 3);
+      const states = new Map(summary.rows.map(row => [row.cycleStableKey, row.state]));
+      assert.equal(states.get("breakfast"), filled ? "COVERED" : "UNCOVERED");
+      assert.equal(states.get("lunch"), "UNCOVERED");
+      assert.equal(states.get(null), filled ? "COVERED" : "UNCOVERED");
+    }
+  }
+});

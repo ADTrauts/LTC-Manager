@@ -101,3 +101,50 @@ export function coverageGrainKey(input: {
     input.cycleStableKey,
   ]);
 }
+
+/**
+ * The episode grain when a cycle and room are known.
+ * A Unit can have several periods even when it has no child rooms.
+ * Only a room with a cycle can open a Coverage episode.
+ */
+export function coverageNeedOccurrenceKey(input: {
+  facilityId: string;
+  serviceDate: string;
+  departmentId: string;
+  spaceId: string | null;
+  unitId: string | null;
+  roleKey: string;
+  cycleStableKey: string | null;
+}): { occurrenceKey: string; episode: boolean } {
+  if (input.cycleStableKey && input.spaceId) {
+    return {
+      episode: true,
+      occurrenceKey: coverageGrainKey({
+        facilityId: input.facilityId,
+        serviceDate: input.serviceDate,
+        departmentId: input.departmentId,
+        spaceId: input.spaceId,
+        responsibility: input.roleKey,
+        cycleStableKey: input.cycleStableKey,
+      }),
+    };
+  }
+  const place = input.spaceId
+    ? `space:${input.spaceId}`
+    : input.unitId
+      ? `unit:${input.unitId}`
+      : "unplaced";
+  if (input.cycleStableKey) {
+    return {
+      episode: false,
+      occurrenceKey: JSON.stringify([
+        "unit-coverage", input.facilityId, input.serviceDate, input.departmentId,
+        place, input.roleKey, input.cycleStableKey,
+      ]),
+    };
+  }
+  return {
+    episode: false,
+    occurrenceKey: `coverage-need:${input.serviceDate}:${input.departmentId}:${place}:${input.roleKey}:no-cycle`,
+  };
+}

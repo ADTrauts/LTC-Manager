@@ -9,7 +9,7 @@
  * text heuristics. If that field is absent, only partial-fill AT_RISK applies.
  */
 
-import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
+import { coverageNeedOccurrenceKey } from "@/lib/scheduling/coverage-episodes/decide";
 import { responsibilityWindowsOverlap } from "@/lib/scheduling/operational-assignments/responsibility-window";
 import { isPlanFrontlineVisible } from "@/lib/scheduling/operational-assignments/assignment-plan";
 
@@ -61,35 +61,6 @@ export function preferCoverageNeed<T>(input: {
   return candidateId < existingId ? input.candidate : input.existing;
 }
 
-function evaluatedNeedKey(
-  slot: EvaluatedCoverageSlot,
-  place: {
-    facilityId: string;
-    serviceDate: string;
-    departmentId: string;
-    spaceId: string | null;
-    unitId: string | null;
-  },
-): string {
-  const cycleStableKey = slot.expectation.cycleStableKey;
-  if (cycleStableKey && place.spaceId) {
-    return coverageGrainKey({
-      facilityId: place.facilityId,
-      serviceDate: place.serviceDate,
-      departmentId: place.departmentId,
-      spaceId: place.spaceId,
-      responsibility: slot.expectation.roleKey,
-      cycleStableKey,
-    });
-  }
-  const located = place.spaceId
-    ? `space:${place.spaceId}`
-    : place.unitId
-      ? `unit:${place.unitId}`
-      : "unplaced";
-  return `coverage-need:${place.serviceDate}:${place.departmentId}:${located}:${slot.expectation.roleKey}:no-cycle`;
-}
-
 /** Collapse equivalent needs before a room, the assignment board, or the Timeline counts them. */
 export function consolidateEvaluatedCoverageSlots(
   slots: readonly EvaluatedCoverageSlot[],
@@ -103,7 +74,11 @@ export function consolidateEvaluatedCoverageSlots(
 ): EvaluatedCoverageSlot[] {
   const merged = new Map<string, EvaluatedCoverageSlot>();
   for (const slot of slots) {
-    const key = evaluatedNeedKey(slot, place);
+    const { occurrenceKey: key } = coverageNeedOccurrenceKey({
+      ...place,
+      roleKey: slot.expectation.roleKey,
+      cycleStableKey: slot.expectation.cycleStableKey,
+    });
     const existing = merged.get(key);
     if (!existing) {
       merged.set(key, slot);
