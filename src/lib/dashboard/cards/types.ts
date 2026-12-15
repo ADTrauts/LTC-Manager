@@ -64,7 +64,7 @@ export type CardLoadInput = {
 
 export type CardResult<Model> =
   | { state: "ready"; model: Model; attention: DashboardAttentionItem[] }
-  | { state: "quiet"; message: string }
+  | { state: "quiet"; message: string; restricted?: true }
   | { state: "not_configured"; reason: NotConfiguredReason }
   | { state: "unavailable"; reason: "error" | "timeout" };
 

@@ -32,11 +32,12 @@ function loadCardView() {
     eligible: {
       card: { id: string; load: typeof loadCoverage };
       form: "full" | "summary";
-      accessMode: "MANAGE" | "SUMMARY";
+      accessMode: "MANAGE" | "SUMMARY" | "VIEW";
+      drillDown?: { href: string };
     };
     size: "S" | "M";
     faultCardId: string | null;
-  }) => Promise<{ state: string; metrics: { label: string; value: unknown }[]; lines: { title: string; id?: string }[]; message: string }>;
+  }) => Promise<{ state: string; headerHref: string | null; metrics: { label: string; value: unknown }[]; lines: { title: string; id?: string }[]; message: string }>;
 }
 
 test("a small Dashboard card keeps the known issue and the incomplete warning", async () => {
@@ -218,4 +219,32 @@ test("a small preventive maintenance card keeps due soon and the incomplete warn
   assert.equal(restricted.state, "quiet");
   assert.equal(restricted.message, "Preventive maintenance is restricted.");
   assert.notEqual(restricted.message, "Preventive maintenance is up to date.");
+
+  // General access can allow navigation even when the PM owner denies it.
+  for (const size of ["S", "M"] as const) {
+    for (const canView of [false, true]) {
+      const card = await view({
+        viewer,
+        facts: {
+          departmentIds: ["plant"],
+          capabilities: async () => new Map([["plant", { has: new Set(["plant.maintenance"]) }]]),
+          pmBoard: async () => ({
+            authority: { canView },
+            counts: { ...counts, dueSoon: 0, needsConfiguration: 0 },
+            publishedPlanCount: 1,
+          }),
+        } as unknown as DashboardFactPack,
+        eligible: {
+          card: { id: "pm_due", load: loadPm },
+          form: "full",
+          accessMode: "MANAGE",
+          drillDown: { href: "/preventive-maintenance" },
+        },
+        size,
+        faultCardId: null,
+      });
+      assert.equal(card.state, "quiet");
+      assert.equal(card.headerHref, canView ? "/preventive-maintenance" : null);
+    }
+  }
 });

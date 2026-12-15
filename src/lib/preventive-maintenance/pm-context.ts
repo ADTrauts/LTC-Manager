@@ -6,7 +6,7 @@
 
 import { projectPreventiveMaintenance, type ProjectedPreventiveMaintenance } from "@/lib/timeline";
 
-import { isPmActiveWorkOrderStatus } from "./active-work-order";
+import { pmRepairSnapshot } from "./active-work-order";
 import { type CivilDate, facilityCivilToday, parseCivilDate } from "./civil-date";
 
 /** One repair the caller is allowed to include in this obligation's history. */
@@ -86,7 +86,7 @@ export function presentPmWorkOrderContext(input: {
   const now = input.now ?? new Date();
   const facilityToday = input.facilityToday ?? facilityCivilToday(input.timeZone, now);
   const history = input.repairs ?? [];
-  const active = history.find((row) => isPmActiveWorkOrderStatus(row.status)) ?? null;
+  const { active, snapshot } = pmRepairSnapshot(history);
   labels.timeline = projectPreventiveMaintenance({
     occurrenceId: input.pmOccurrence.id,
     planId: input.pmOccurrence.planId ?? "",
@@ -97,7 +97,7 @@ export function presentPmWorkOrderContext(input: {
     now,
     timeZone: input.timeZone,
     departmentId: input.departmentId ?? null,
-    placeId: input.placeId ?? null,
+    placeId: snapshot ? snapshot.spaceId ?? snapshot.unitId ?? null : input.placeId ?? null,
     assetId: input.assetId ?? null,
     relatedRepairIds: history.map((row) => row.id),
     activeRepairId: active?.id ?? null,

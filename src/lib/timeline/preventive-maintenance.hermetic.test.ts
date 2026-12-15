@@ -945,6 +945,10 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
     now: BEFORE_MIDNIGHT,
     client: client as never,
   });
+  assert.equal(openDetail.row?.timeline?.entry.identity.placeId, "2D");
+  for (const order of [cancelled, replacement]) {
+    assert.deepEqual(viewed(order)?.entry.identity, openDetail.row?.timeline?.entry.identity);
+  }
   assert.equal(viewed(cancelled)?.activeRepairId, openDetail.row?.timeline?.activeRepairId);
   assert.equal(viewed(replacement)?.activeRepairId, "r2");
   assert.deepEqual(
@@ -967,6 +971,23 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
   });
   assert.deepEqual(staffView?.timeline?.relatedRepairIds, ["r2"]);
   assert.equal(JSON.stringify(staffView).includes("r1"), false);
+  const originalOnly = presentPmRepairDetail({
+    now: BEFORE_MIDNIGHT,
+    timeZone: ZONE,
+    departmentId: "p",
+    assetId: "a",
+    repair: cancelled,
+    occurrence: {
+      id: occurrence.id,
+      scheduledDate: occurrence.scheduledDate,
+      status: occurrence.status,
+      planVersion: { name: "Check cooler" },
+    },
+    authorizedRepairs: [cancelled],
+  });
+  assert.equal(originalOnly?.timeline?.entry.identity.placeId, "2C");
+  assert.equal(originalOnly?.timeline?.activeRepairId, null);
+  assert.deepEqual(originalOnly?.timeline?.relatedRepairIds, ["r1"]);
   const held = presentPmRepairDetail({
     now: BEFORE_MIDNIGHT,
     timeZone: ZONE,
@@ -984,6 +1005,7 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
       { id: "hold", status: "ON_HOLD", spaceId: "2D", unitId: "u" },
     ],
   });
+  assert.equal(held?.timeline?.entry.identity.placeId, "2D");
   assert.equal(held?.timeline?.activeRepairId, "hold");
   assert.equal(held?.timeline?.entry.acceptsCompletion, false);
   occurrence.status = "COMPLETED";
@@ -1015,6 +1037,10 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
     now: BEFORE_MIDNIGHT,
     client: client as never,
   });
+  assert.equal(closedDetail.row?.timeline?.entry.identity.placeId, "2D");
+  for (const order of [cancelled, { ...replacement, status: "COMPLETED" }]) {
+    assert.deepEqual(viewed(order)?.entry.identity, closedDetail.row?.timeline?.entry.identity);
+  }
   const closedRepair = { ...replacement, status: "COMPLETED", space: null, spaceId: null };
   occurrence.workOrders = [closedRepair];
   const unitDetail = await loadPmOccurrenceDetail(session, {

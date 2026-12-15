@@ -15,7 +15,7 @@ import { preventiveMaintenancePlanHref } from "@/lib/department-administration";
 import { resolvePmPlanAuthority, type PmPlanAuthorityDecision } from "./authority";
 import { type CivilDate, facilityCivilToday, parseCivilDate } from "./civil-date";
 import { addMonthsClamped, projectPmSchedule } from "./schedule";
-import { isPmActiveWorkOrderStatus } from "./active-work-order";
+import { pmRepairSnapshot } from "./active-work-order";
 import {
   groupPmRunBoard,
   isPmProcedureOptionalAbsence,
@@ -90,7 +90,7 @@ const occurrenceInclude = {
       space: { select: { id: true, name: true } },
       assignedEmployee: { select: { firstName: true, lastName: true } },
     },
-    orderBy: { createdAt: "asc" as const },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }] as Prisma.RepairOrderByWithRelationInput[],
   },
 } as const;
 
@@ -236,8 +236,7 @@ async function occurrenceToRow(
   facilityToday: CivilDate,
   clock: { now: Date; timeZone?: string | null },
 ): Promise<PmRunRowInput> {
-  const active = occurrence.workOrders.find((row) => isPmActiveWorkOrderStatus(row.status)) ?? null;
-  const snapshot = active ?? occurrence.workOrders[occurrence.workOrders.length - 1] ?? null;
+  const { active, snapshot } = pmRepairSnapshot(occurrence.workOrders);
   const locationFromSnapshot = snapshotLocation(snapshot);
   const currentAssetLocation = formatAssetLocationLabel({
     unitName: occurrence.plan.asset.unit.name,

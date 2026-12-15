@@ -48,6 +48,7 @@ import { loadContextualKnowledge } from "@/lib/knowledge/contextual";
 import { prisma } from "@/lib/prisma";
 import { formatIssueTimestamp } from "@/lib/work/issues/format-issue-time";
 import { presentPmRepairDetail, type PmAuthorizedRepair } from "@/lib/preventive-maintenance/pm-context";
+import { loadPlantRunDepartment, loadPmOccurrenceDetail } from "@/lib/preventive-maintenance/run-load";
 import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentation";
 import {
   presentPmProcedureField,
@@ -145,10 +146,6 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
                 orderBy: { sortOrder: "asc" },
               },
             },
-          },
-          workOrders: {
-            orderBy: { createdAt: "asc" },
-            select: { id: true, status: true, spaceId: true, unitId: true },
           },
         },
       },
@@ -334,24 +331,32 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     workOrderKind: repair.workOrderKind,
     hasLinkedAssetIssue: Boolean(linkedIssue),
   });
-  const occurrenceRepairs: PmAuthorizedRepair[] = repair.pmOccurrence?.workOrders ?? [];
+  // Use the schedule route's department and permission checks before loading sibling repairs.
+  const plant = repair.pmOccurrence && hasAtLeastRole(session.role, "SUPERVISOR")
+    ? await loadPlantRunDepartment(session)
+    : null;
+  const schedule = plant && repair.pmOccurrence
+    ? await loadPmOccurrenceDetail(session, {
+        facilityId: session.facilityId,
+        departmentId: plant.id,
+        occurrenceId: repair.pmOccurrence.id,
+        now,
+      })
+    : null;
+  const scheduleRow = schedule?.authority.canView ? schedule.row : null;
   const viewedRepair: PmAuthorizedRepair = {
     id: repair.id,
     status: repair.status,
     spaceId: repair.spaceId,
     unitId: repair.unitId,
   };
-  const authorizedRepairs = hasAtLeastRole(session.role, "SUPERVISOR")
-    ? occurrenceRepairs.some((row) => row.id === repair.id)
-      ? occurrenceRepairs
-      : [...occurrenceRepairs, viewedRepair]
-    : [viewedRepair];
+  const authorizedRepairs = scheduleRow?.workOrders ?? [viewedRepair];
   const pmContext = repair.pmOccurrence
     ? presentPmRepairDetail({
         now,
         timeZone: tz,
         facilityToday: facilityCivilToday(tz, now),
-        departmentId: repair.responsibleDepartmentId,
+        departmentId: scheduleRow?.departmentId ?? repair.responsibleDepartmentId,
         assetId: repair.asset?.id ?? null,
         repair,
         occurrence: repair.pmOccurrence,
@@ -365,7 +370,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   });
   const locationLabel = formatAssetLocationLabel({
     unitName: repair.unit.name,
-    spaceName: repair.space?.name ?? repair.asset?.space?.name ?? null,
+    spaceName: repair.space?.name ?? (repair.workOrderKind === "PREVENTIVE" ? null : repair.asset?.space?.name ?? null),
   });
   const assetCondition = repair.asset
     ? presentAssetLifecycleAndCondition(repair.asset.status)
@@ -532,7 +537,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
               </div>
             ) : null}
           </dl>
-          {hasAtLeastRole(session.role, "SUPERVISOR") ? (
+          {scheduleRow ? (
             <p className="mt-3 text-sm">
               <Link
                 href={`/preventive-maintenance/${pmContext.occurrenceId}`}

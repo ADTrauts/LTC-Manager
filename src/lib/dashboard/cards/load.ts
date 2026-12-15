@@ -421,7 +421,7 @@ export async function loadPm(input: CardLoadInput): Promise<CardResult<Dashboard
   const present = reads.flatMap((row) => (row.kind === "ok" ? [row.board] : []));
   const failed = reads.some((row) => row.kind === "failed");
   if (present.length === 0 && failed) return { state: "unavailable", reason: "error" };
-  if (present.length === 0) return quiet("Preventive maintenance is restricted.");
+  if (present.length === 0) return { state: "quiet", message: "Preventive maintenance is restricted.", restricted: true };
   const counts = present.reduce((sum, board) => addPmCounts(sum, board.counts), emptyPmRunBoardCounts());
   const publishedPlanCount = present.reduce((sum, board) => sum + board.publishedPlanCount, 0);
   return presentPm({ counts, publishedPlanCount, incomplete: failed });
