@@ -3,12 +3,12 @@ import { buildQuickActions } from "@/lib/dashboard/shortcuts/build-quick-actions
 import { resolveCompositionConfig } from "@/lib/dashboard/shortcuts/workspace-composition";
 import type { WorkspaceContext } from "@/lib/dashboard/shortcuts/types";
 import { emptyPmRunBoardCounts, type PmRunBoardCounts } from "@/lib/preventive-maintenance/run-board";
-import { filterCallDownsToProjectedUnits } from "@/lib/todays-work/projection/assemble";
 import { presentHandoffsFromBoard } from "@/lib/staffing/handoffs/present-handoffs-from-board";
+import { summarizeCallDowns } from "@/lib/scheduling/call-down";
 
 import { mergeAttentionItems, scopeAttentionToViewer } from "../attention";
 import { attentionFromAssetExceptions } from "../attention-mappers/asset-exceptions";
-import { attentionFromCoverage } from "../attention-mappers/coverage";
+import { attentionFromCoverage, callOffsForPlaces, unresolvedCallOffShiftIds, verifiedCallOffShiftIds } from "../attention-mappers/coverage";
 import { attentionFromMenus } from "../attention-mappers/menus";
 import { attentionFromPlantPm } from "../attention-mappers/plant-pm";
 import { attentionFromPlantRequests } from "../attention-mappers/plant-requests";
@@ -52,6 +52,18 @@ async function safe<T>(load: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
+async function readSource<T>(load: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+  try {
+    return { ok: true, value: await load() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function teamPlaces(viewer: DashboardViewer): ReadonlySet<string> | null {
+  return viewer.scope?.kind === "TEAM" ? new Set(viewer.scope.roomIds) : null;
+}
+
 function departmentIdInScope(viewer: DashboardViewer): string | null {
   const scope = viewer.scope;
   if (!scope || scope.kind === "FACILITY") return null;
@@ -78,44 +90,27 @@ async function plantDepartmentIds(facts: DashboardFactPack): Promise<string[]> {
 
 async function coverageInput(input: CardLoadInput) {
   const { facts, viewer } = input;
-  const [states, callOffs, coverage] = await Promise.all([
+  const places = teamPlaces(viewer);
+  const [states, callOffResults, coverageResults] = await Promise.all([
     facts.runtimeLocations(),
-    Promise.all(facts.departmentIds.map((id) => safe(() => facts.callOffs(id), emptyCallOffs()))),
-    Promise.all(facts.departmentIds.map((id) => safe(() => facts.dailyCoverage(id), emptyCoverage(id)))),
+    Promise.all(facts.departmentIds.map((id) => readSource(() => facts.callOffs(id)))),
+    Promise.all(facts.departmentIds.map((id) => readSource(() => facts.dailyCoverage(id)))),
   ]);
+  const callOffs = callOffResults.flatMap((row) => (row.ok ? [row.value] : []));
   return {
     departmentIds: facts.departmentIds,
     states,
-    callOffs,
-    coverage,
+    callOffs: places ? callOffs.map((row) => callOffsForPlaces(row, states, places)) : callOffs,
+    coverage: coverageResults.flatMap((row) => (row.ok ? [row.value] : [])),
     team: viewer.scope?.kind === "TEAM",
+    places,
+    callOffsUnavailable: callOffResults.some((row) => !row.ok),
+    coverageUnavailable: coverageResults.some((row) => !row.ok),
   };
 }
 
 function emptyCallOffs() {
   return { items: [], summary: { total: 0, open: 0, covered: 0 }, dateIso: "" };
-}
-
-function emptyCoverage(departmentId: string) {
-  return {
-    serviceDate: "",
-    departmentId,
-    departmentName: "",
-    summary: {
-      workingCount: 0,
-      assignedCount: 0,
-      needAssignmentCount: 0,
-      assignedUnscheduledCount: 0,
-      floorFullCount: 0,
-      floorPartialCount: 0,
-      floorUncoveredCount: 0,
-    },
-    employees: [],
-    floors: [],
-    neighborhoods: [],
-    emptyMessage: null,
-    locationScopeNote: null,
-  };
 }
 
 export async function loadCoverage(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
@@ -127,8 +122,24 @@ export async function loadCoverageSummary(input: CardLoadInput): Promise<CardRes
 }
 
 export async function loadCallOffs(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
-  const callOffs = await Promise.all(input.facts.departmentIds.map((id) => safe(() => input.facts.callOffs(id), emptyCallOffs())));
-  return presentCallOffs({ callOffs });
+  const places = teamPlaces(input.viewer);
+  if (places && places.size === 0) return quiet("No rooms are in this view.");
+  const results = await Promise.all(input.facts.departmentIds.map((id) => readSource(() => input.facts.callOffs(id))));
+  if (results.every((row) => !row.ok)) return { state: "unavailable", reason: "error" };
+  let callOffs = results.flatMap((row) => (row.ok ? [row.value] : []));
+  let states: Awaited<ReturnType<CardLoadInput["facts"]["runtimeLocations"]>> | null = null;
+  try {
+    states = await input.facts.runtimeLocations();
+  } catch {
+    states = null;
+  }
+  if (places && !states) return { state: "unavailable", reason: "error" };
+  if (states && places) callOffs = callOffs.map((row) => callOffsForPlaces(row, states!, places));
+  return presentCallOffs({
+    callOffs,
+    unavailable: results.some((row) => !row.ok) || states === null,
+    unresolvedShiftIds: states ? unresolvedCallOffShiftIds(states, places) : null,
+  });
 }
 
 export async function loadShiftNow(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
@@ -251,15 +262,24 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   const { facts, viewer } = input;
   const [states, capabilities] = await Promise.all([facts.runtimeLocations(), facts.capabilities()]);
   const lists = [attentionFromRuntimeLocations(states)];
+  const places = teamPlaces(viewer);
+  let callOffReadFailed = false;
   await Promise.all(
     facts.departmentIds.map(async (departmentId) => {
       const capability = capabilities.get(departmentId);
-      const [callOffs, requirements, exceptions] = await Promise.all([
-        safe(() => facts.callOffs(departmentId), emptyCallOffs()),
+      const [callOffResult, requirements, exceptions] = await Promise.all([
+        places && places.size === 0
+          ? Promise.resolve({ ok: true as const, value: emptyCallOffs() })
+          : readSource(() => facts.callOffs(departmentId)),
         capability?.has.has("records.canonical") ? safe(() => facts.runLogRequirements(departmentId), []) : Promise.resolve([]),
         safe(() => facts.assetExceptions(departmentId), []),
       ]);
-      lists.push(attentionFromCoverage({ departmentId, states, callDowns: callOffs }));
+      if (!callOffResult.ok) {
+        callOffReadFailed = true;
+      } else {
+        const scopedCallOffs = places ? callOffsForPlaces(callOffResult.value, states, places) : callOffResult.value;
+        lists.push(attentionFromCoverage({ departmentId, states, callDowns: scopedCallOffs, places }));
+      }
       lists.push(
         attentionFromRecords({
           departmentId,
@@ -297,7 +317,25 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
       }
     }),
   );
-  return presentAttention(scopeAttentionToViewer(viewer, mergeAttentionItems(...lists)));
+  const presented = presentAttention(scopeAttentionToViewer(viewer, mergeAttentionItems(...lists)));
+  if (!callOffReadFailed) return presented;
+  if (presented.state !== "ready") return { state: "unavailable", reason: "error" };
+  return {
+    ...presented,
+    model: {
+      ...presented.model,
+      lines: [
+        ...presented.model.lines,
+        {
+          id: "call-offs-incomplete",
+          title: "Some call-off results are incomplete",
+          detail: null,
+          tone: "attention",
+          href: null,
+        },
+      ],
+    },
+  };
 }
 
 function teamLocations<T extends { location: { rooms: readonly { spaceId: string }[] } }>(
@@ -319,22 +357,47 @@ export async function loadRounds(input: CardLoadInput): Promise<CardResult<Dashb
 export async function loadHandoff(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
   const departmentId = departmentIdInScope(input.viewer);
   if (!departmentId) return quiet("The next shift has a clear handoff.");
-  const [board, callOffs] = await Promise.all([
+  const places = teamPlaces(input.viewer);
+  if (places && places.size === 0) return quiet("No rooms are in this view.");
+  const [board, callOffResult, statesResult] = await Promise.all([
     input.facts.operatingBoard(departmentId),
-    safe(() => input.facts.callOffs(departmentId), emptyCallOffs()),
+    readSource(() => input.facts.callOffs(departmentId)),
+    readSource(() => input.facts.runtimeLocations()),
   ]);
   const locations = teamLocations(input.viewer, board.board.locations);
-  const scopedCallOffs = filterCallDownsToProjectedUnits(
-    callOffs,
-    locations.map((location) => location.location.unitId),
-  );
-  return presentHandoff(
+  let callOffs = callOffResult.ok ? callOffResult.value : emptyCallOffs();
+  const placementUnverified = Boolean(places && !statesResult.ok);
+  if (places && statesResult.ok) {
+    const allowed = verifiedCallOffShiftIds(statesResult.value, places);
+    const items = callOffs.items.filter((item) => allowed.has(item.id));
+    callOffs = { ...callOffs, items, summary: summarizeCallDowns(items) };
+  }
+  if (placementUnverified) callOffs = emptyCallOffs();
+  const presented = presentHandoff(
     presentHandoffsFromBoard({
       board: { ...board.board, locations },
-      callOffs: scopedCallOffs,
+      callOffs,
       operationContext: board.operationContext,
     }),
   );
+  if (callOffResult.ok && !placementUnverified) return presented;
+  if (presented.state !== "ready") return { state: "unavailable", reason: "error" };
+  return {
+    ...presented,
+    model: {
+      ...presented.model,
+      lines: [
+        ...presented.model.lines,
+        {
+          id: "call-offs-incomplete",
+          title: "Some call-off results are incomplete",
+          detail: null,
+          tone: "attention",
+          href: null,
+        },
+      ],
+    },
+  };
 }
 
 export async function loadMenus(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {

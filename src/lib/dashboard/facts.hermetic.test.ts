@@ -118,7 +118,7 @@ test("scope assertion: a Department outside the current scope is refused before 
 
   const facility = createDashboardFactPack(viewer({ kind: "FACILITY" }), fake.sources);
   await facility.callOffs(PLANT.id);
-  assert.deepEqual(fake.argsOf("loadPresenceCallOffs"), ["fac-1", { departmentId: PLANT.id }]);
+  assert.deepEqual(fake.argsOf("loadPresenceCallOffs"), ["fac-1", { departmentId: PLANT.id, now: NOW }]);
 });
 
 test("runtime locations: lens follows the scope; refs keep scope Departments, Team keeps its rooms", async () => {

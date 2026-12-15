@@ -19,6 +19,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { loadPlanningCoverageDay, type PlanningCoverageDay } from "../coverage-expectations/load-planning-day";
 import {
+  consolidateEvaluatedCoverageSlots,
   evaluateCoverageSlots,
   planLifecycleFromStatus,
   type CoverageAssignmentActual,
@@ -182,14 +183,23 @@ export async function buildDietaryCoverageSummary(
       continue;
     }
 
-    const evaluated = evaluateCoverageSlots({
-      expectations,
-      assignments: actuals,
-      spaceId: space.id,
-      unitId: space.unitId,
-      plan,
-      cycleWindows,
-    });
+    const evaluated = consolidateEvaluatedCoverageSlots(
+      evaluateCoverageSlots({
+        expectations,
+        assignments: actuals,
+        spaceId: space.id,
+        unitId: space.unitId,
+        plan,
+        cycleWindows,
+      }),
+      {
+        facilityId: input.facilityId,
+        serviceDate: input.serviceDateKey,
+        departmentId: input.departmentId,
+        spaceId: space.id,
+        unitId: space.unitId,
+      },
+    );
 
     for (const slot of evaluated) {
       incrementState(slot.state);

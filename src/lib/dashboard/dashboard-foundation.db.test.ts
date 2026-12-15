@@ -14,6 +14,7 @@ import { resolveLedDepartmentIds } from "@/lib/department-authority";
 import { canManageDepartmentHeadSettings } from "@/lib/dept-settings-access";
 import { presentExceptionFirstLocationBoard } from "@/lib/locations/exception-first/from-runtime-state";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
+import { getFacilityServiceDate } from "@/lib/operational-time";
 import { loadPresenceCallOffs } from "@/lib/scheduling/load-presence-call-offs";
 
 import { attentionFromRuntimeLocations } from "./attention-mappers";
@@ -262,7 +263,7 @@ test("dashboard foundation against the real schema", { skip: skipReason }, async
     });
 
     await t.test("call-offs: two Departments see only their own", { skip: sharedClientSkip }, async () => {
-      const today = new Date();
+      const today = getFacilityServiceDate("America/New_York");
       const shift = (employeeId: string, departmentId: string | null, kind: "BREAKFAST" | "LUNCH" | "DINNER") =>
         prisma.scheduleEntry.create({ data: { employeeId, date: today, shift: kind, departmentId } });
       const fnShift = await shift(fnAide.id, fn.id, "BREAKFAST");
@@ -415,7 +416,7 @@ test("dashboard foundation against the real schema", { skip: skipReason }, async
       }
 
       const evsShift = await prisma.scheduleEntry.create({
-        data: { employeeId: evsAide.id, date: new Date(), shift: "BREAKFAST", departmentId: evs.id },
+        data: { employeeId: evsAide.id, date: getFacilityServiceDate("America/New_York"), shift: "BREAKFAST", departmentId: evs.id },
       });
       await prisma.scheduleEntry.update({
         where: { id: evsShift.id },

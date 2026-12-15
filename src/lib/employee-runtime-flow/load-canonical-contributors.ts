@@ -10,7 +10,7 @@
 import { prisma } from "@/lib/prisma";
 import {
   buildOperationalTimeContext,
-  getFacilityLocalTodayWindow,
+  getFacilityServiceDate,
   loadFacilityTimezone,
 } from "@/lib/operational-time";
 import { presenceCallOffDepartmentWhere } from "@/lib/scheduling/load-presence-call-offs";
@@ -91,7 +91,7 @@ export async function loadOwnCallOffAssignmentExceptions(input: {
 }): Promise<JobFlowAssignmentExceptionSource[]> {
   const now = input.now ?? new Date();
   const facilityTimezone = await loadFacilityTimezone(prisma, input.facilityId);
-  const window = getFacilityLocalTodayWindow(facilityTimezone, now);
+  const serviceDate = getFacilityServiceDate(facilityTimezone, now);
   const dateIso = buildOperationalTimeContext({ now, facilityTimezone }).facilityLocalDate;
 
   const entry = await prisma.scheduleEntry.findFirst({
@@ -99,7 +99,7 @@ export async function loadOwnCallOffAssignmentExceptions(input: {
       employeeId: input.employeeId,
       employee: { facilityId: input.facilityId },
       calledOffAt: { not: null },
-      date: { gte: window.start, lt: window.end },
+      date: serviceDate,
       ...presenceCallOffDepartmentWhere(input.departmentId),
     },
     select: {

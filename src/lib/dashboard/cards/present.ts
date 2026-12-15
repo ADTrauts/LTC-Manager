@@ -13,7 +13,7 @@ import type { OperatingLocationStatus } from "@/lib/todays-work/operating-locati
 import { presentTimelineScope } from "@/lib/timeline";
 
 import { plural, type DashboardAttentionItem } from "../attention";
-import { attentionFromCoverage } from "../attention-mappers/coverage";
+import { attentionFromCoverage, callOffsForPlaces, unresolvedCallOffItems } from "../attention-mappers/coverage";
 import { attentionFromRecords } from "../attention-mappers/records";
 import type { PlantTriageRequestFact } from "../attention-mappers/plant-requests";
 import type { NotConfiguredReason } from "../capabilities";
@@ -75,11 +75,24 @@ export function presentCoverage(input: {
   coverage: readonly SupervisorDailyCoverageProjection[];
   team: boolean;
   mode: "full" | "summary";
+  places?: ReadonlySet<string> | null;
+  callOffsUnavailable?: boolean;
+  coverageUnavailable?: boolean;
 }): CardResult<DashboardReadyModel> | CardResult<DashboardSummaryModel> {
+  if (input.places && input.places.size === 0) {
+    return quiet("No rooms are in this view.");
+  }
+  const states = input.places
+    ? input.states.filter((state) => input.places!.has(state.identity.location.spaceId))
+    : input.states;
+  const callOffs = input.places
+    ? input.callOffs.map((row) => callOffsForPlaces(row, states, input.places ?? null))
+    : input.callOffs;
   const gaps = input.departmentIds.flatMap((departmentId) =>
-    attentionFromCoverage({ departmentId, states: input.states, callDowns: null }),
+    attentionFromCoverage({ departmentId, states, callDowns: null, places: input.places }),
   );
-  const openCallOffs = input.callOffs.reduce((sum, row) => sum + row.summary.open, 0);
+  const gapCallOffs = unresolvedCallOffItems(callOffs, states, input.places ?? null);
+  const verifiedCallOffItems = callOffs.reduce((sum, row) => sum + row.items.length, 0);
   const floorsUncovered = input.team
     ? 0
     : input.coverage.reduce((sum, row) => sum + row.summary.floorUncoveredCount, 0);
@@ -89,29 +102,55 @@ export function presentCoverage(input: {
         (sum, row) => sum + row.employees.filter((employee) => employee.relationship === "SCHEDULED_UNASSIGNED").length,
         0,
       );
+  const sourceFailed = Boolean(input.callOffsUnavailable || input.coverageUnavailable);
+  if (
+    sourceFailed &&
+    gaps.length === 0 &&
+    gapCallOffs.length === 0 &&
+    verifiedCallOffItems === 0 &&
+    floorsUncovered === 0 &&
+    needingPlace === 0
+  ) {
+    return { state: "unavailable", reason: "error" };
+  }
+  const callOffCountKnown = !input.callOffsUnavailable || verifiedCallOffItems > 0;
+  const callOffMetric = metric(
+    "Call-offs not covered",
+    callOffCountKnown ? gapCallOffs.length : "Unavailable",
+    callOffCountKnown ? tone(gapCallOffs.length, 0) : "attention",
+  );
   if (input.mode === "summary") {
     return summary([
       metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
-      metric("Call-offs not covered", openCallOffs, tone(openCallOffs, 0)),
+      callOffMetric,
+      ...(sourceFailed ? [metric("Coverage results", "Incomplete", "attention")] : []),
     ]);
   }
-  if (gaps.length === 0 && openCallOffs === 0 && floorsUncovered === 0 && needingPlace === 0) {
+  if (
+    !sourceFailed &&
+    gaps.length === 0 &&
+    gapCallOffs.length === 0 &&
+    floorsUncovered === 0 &&
+    needingPlace === 0
+  ) {
     return quiet("Coverage is in place.");
   }
   const lines = [
     ...gaps.map((item) => line({ id: item.id, title: item.title, detail: item.detail, tone: "late", href: item.href })),
-    ...input.callOffs.flatMap((row) =>
-      row.items
-        .filter((item) => item.status === "open")
-        .map((item) =>
-          line({
-            id: item.id,
-            title: item.employeeName,
-            detail: item.reason,
-            tone: "late",
-            href: item.staffingHref,
-          }),
-        ),
+    ...(input.callOffsUnavailable
+      ? [line({ id: "call-offs-incomplete", title: "Some call-off results are incomplete", tone: "attention" })]
+      : []),
+    ...(input.coverageUnavailable
+      ? [line({ id: "coverage-incomplete", title: "Some coverage results are incomplete", tone: "attention" })]
+      : []),
+    ...gapCallOffs.map((item) =>
+      line({
+        id: item.id,
+        title: item.employeeName,
+        detail: item.reason,
+        tone: "late",
+        href: item.staffingHref,
+      }),
     ),
     ...(input.team
       ? []
@@ -132,7 +171,7 @@ export function presentCoverage(input: {
   return ready(
     [
       metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
-      metric("Call-offs not covered", openCallOffs, tone(openCallOffs, 0)),
+      callOffMetric,
       ...(floorsUncovered > 0 ? [metric("Floors uncovered", floorsUncovered, "late")] : []),
       ...(needingPlace > 0 ? [metric("People needing a place", needingPlace, "attention")] : []),
     ],
@@ -140,12 +179,19 @@ export function presentCoverage(input: {
   );
 }
 
-export function presentCallOffs(input: { callOffs: readonly CallDownData[] }): CardResult<DashboardReadyModel> {
-  const open = input.callOffs.reduce((sum, row) => sum + row.summary.open, 0);
-  const covered = input.callOffs.reduce((sum, row) => sum + row.summary.covered, 0);
-  if (open === 0) return quiet(covered > 0 ? "Today's call-offs are covered." : "No call-offs today.");
-  const lines = input.callOffs.flatMap((row) =>
-    row.items
+export function presentCallOffs(input: {
+  callOffs: readonly CallDownData[];
+  unavailable?: boolean;
+  /** Shift ids whose evaluated need is still open. Null means coverage could not be established. */
+  unresolvedShiftIds?: ReadonlySet<string> | null;
+}): CardResult<DashboardReadyModel> {
+  const items = input.callOffs.flatMap((row) => row.items);
+  if (input.unresolvedShiftIds === undefined) {
+    const open = input.callOffs.reduce((sum, row) => sum + row.summary.open, 0);
+    const covered = input.callOffs.reduce((sum, row) => sum + row.summary.covered, 0);
+    if (input.unavailable && open === 0 && covered === 0) return { state: "unavailable", reason: "error" };
+    if (open === 0) return quiet(covered > 0 ? "Today's call-offs are covered." : "No call-offs today.");
+    const lines = items
       .filter((item) => item.status === "open")
       .map((item) =>
         line({
@@ -155,9 +201,38 @@ export function presentCallOffs(input: { callOffs: readonly CallDownData[] }): C
           tone: "late",
           href: item.staffingHref,
         }),
-      ),
+      );
+    return ready(
+      [metric("Not covered", open, "late"), metric("Covered", covered, "ok")],
+      input.unavailable
+        ? [...lines, line({ id: "call-offs-incomplete", title: "Some call-off results are incomplete", tone: "attention" })]
+        : lines,
+    );
+  }
+  if (items.length === 0 && input.unavailable) return { state: "unavailable", reason: "error" };
+  if (items.length === 0 && input.unresolvedShiftIds === null) return { state: "unavailable", reason: "error" };
+  if (items.length === 0) return quiet("No call-offs today.");
+  const unresolved = input.unresolvedShiftIds;
+  const gaps = unresolved ? items.filter((item) => unresolved.has(item.id)) : [];
+  const recorded = unresolved ? items.filter((item) => !unresolved.has(item.id)) : items;
+  const lines = [
+    ...gaps.map((item) =>
+      line({ id: item.id, title: item.employeeName, detail: item.reason, tone: "late", href: item.staffingHref }),
+    ),
+    ...recorded.map((item) =>
+      line({ id: item.id, title: item.employeeName, detail: item.reason, tone: "ok", href: item.staffingHref }),
+    ),
+    ...(input.unavailable || unresolved === null
+      ? [line({ id: "call-offs-incomplete", title: "Some call-off results are incomplete", tone: "attention" })]
+      : []),
+  ];
+  return ready(
+    [
+      ...(gaps.length > 0 ? [metric("Not covered", gaps.length, "late")] : []),
+      metric("Recorded", recorded.length, recorded.length > 0 ? "ok" : "ok"),
+    ],
+    lines,
   );
-  return ready([metric("Not covered", open, "late"), metric("Covered", covered, "ok")], lines);
 }
 
 export function presentShiftNow(input: {

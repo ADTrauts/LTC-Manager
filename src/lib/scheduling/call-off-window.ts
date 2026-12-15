@@ -14,6 +14,7 @@ import { resolveFacilityWindowInstants } from "@/lib/operational-time/local-wind
 import { serviceDateWindow } from "@/lib/scheduling/operational-assignments/on-duty-supervisor";
 
 export type CalledOffShift = {
+  id?: string | null;
   employeeId: string;
   departmentId: string | null;
   serviceDateKey: string;
@@ -25,6 +26,19 @@ export function previousServiceDateKey(serviceDateKey: string): string {
   const date = facilityLocalDateToServiceDate(serviceDateKey);
   date.setUTCDate(date.getUTCDate() - 1);
   return toServiceDateKey(date);
+}
+
+export function nextServiceDateKey(serviceDateKey: string): string {
+  const date = facilityLocalDateToServiceDate(serviceDateKey);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return toServiceDateKey(date);
+}
+
+/** Previous, current, and next service dates. Planning, the owner snapshot, and Runtime use this same set. */
+export function coverageCallOffQueryDates(serviceDateKey: string): Date[] {
+  return [previousServiceDateKey(serviceDateKey), serviceDateKey, nextServiceDateKey(serviceDateKey)].map((key) =>
+    facilityLocalDateToServiceDate(key),
+  );
 }
 
 export function calledOffShiftInterval(
@@ -100,4 +114,45 @@ export function calledOffShiftExcludesAssignment(input: {
     shiftWindow.start.getTime() < assignmentEnd.getTime() &&
     assignmentStart.getTime() < shiftWindow.end.getTime()
   );
+}
+
+/**
+ * Coverage counts an Assignment only when no called-off Shift in the same
+ * Department covers it. Several matching Shifts still exclude the Assignment.
+ * The Shift id is returned only when exactly one Shift establishes the link.
+ */
+export function assignmentCallOffExclusion(input: {
+  employeeId: string;
+  departmentId: string;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  serviceDateKey: string;
+  callOffs: readonly CalledOffShift[];
+  timeZone: string;
+}): { excluded: boolean; shiftId: string | null; serviceDateKey: string | null } {
+  const matches = input.callOffs.filter((shift) =>
+    calledOffShiftExcludesAssignment({
+      shift,
+      assignment: {
+        employeeId: input.employeeId,
+        departmentId: input.departmentId,
+        startsAt: input.startsAt,
+        endsAt: input.endsAt,
+        serviceDateKey: input.serviceDateKey,
+      },
+      timeZone: input.timeZone,
+    }),
+  );
+  if (matches.length === 0) return { excluded: false, shiftId: null, serviceDateKey: null };
+  const identified = matches.filter((shift) => shift.id);
+  const shiftIds = [...new Set(identified.map((shift) => shift.id).filter((id): id is string => Boolean(id)))];
+  if (shiftIds.length !== 1) return { excluded: true, shiftId: null, serviceDateKey: null };
+  const dates = [
+    ...new Set(identified.filter((shift) => shift.id === shiftIds[0]).map((shift) => shift.serviceDateKey)),
+  ];
+  return {
+    excluded: true,
+    shiftId: shiftIds[0]!,
+    serviceDateKey: dates.length === 1 ? dates[0]! : null,
+  };
 }

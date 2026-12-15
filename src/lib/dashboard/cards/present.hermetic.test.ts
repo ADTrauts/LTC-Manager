@@ -21,13 +21,24 @@ import {
 
 const FN = "dept-fn";
 
-function location(spaceId: string, uncovered: boolean): RuntimeLocationState {
+function location(spaceId: string, uncovered: boolean, shiftId?: string): RuntimeLocationState {
   return {
     identity: {
       location: { kind: "SPACE", spaceId, unitId: "unit-1", departmentId: FN, facilityId: "fac-1" },
       displayName: `Room ${spaceId}`,
     },
-    coverage: { availability: "evaluated", planLifecycle: null, slots: [] },
+    coverage: {
+      availability: "evaluated",
+      planLifecycle: "RUNTIME_VISIBLE",
+      slots: shiftId
+        ? [
+            {
+              state: uncovered ? "UNCOVERED" : "COVERED",
+              absences: [{ shiftId, employeeId: "ada", assignmentId: "oa-ada" }],
+            },
+          ]
+        : [],
+    },
     answers: {
       responsible: {
         need: uncovered ? [{ state: "UNCOVERED" }] : [{ state: "COVERED" }],
@@ -43,7 +54,7 @@ function callOff(name: string | null): CallDownData {
     items: name
       ? [
           {
-            id: "call-1",
+            id: "shift-ada",
             employeeName: name,
             templateKey: "call-off",
             templateLabel: "Call-off",
@@ -74,7 +85,7 @@ const coverageBase = {
 test("coverage counts gaps and keeps names off the summary", () => {
   const full = presentCoverage({
     ...coverageBase,
-    states: [location("a", true)],
+    states: [location("a", true, "shift-ada")],
     callOffs: [callOff("Ada Lovelace")],
     mode: "full",
   });
@@ -85,7 +96,7 @@ test("coverage counts gaps and keeps names off the summary", () => {
 
   const counted = presentCoverage({
     ...coverageBase,
-    states: [location("a", true)],
+    states: [location("a", true, "shift-ada")],
     callOffs: [callOff("Ada Lovelace")],
     mode: "summary",
   });

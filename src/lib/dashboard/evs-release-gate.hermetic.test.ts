@@ -192,6 +192,7 @@ function evsLocation(input: {
   pace?: "ready" | "on_time" | "at_risk" | "idle";
   wrong?: RuntimeException[];
   need?: { teamName: string; state: "COVERED" | "UNCOVERED" | "AT_RISK" }[];
+  callOffShiftIds?: string[];
   evidence?: { requirementKey: string; productState: string }[];
 }): RuntimeLocationState {
   return {
@@ -199,7 +200,14 @@ function evsLocation(input: {
       location: { kind: "SPACE", spaceId: input.spaceId, unitId: "unit-1", departmentId: EVS.id, facilityId: "fac-1" },
       displayName: `Room ${input.spaceId}`,
     },
-    coverage: { availability: "evaluated", planLifecycle: null, slots: [] },
+    coverage: {
+      availability: "evaluated",
+      planLifecycle: input.callOffShiftIds?.length ? "RUNTIME_VISIBLE" : null,
+      slots: (input.callOffShiftIds ?? []).map((shiftId) => ({
+        state: "UNCOVERED",
+        absences: [{ shiftId, assignmentId: `oa-${shiftId}`, employeeId: shiftId }],
+      })),
+    },
     evidence: {
       items: (input.evidence ?? []).map((item) => ({
         attachmentId: "att",
@@ -273,11 +281,36 @@ test("attention: an overdue REQUIRED Key Point acts now and belongs to EVS", () 
 });
 
 test("attention: EVS coverage gaps and call-offs carry the EVS departmentId", () => {
-  const callDowns: CallDownData = { items: [], summary: { total: 1, open: 1, covered: 0 }, dateIso: "2026-11-23" };
+  const callDowns: CallDownData = {
+    items: [{
+      id: "shift-evs",
+      employeeName: "Housekeeper",
+      templateKey: "call-off",
+      templateLabel: "Call-off",
+      reason: "Call-off",
+      reasonDetails: null,
+      oldUnitId: null,
+      oldUnitName: null,
+      newUnitId: null,
+      newUnitName: null,
+      mealType: null,
+      status: "open",
+      statusLabel: "Call-off",
+      changedAt: new Date("2026-11-23T12:00:00.000Z"),
+      staffingHref: "/staffing?date=2026-11-23",
+      coverageHref: "/staffing/assignments?date=2026-11-23",
+    }],
+    summary: { total: 1, open: 1, covered: 0 },
+    dateIso: "2026-11-23",
+  };
   const items = attentionFromCoverage({
     departmentId: EVS.id,
     states: [
-      evsLocation({ spaceId: "a", need: [{ teamName: "Housekeepers", state: "UNCOVERED" }] }),
+      evsLocation({
+        spaceId: "a",
+        need: [{ teamName: "Housekeepers", state: "UNCOVERED" }],
+        callOffShiftIds: ["shift-evs"],
+      }),
       evsLocation({ spaceId: "b", need: [{ teamName: "Floor care", state: "AT_RISK" }] }),
       evsLocation({ spaceId: "c", need: [{ teamName: "Housekeepers", state: "COVERED" }] }),
     ],

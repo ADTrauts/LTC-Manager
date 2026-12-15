@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { buildDietaryCoverageSummary } from "@/lib/scheduling/operational-assignments/build-coverage-summary";
 import {
+  consolidateEvaluatedCoverageSlots,
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
   resolveCoverageExpectationsForLocation,
@@ -367,4 +369,124 @@ it("counts one employee once across multiple matching Assignments and retains th
   assert.deepEqual(one.fillingAssignmentIds, ["first", "second"]);
   const two = evaluate([...samePerson, assignment({ id: "third", employeeId: "worker-b" })])[0];
   assert.equal(two.filledCount, 2); assert.equal(two.state, "COVERED");
+});
+
+function consolidated(items: CoverageExpectationItemInput[], people: CoverageAssignmentActual[]) {
+  const expectations = resolveCoverageExpectationsForLocation({
+    items,
+    context: room("space-a"),
+    cycles,
+  });
+  return consolidateEvaluatedCoverageSlots(
+    evaluateCoverageSlots({
+      expectations,
+      assignments: people,
+      spaceId: "space-a",
+      unitId: "unit-1",
+      plan: "RUNTIME_VISIBLE",
+      cycleWindows: new Map([["breakfast", window]]),
+    }),
+    {
+      facilityId: "f",
+      serviceDate: "2026-03-15",
+      departmentId: "dietary",
+      spaceId: "space-a",
+      unitId: "unit-1",
+    },
+  ).map((slot) => [slot.filledCount, slot.expectation.requiredCount, slot.state]);
+}
+
+it("keeps one required count when overlapping needs are reversed", () => {
+  const low = need({ id: "i", spaceId: "space-a", roleKey: "SERVER", requiredCount: 1 });
+  const high = need({ id: "j", spaceId: "space-a", roleKey: "SERVER", requiredCount: 2 });
+  const person = [assignment({ id: "oa-a", employeeId: "A" })];
+  assert.deepEqual(consolidated([low, high], person), consolidated([high, low], person));
+  assert.deepEqual(consolidated([low, high], person), [[1, 2, "AT_RISK"]]);
+  const none: CoverageAssignmentActual[] = [];
+  assert.deepEqual(consolidated([low, high], none), [[0, 2, "UNCOVERED"]]);
+  assert.deepEqual(consolidated([high, low], none), [[0, 2, "UNCOVERED"]]);
+  const wider = need({ id: "k", spaceId: "space-a", roleKey: "SERVER", requiredCount: 3 });
+  const two = need({ id: "i", spaceId: "space-a", roleKey: "SERVER", requiredCount: 2 });
+  assert.deepEqual(consolidated([two, wider], person), [[1, 3, "AT_RISK"]]);
+  assert.deepEqual(consolidated([wider, two], person), [[1, 3, "AT_RISK"]]);
+});
+
+it("keeps one untimed need for the same room and role", () => {
+  const first = need({ id: "i", spaceId: "space-a", roleKey: "SERVER", requiredCount: 1, applicableOperationalCycleStableKeys: [] });
+  const second = need({ id: "j", spaceId: "space-a", roleKey: "SERVER", requiredCount: 2, applicableOperationalCycleStableKeys: [] });
+  assert.deepEqual(consolidated([first, second], [assignment({ id: "oa-a", employeeId: "A" })]), [[1, 2, "AT_RISK"]]);
+});
+
+it("makes the assignment board use the same overlapping need", async () => {
+  const low = need({ id: "i", spaceId: "space-a", roleKey: "SERVER", requiredCount: 1 });
+  const high = need({ id: "j", spaceId: "space-a", roleKey: "SERVER", requiredCount: 2 });
+  const person = assignment({ id: "oa-a", employeeId: "A" });
+  async function board(items: CoverageExpectationItemInput[]) {
+    const expectations = resolveCoverageExpectationsForLocation({ items, context: room("space-a"), cycles });
+    const summary = await buildDietaryCoverageSummary({} as never, {
+      facilityId: "f",
+      departmentId: "dietary",
+      serviceDateKey: "2026-03-15",
+      planStatus: "CONFIRMED",
+      assignments: [{ ...person, coveredSpaceIds: ["space-a"] }],
+      scheduledEmployeeIds: ["A"],
+      assignedEmployeeIds: ["A"],
+      callOffEmployeeIds: [],
+      day: {
+        templates: [{ id: "tpl-1" }],
+        windows: new Map([["breakfast", window]]),
+        locations: [{
+          space: { id: "space-a", unitId: "unit-1", unit: { name: "Unit" } },
+          applicableCycles: cycles,
+          expectations,
+        }],
+        isCalledOff: () => false,
+      } as never,
+    });
+    return {
+      rows: summary.rows.map((row) => [row.filledCount, row.requiredCount, row.state]),
+      counts: [summary.covered, summary.atRisk, summary.uncovered],
+    };
+  }
+  const forward = await board([low, high]);
+  const reverse = await board([high, low]);
+  assert.deepEqual(forward, reverse);
+  assert.deepEqual(forward.rows, [[1, 2, "AT_RISK"]]);
+  assert.deepEqual(forward.counts, [0, 1, 0]);
+});
+
+it("keeps separate periods and untimed needs on a directly responsible Unit with no child rooms", async () => {
+  const target = { spaceId: null, unitId: "unit-1", roleKey: "SERVER", requiredCount: 1 };
+  const timed = need({ ...target, id: "timed", applicableOperationalCycleStableKeys: ["breakfast", "lunch"] });
+  const untimed = need({ ...target, id: "untimed", applicableOperationalCycleStableKeys: [] });
+  const duplicate = need({ ...target, id: "second-breakfast", applicableOperationalCycleStableKeys: ["breakfast"] });
+  const person = assignment({ id: "oa", employeeId: "A", coveredSpaceIds: [] });
+  const later = { startsAt: new Date("2026-03-15T16:00Z"), endsAt: new Date("2026-03-15T18:00Z") };
+  for (const items of [[timed, untimed, duplicate], [duplicate, untimed, timed]]) {
+    const expectations = resolveCoverageExpectationsForLocation({
+      items, context: { departmentId: "dietary", spaceId: null, unitId: "unit-1" }, cycles,
+    });
+    for (const filled of [false, true]) {
+      const summary = await buildDietaryCoverageSummary({} as never, {
+        facilityId: "f", departmentId: "dietary", serviceDateKey: "2026-03-15", planStatus: "CONFIRMED",
+        assignments: filled ? [{ ...person, unitName: "Unit" }] : [],
+        scheduledEmployeeIds: [], assignedEmployeeIds: filled ? ["A"] : [], callOffEmployeeIds: [],
+        day: {
+          templates: [{ id: "tpl-1" }],
+          windows: new Map([["breakfast", window], ["lunch", later]]),
+          locations: [{
+            space: { id: null, unitId: "unit-1", unit: { name: "Unit" } },
+            applicableCycles: cycles, expectations,
+          }],
+          isCalledOff: () => false,
+        } as never,
+      });
+      assert.equal(summary.rows.length, 3);
+      assert.equal(summary.uncovered, filled ? 1 : 3);
+      const states = new Map(summary.rows.map(row => [row.cycleStableKey, row.state]));
+      assert.equal(states.get("breakfast"), filled ? "COVERED" : "UNCOVERED");
+      assert.equal(states.get("lunch"), "UNCOVERED");
+      assert.equal(states.get(null), filled ? "COVERED" : "UNCOVERED");
+    }
+  }
 });

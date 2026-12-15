@@ -58,10 +58,24 @@ The projection reads the owner's product state, review flag, and window instants
 
 Dashboard attention merges the location fact and the Run requirement by that key. The known window end stays on the one location row, and the row is counted once inside the authorized department. A team view reads the selected rooms. An empty room set reads none. The department view still includes a target that is not a room. A future Record stays read-only when the location fact is the only event.
 
+## Coverage and Assignments
+
+A Coverage need is derived at read time. The projection does not store it and does not open a Coverage episode. When the need has a room and a cycle, its occurrence key is `coverageGrainKey`: facility, service date, department, room, role, and cycle. Several source items for that grain become one need. The more severe state wins. When the states match, the larger required count wins, then the lexicographically smaller source id. The counts are not added together. Every source id and filling reference stays on the winner. The room, the assignment board, and the owner snapshot use that decision. A Unit with no child rooms keeps one need per operational period. That key includes the cycle and does not open an episode. A need without a cycle uses `coverage-need:{serviceDate}:{departmentId}:{place}:{roleKey}:no-cycle` and keeps its times unknown. The snapshot evaluates a cycle only for the rooms Planning already applies, including an explicit room list. An assignment is `assignment:{serviceDate}:{assignmentId}` and keeps the assignment's own status. A recorded absence is `shift:{shiftServiceDate}:{shiftId}`, and only when one called-off shift establishes that link. The need keeps its own service date.
+
+The need does not accept completion and is not an employee task. Filling assignments and the absence keep their own identities. The assignment row stays when the person calls off. The call-off removes that person from the filled count for the overlapping shift window. Planning, the owner snapshot, and Runtime read the previous, current, and next service dates for that overlap. A replacement fills the same need. A null-department shift can appear on the presence list and does not exclude another department's Coverage.
+
+The effective local time and the effective instant are the same window boundary. The planned local time remains the window start. An untimed need stays untimed.
+
+The room, the Dashboard gap count, and the owner snapshot use that same exclusion. A team view shows a call-off only when that shift is linked to a visible assignment in an authorized room. A draft plan does not authorize the detail. An empty room set is quiet and does not say coverage is in place. If the team cannot verify those rooms, the call-off card and Shift handoff return unavailable and omit the shift ids, names, reasons, and links. The department view still includes the recorded absences in its scope. Shift handoff uses that same linked shift. A legacy unit on another shift does not place it on the team. A recorded absence is not itself an uncovered need. It becomes an alert only while a linked evaluated need is uncovered or at risk. Filling one room does not clear a second open need on the same shift.
+
+A failed Coverage or call-off read is unavailable when it would otherwise look all clear. A successful empty result stays quiet. When one source fails and another has a verified row, the verified row stays and the card says the result is incomplete. A small card keeps that warning and the known issue. A summary view still omits the detail lines.
+
+The daily presence list uses the facility service date. A `calledOffAt` value identifies the absence, including a plain "Call-off". A missing unit stays unknown.
+
 ## Boundaries
 
 Build edits the recurring plan, including the day column. Calendar displays facts across dates and compares published alternatives without creating live expectations. Dashboard shows the current operational day. Job Flow shows the assigned person's open work. Audit continues to reconstruct expected versus actual from owner history.
 
 CAL-05 controlled activation is not merged here. `origin/feat/cal-05-controlled-activation` at `61586336` is two commits ahead of the main this branch started from. Preview and activation stay separate. An unsupported dependent Key Point still surfaces as a comparison conflict.
 
-Coverage, Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.
+Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.

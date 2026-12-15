@@ -114,7 +114,7 @@ export function dedupeResolvedExpectations(
   const seen = new Set<string>();
   const out: ResolvedCoverageExpectation[] = [];
   for (const row of rows) {
-    const key = `${row.templateId}:${row.roleKey}:${row.cycleStableKey ?? ""}:${row.provenance}:${row.spaceId ?? ""}:${row.unitId ?? ""}`;
+    const key = `${row.sourceItemId ?? row.id}:${row.templateId}:${row.roleKey}:${row.cycleStableKey ?? ""}:${row.provenance}:${row.spaceId ?? ""}:${row.unitId ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(row);

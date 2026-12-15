@@ -6,7 +6,7 @@ The module is `src/lib/timeline`. It is a projection. Operational Time remains t
 
 | Document | Role |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | The shared contract, Key Points, and Record requirements |
+| [Architecture](ARCHITECTURE.md) | The shared contract, Key Points, Record requirements, and Coverage |
 | [Consumers](CONSUMERS.md) | How each surface reads the projection |
 | [Phase tracker](PHASE_TRACKER.md) | Status, evidence, and the next phase |
 

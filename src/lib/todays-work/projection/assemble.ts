@@ -47,7 +47,7 @@ export function filterCallDownsToProjectedUnits(
   const allowed = new Set(projectedUnitIds);
   const items = data.items.filter(
     (item: CallDownItem) =>
-      allowed.has(item.newUnitId) ||
+      (item.newUnitId != null && allowed.has(item.newUnitId)) ||
       (item.oldUnitId != null && allowed.has(item.oldUnitId)),
   );
   return {
