@@ -170,6 +170,8 @@ export type EmployeeRuntimeFlow = {
   milestones: EmployeeRuntimeMilestone[];
   issues: EmployeeRuntimeIssue[];
   next: EmployeeRuntimeNextAction;
+  /** The instant used to choose the next action. */
+  evaluatedAt?: Date | null;
   locationNext: EmployeeRuntimeLocationNext | null;
   device: {
     boundUnitId: string | null;

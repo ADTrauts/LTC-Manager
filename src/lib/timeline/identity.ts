@@ -15,6 +15,11 @@ export function keyPointGroupOccurrenceKey(input: {
   return `key-point-group:${input.serviceDate}:${input.cycleId}:${input.keyTimeGroupId}`;
 }
 
+/** One repair. A deadline edit, hold, reassignment, or clock change keeps this key. */
+export function workOrderOccurrenceKey(repairId: string): string {
+  return `work-order:${repairId}`;
+}
+
 /**
  * Read-only Calendar forecast. Distinct from an established expectation key.
  * Carries the published version so a later publish does not reuse the old forecast.

@@ -73,16 +73,13 @@ export type LoadedEmployeeRuntimeFlow = {
 async function buildPlantWorkOrderAttention(input: {
   facilityId: string;
   departmentId: string;
-  employeeId: string;
+  items: readonly { ownerKind: string; attention: string }[];
 }): Promise<JobFlowAttentionItem[]> {
-  const openAssigned = await prisma.repair.count({
-    where: {
-      responsibleDepartmentId: input.departmentId,
-      assignedEmployeeId: input.employeeId,
-      unit: { facilityId: input.facilityId },
-      status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS", "WAITING_ON_VENDOR", "ON_HOLD"] },
-    },
-  });
+  const openAssigned = input.items.filter(
+    (item) =>
+      item.ownerKind === "WORK_ORDER" &&
+      (item.attention === "needs_attention" || item.attention === "upcoming"),
+  ).length;
   const urgentRequests = await prisma.operationalRequest.count({
     where: {
       facilityId: input.facilityId,
@@ -239,7 +236,7 @@ export async function loadEmployeeRuntimeFlow(
     select: { status: true },
   });
 
-  const serviceDayStartsAt = getFacilityLocalTodayWindow(timezone, now).start;
+  const serviceDay = getFacilityLocalTodayWindow(timezone, now);
 
   const [assignedWorkOrders, ownCallOffExceptions] = await Promise.all([
     department.key === "PLANT"
@@ -247,7 +244,8 @@ export async function loadEmployeeRuntimeFlow(
           facilityId: input.facilityId,
           departmentId: input.departmentId,
           employeeId: input.employeeId,
-          serviceDayStartsAt,
+          serviceDayStartsAt: serviceDay.start,
+          serviceDayEndsAt: serviceDay.end,
         })
       : Promise.resolve([]),
     loadOwnCallOffAssignmentExceptions({
@@ -287,6 +285,8 @@ export async function loadEmployeeRuntimeFlow(
     // PM stays empty: actionable execution is the generated Work Order.
     preventiveMaintenance: [],
     assignmentExceptions,
+    evaluatedAt: now,
+    timeZone: timezone,
     deviceBoundUnitId: input.deviceBoundUnitId ?? input.unitId ?? null,
     offline: { stale: input.offlineStale ?? false },
   });
@@ -296,7 +296,7 @@ export async function loadEmployeeRuntimeFlow(
       ? await buildPlantWorkOrderAttention({
           facilityId: input.facilityId,
           departmentId: input.departmentId,
-          employeeId: input.employeeId,
+          items: flow.items,
         })
       : [];
 

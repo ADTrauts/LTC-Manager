@@ -264,6 +264,7 @@ export type OfflineRuntimeBundle = {
       summary: string;
       status: string;
       priority: string;
+      dueAt?: string | null;
       assetName: string | null;
       unitName: string | null;
     }>;

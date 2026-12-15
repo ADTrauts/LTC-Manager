@@ -142,6 +142,7 @@ export type SupervisorAssetExceptionItem = {
   assetId?: string;
   issueId?: string;
   workOrderId?: string;
+  workOrderOwnerDepartmentId?: string | null;
 };
 
 /**
@@ -204,7 +205,6 @@ export async function loadSupervisorAssetExceptions(
           { responsibleDepartmentId: departmentId },
         ],
         status: { in: OPEN_WORK_ORDER_STATUSES },
-        assetId: { not: null },
         ...(spaceIdFilter ? { spaceId: { in: [...spaceIdFilter] } } : {}),
       },
       orderBy: { requestedAt: "asc" },
@@ -215,6 +215,7 @@ export async function loadSupervisorAssetExceptions(
         title: true,
         status: true,
         returnToServiceReady: true,
+        responsibleDepartmentId: true,
         unitId: true,
         assetId: true,
         unit: { select: { name: true } },
@@ -283,6 +284,7 @@ export async function loadSupervisorAssetExceptions(
       sortRank: wo.returnToServiceReady ? 482 : 492,
       assetId: wo.assetId ?? undefined,
       workOrderId: wo.id,
+      workOrderOwnerDepartmentId: wo.responsibleDepartmentId,
     });
   }
 
@@ -291,6 +293,18 @@ export async function loadSupervisorAssetExceptions(
       a.sortRank - b.sortRank ||
       (a.unitName ?? "").localeCompare(b.unitName ?? ""),
   );
+
+  if (typeof prisma.assetIssue.count === "function") {
+    const issueTotal = await prisma.assetIssue.count({
+      where: {
+        facilityId,
+        departmentId,
+        ...(spaceIdFilter ? { spaceId: { in: [...spaceIdFilter] } } : {}),
+        status: { in: OPEN_ASSET_ISSUE_STATUSES },
+      },
+    });
+    return Object.assign(items, { detailIncomplete: issueTotal > openIssues.length });
+  }
 
   return items;
 }

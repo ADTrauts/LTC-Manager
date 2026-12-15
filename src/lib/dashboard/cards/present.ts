@@ -338,25 +338,33 @@ export function presentRecords(input: {
 export function presentMaintenance(input: {
   exceptions: readonly SupervisorAssetExceptionItem[];
   orders: readonly { id: string; title: string; detail: string; late: boolean; href: string }[];
+  openCount?: number;
+  incomplete?: boolean;
 }): CardResult<DashboardReadyModel> {
-  if (input.exceptions.length === 0 && input.orders.length === 0) return quiet("Nothing is waiting on a repair.");
+  const open = input.openCount ?? input.exceptions.length + input.orders.length;
+  if (open === 0 && input.incomplete) return { state: "unavailable", reason: "error" };
+  if (open === 0) return quiet("Nothing is waiting on a repair.");
   const late = input.exceptions.filter((item) => item.temporal === "Late").length + input.orders.filter((order) => order.late).length;
+  const lines = [
+    ...input.exceptions.map((item) =>
+      line({
+        id: item.issueId ?? item.workOrderId ?? item.assetId ?? item.sourceHref,
+        title: item.status,
+        detail: item.unitName,
+        tone: item.temporal === "Late" ? "late" : "attention",
+        href: item.sourceHref,
+      }),
+    ),
+    ...input.orders.map((order) =>
+      line({ id: order.id, title: order.title, detail: order.detail, tone: order.late ? "late" : "attention", href: order.href }),
+    ),
+    ...(input.incomplete
+      ? [line({ id: "maintenance-incomplete", title: "Some work order results are incomplete", tone: "attention" })]
+      : []),
+  ];
   return ready(
-    [metric("Open", input.exceptions.length + input.orders.length, tone(late, input.exceptions.length + input.orders.length))],
-    [
-      ...input.exceptions.map((item) =>
-        line({
-          id: item.issueId ?? item.workOrderId ?? item.assetId ?? item.sourceHref,
-          title: item.status,
-          detail: item.unitName,
-          tone: item.temporal === "Late" ? "late" : "attention",
-          href: item.sourceHref,
-        }),
-      ),
-      ...input.orders.map((order) =>
-        line({ id: order.id, title: order.title, detail: order.detail, tone: order.late ? "late" : "attention", href: order.href }),
-      ),
-    ],
+    [metric("Open", open, tone(late, open))],
+    lines,
   );
 }
 
@@ -488,12 +496,15 @@ export type GlanceRow = {
   overdueRecords: number;
   openWorkOrders: number;
   openRequests: number;
+  workOrdersUnavailable?: boolean;
 };
 
 export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardReadyModel> {
   if (rows.length === 0) return quiet("No Departments are on this Dashboard.");
   const needing = rows.filter(
-    (row) => row.attention + row.coverageGaps + row.overdueRecords + row.openWorkOrders + row.openRequests > 0,
+    (row) =>
+      row.workOrdersUnavailable ||
+      row.attention + row.coverageGaps + row.overdueRecords + row.openWorkOrders + row.openRequests > 0,
   );
   return ready(
     [metric("Departments needing attention", needing.length, tone(needing.length, 0))],
@@ -510,6 +521,7 @@ export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardR
         row.coverageGaps > 0 ? plural(row.coverageGaps, "coverage gap") : null,
         row.overdueRecords > 0 ? plural(row.overdueRecords, "overdue Record") : null,
         row.openWorkOrders > 0 ? plural(row.openWorkOrders, "open repair") : null,
+        row.workOrdersUnavailable ? "Work order results are incomplete" : null,
         row.openRequests > 0 ? plural(row.openRequests, "open request to Plant") : null,
       ].filter((part): part is string => part != null);
       const hot = row.attention + row.overdueRecords + row.coverageGaps + row.openRequests;
@@ -517,7 +529,7 @@ export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardR
         id: row.departmentId,
         title: row.name,
         detail: counts.length > 0 ? `${operator} · ${counts.join(" · ")}` : operator,
-        tone: tone(hot, 0),
+        tone: row.workOrdersUnavailable ? "attention" : tone(hot, 0),
         href: countsOnly ? null : `/dashboard?scope=department:${row.departmentId}`,
       });
     }),

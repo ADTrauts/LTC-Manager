@@ -27,7 +27,7 @@ import { resolvePreferredRepairProviderForAsset } from "./responsibility";
 import { isKnowledgeProcedureCategory } from "@/lib/knowledge/version-semantics";
 
 import { ensureDefaultMaintenanceCategories } from "./maintenance-categories";
-import { normalizeAssetStatus, OPEN_ASSET_ISSUE_STATUSES } from "./types";
+import { normalizeAssetStatus, OPEN_ASSET_ISSUE_STATUSES, OPEN_WORK_ORDER_STATUSES } from "./types";
 import {
   appendRepairUpdate,
   loadWorkOrderScoped,
@@ -1229,39 +1229,89 @@ export async function loadWorkOrder(
   };
 }
 
+export const WORK_ORDER_QUEUE_DETAIL_LIMIT = 80;
+
+export function workOrderQueueWhere(input: {
+  facilityId: string;
+  departmentId: string;
+  spaceIdFilter?: ReadonlySet<string>;
+}) {
+  return {
+    unit: { facilityId: input.facilityId },
+    ...(input.spaceIdFilter ? { spaceId: { in: [...input.spaceIdFilter] } } : {}),
+    OR: [
+      { responsibleDepartmentId: input.departmentId },
+      { requestingDepartmentId: input.departmentId },
+    ],
+    status: { in: [...OPEN_WORK_ORDER_STATUSES] },
+  };
+}
+
+/** Open repairs this department owns. A request it only placed is not part of the count. */
+export function ownedOpenWorkOrderWhere(input: {
+  facilityId: string;
+  departmentId: string;
+  spaceIdFilter?: ReadonlySet<string>;
+}) {
+  return {
+    unit: { facilityId: input.facilityId },
+    ...(input.spaceIdFilter ? { spaceId: { in: [...input.spaceIdFilter] } } : {}),
+    responsibleDepartmentId: input.departmentId,
+    status: { in: [...OPEN_WORK_ORDER_STATUSES] },
+  };
+}
+
+/**
+ * Open repairs only, counted separately from the bounded detail page.
+ * Newer closed repairs cannot push an older open repair out of the count.
+ */
+export async function queryWorkOrderQueue(
+  client: DbClient,
+  input: { facilityId: string; departmentId: string; take?: number; spaceIdFilter?: ReadonlySet<string> },
+) {
+  const where = workOrderQueueWhere(input);
+  const ownedWhere = ownedOpenWorkOrderWhere(input);
+  const take = input.take ?? WORK_ORDER_QUEUE_DETAIL_LIMIT;
+  const [ownedOpenCount, queueCount, rows] = await Promise.all([
+    client.repair.count({ where: ownedWhere }),
+    client.repair.count({ where }),
+    client.repair.findMany({
+      where,
+      include: {
+        maintenanceCategory: true,
+        pmOccurrence: {
+          select: {
+            id: true,
+            scheduledDate: true,
+            planVersion: { select: { name: true } },
+          },
+        },
+      },
+      orderBy: [{ dueAt: "asc" }, { requestedAt: "asc" }],
+      take,
+    }),
+  ]);
+  const ownedOnPage = rows.filter((row) => row.responsibleDepartmentId === input.departmentId).length;
+  return {
+    openCount: ownedOpenCount,
+    rows,
+    detailIncomplete: ownedOpenCount > ownedOnPage || queueCount > rows.length,
+  };
+}
+
 export async function listWorkOrders(
   session: FacilitySession,
   input: { facilityId: string; departmentId: string; take?: number; client?: DbClient; spaceIdFilter?: ReadonlySet<string> },
 ) {
   const client = input.client ?? prisma;
-  await resolveWorkOrderActorAuthority(session, input.facilityId, input.departmentId);
-  const rows = await client.repair.findMany({
-    where: {
-      unit: { facilityId: input.facilityId },
-      ...(input.spaceIdFilter ? { spaceId: { in: [...input.spaceIdFilter] } } : {}),
-      OR: [
-        { responsibleDepartmentId: input.departmentId },
-        { requestingDepartmentId: input.departmentId },
-      ],
-    },
-    include: {
-      maintenanceCategory: true,
-      pmOccurrence: {
-        select: {
-          id: true,
-          scheduledDate: true,
-          planVersion: { select: { name: true } },
-        },
-      },
-    },
-    orderBy: { requestedAt: "desc" },
-    take: input.take ?? 80,
-  });
-  return rows.map((workOrder) => ({
+  await resolveWorkOrderActorAuthority(session, input.facilityId, input.departmentId, { purpose: "read" });
+  const queue = await queryWorkOrderQueue(client, input);
+  const listed = queue.rows.map((workOrder) => ({
     workOrder,
     presentation: presentWorkOrder(workOrder),
     preventive: presentPmWorkOrderContext(workOrder),
   }));
+  return Object.assign(listed, { openCount: queue.openCount, detailIncomplete: queue.detailIncomplete });
 }
 
 export async function holdWorkOrder(

@@ -13,6 +13,7 @@ export {
   establishedKeyPointOccurrenceKey,
   forecastKeyPointIdentity,
   keyPointGroupOccurrenceKey,
+  workOrderOccurrenceKey,
 } from "./identity";
 
 export {
@@ -32,6 +33,8 @@ export {
 } from "./project-key-point";
 
 export { projectRecordRequirement, recordExecutionClosed } from "./project-record";
+
+export { projectWorkOrder, workOrderEmployeeAttention, type ProjectedWorkOrder } from "./project-work-order";
 
 export {
   assignmentOccurrenceKey,

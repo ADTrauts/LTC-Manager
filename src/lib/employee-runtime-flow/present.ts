@@ -2,13 +2,14 @@
  * EmployeeRuntimeFlow → Neighborhood / SPACE employee presentation.
  * Phase 2C-2C: primary normalized source is flow.items. Parallel collections
  * enrich href/actions only — they must not create duplicate visible rows.
- * Labels and grouping only. Does not resolve OA, RLS, evidence, or next.
+ * Labels and grouping only. A room's next action is chosen once from that room.
  */
 
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
 import { formatClock } from "@/lib/unit-workspace/space";
 
 import type { JobFlowItem, JobFlowItemAttention, JobFlowOwnerKind } from "./job-flow-item";
+import { resolveRoomNextAction } from "./next-action";
 import { operationSummaryLabel } from "./operation";
 import type {
   EmployeeEvidenceCategory,
@@ -17,6 +18,7 @@ import type {
   EmployeeRuntimeIssue,
   EmployeeRuntimeLocation,
   EmployeeRuntimeMilestone,
+  EmployeeRuntimeNextAction,
 } from "./types";
 import {
   EMPLOYEE_ASSIGNMENT_UNAVAILABLE_LABEL,
@@ -93,7 +95,7 @@ export type EmployeeRuntimeExperienceView = {
   operationLabel: string | null;
   currentAssignment: { roleLabel: string; locationSummary: string | null } | null;
   upcomingAssignment: { roleLabel: string; locationSummary: string | null; startsAtLabel: string | null } | null;
-  next: { label: string; href: string | null } | null;
+  next: { label: string; href: string | null; actionLabel: "Open" | "Start" } | null;
   locationNext: { label: string; timeLabel: string } | null;
   deviceMismatch: boolean;
   mismatchLabel: string | null;
@@ -304,15 +306,27 @@ function presentWorkOrderItem(
   item: JobFlowItem,
   flow: EmployeeRuntimeFlow,
 ): EmployeeRuntimePresentedItem {
+  const status = item.ownerState.split(":")[0] ?? item.ownerState;
+  const closed = status === "COMPLETED" || status === "CANCELLED" || item.attention === "completed" || item.attention === "not_applicable";
+  const stateLabel =
+    status === "CANCELLED"
+      ? "Cancelled"
+      : status === "COMPLETED"
+        ? "Completed"
+        : item.attention === "needs_attention"
+          ? "Overdue"
+          : item.attention === "upcoming" && item.time.dueAt == null
+            ? "Assigned"
+            : attentionStateLabel(item.attention, status);
   return {
     id: item.ownerId,
     kind: "work_order",
     label: item.label,
-    stateLabel: attentionStateLabel(item.attention, item.ownerState.split(":")[0] ?? item.ownerState),
+    stateLabel,
     spaceId: item.place.spaceId,
     spaceName: spaceNameFor(item.place.spaceId, flow.locations),
     href: item.href,
-    actionLabel: item.attention === "completed" ? "View" : "Open",
+    actionLabel: closed ? "View" : "Open",
     ownerKind: "WORK_ORDER",
   };
 }
@@ -449,31 +463,45 @@ function spaceAttention(
   return "No work currently due";
 }
 
-function nextHref(
+function selectedNext(
+  flow: EmployeeRuntimeFlow,
+  grain: "neighborhood" | "space",
+  spaceId: string | null,
+  showExecution: boolean,
+): EmployeeRuntimeNextAction {
+  if (grain === "space" && spaceId && showExecution) {
+    return resolveRoomNextAction({
+      items: flow.items,
+      spaceId,
+      currentAssignment: flow.currentAssignment,
+      upcomingAssignment: flow.upcomingAssignment,
+      locationNext: flow.locationNext,
+      evaluatedAt: flow.evaluatedAt ?? null,
+    });
+  }
+  return flow.next;
+}
+
+function destinationForNext(
+  next: EmployeeRuntimeNextAction,
   landingUnitId: string,
-  workOrders: EmployeeRuntimePresentedItem[],
   evidence: EmployeeRuntimePresentedItem[],
   flow: EmployeeRuntimeFlow,
 ): string | null {
-  const next = flow.next;
   if (next.kind === "none") return null;
+  const selected = flow.items.find((row) => row.ownerId === next.sourceId);
   if (next.kind === "due_work_order" || next.kind === "upcoming_work_order") {
-    return (
-      workOrders.find((row) => row.id === next.sourceId)?.href ??
-      flow.items.find((row) => row.ownerId === next.sourceId)?.href ??
-      null
-    );
+    return selected?.href ?? null;
   }
   if (next.kind.endsWith("_evidence")) {
-    return evidence.find((row) => row.id === next.sourceId)?.href ?? null;
+    return selected?.href ?? evidence.find((row) => row.id === next.sourceId)?.href ?? null;
   }
   if (next.kind === "milestone" && next.spaceId) {
-    const point = flow.items.find((row) => row.ownerId === next.sourceId);
-    if (point?.acceptsCompletion === false) return null;
-    return spaceHref(landingUnitId, next.spaceId);
+    if (selected?.acceptsCompletion === false) return null;
+    return selected?.href ?? spaceHref(landingUnitId, next.spaceId);
   }
   if (next.spaceId) return spaceHref(landingUnitId, next.spaceId);
-  return null;
+  return selected?.href ?? null;
 }
 
 export function presentEmployeeRuntimeExperience(input: {
@@ -489,16 +517,26 @@ export function presentEmployeeRuntimeExperience(input: {
   const spaceAssigned = spaceId ? flow.responsibility.assignedSpaceIds.includes(spaceId) : true;
   const showExecution =
     flow.assignmentAvailability === "evaluated" && !flow.device.mismatch && spaceAssigned;
+  const showPersonalWorkOrders = !showExecution && !flow.device.mismatch && grain !== "space";
   const effectiveFilter = showExecution ? (grain === "space" ? spaceId : null) : "__none__";
 
   const presented = showExecution
     ? presentItemsFromCanonical(flow, landingUnitId, effectiveFilter)
-    : {
-        workOrders: [] as EmployeeRuntimePresentedItem[],
-        evidence: [] as EmployeeRuntimePresentedItem[],
-        milestones: [] as EmployeeRuntimePresentedMilestone[],
-        exceptions: [] as EmployeeRuntimePresentedException[],
-      };
+    : showPersonalWorkOrders
+      ? {
+          workOrders: flow.items
+            .filter((item) => item.ownerKind === "WORK_ORDER")
+            .map((item) => presentWorkOrderItem(item, flow)),
+          evidence: [] as EmployeeRuntimePresentedItem[],
+          milestones: [] as EmployeeRuntimePresentedMilestone[],
+          exceptions: [] as EmployeeRuntimePresentedException[],
+        }
+      : {
+          workOrders: [] as EmployeeRuntimePresentedItem[],
+          evidence: [] as EmployeeRuntimePresentedItem[],
+          milestones: [] as EmployeeRuntimePresentedMilestone[],
+          exceptions: [] as EmployeeRuntimePresentedException[],
+        };
   const workOrders = presented.workOrders;
   const evidenceItems = presented.evidence;
 
@@ -550,13 +588,15 @@ export function presentEmployeeRuntimeExperience(input: {
           startsAtLabel: upcoming.startsAt ? formatClock(upcoming.startsAt, timezone) : null,
         }
       : null,
-    next:
-      showExecution && flow.next.kind !== "none"
-        ? {
-            label: flow.next.label,
-            href: nextHref(landingUnitId, workOrders, evidenceItems, flow),
-          }
-        : null,
+    next: (() => {
+      const next = selectedNext(flow, grain, spaceId, showExecution);
+      if (next.kind === "none" || (!showExecution && !showPersonalWorkOrders)) return null;
+      return {
+        label: next.label,
+        href: destinationForNext(next, landingUnitId, evidenceItems, flow),
+        actionLabel: next.kind === "due_work_order" || next.kind === "upcoming_work_order" ? "Open" : "Start",
+      };
+    })(),
     locationNext:
       showExecution && flow.locationNext
         ? {

@@ -50,6 +50,10 @@ export type ComposeEmployeeRuntimeFlowInput = {
   /** Pre-WO PM rows; omit when WO owns execution. */
   preventiveMaintenance?: readonly JobFlowPreventiveMaintenanceSource[];
   assignmentExceptions?: readonly JobFlowAssignmentExceptionSource[];
+  /** Shared evaluation instant. Work Order bands use this clock and no other. */
+  evaluatedAt?: Date | null;
+  /** Facility timezone for the projected local clock. */
+  timeZone?: string | null;
   deviceBoundUnitId?: string | null;
   offline?: {
     bundleRevision?: string | null;
@@ -89,6 +93,7 @@ function emptyFlow(
     milestones: [],
     issues: [],
     next: { kind: "none", label: "", spaceId: null, sourceId: "" },
+    evaluatedAt: input.evaluatedAt ?? null,
     locationNext: null,
     device: {
       boundUnitId: input.deviceBoundUnitId ?? null,
@@ -249,17 +254,28 @@ export function composeEmployeeRuntimeFlow(
 
   if (!input.currentAssignment && !input.upcomingAssignment) {
     const signedIn = emptyFlow(input, "no_confirmed_assignment", mismatch);
+    const items = composeJobFlowItems({
+      workOrders: input.workOrders,
+      preventiveMaintenance: input.preventiveMaintenance,
+      assignmentExceptions: input.assignmentExceptions,
+      evaluatedAt: input.evaluatedAt ?? null,
+      timeZone: input.timeZone,
+    });
     return {
       ...signedIn,
       responsibility: {
         ...signedIn.responsibility,
         unitId: input.deviceBoundUnitId ?? null,
       },
-      items: composeJobFlowItems({
-          workOrders: input.workOrders,
-          preventiveMaintenance: input.preventiveMaintenance,
-          assignmentExceptions: input.assignmentExceptions,
-        }),
+      items,
+      next: resolveEmployeeNextAction({
+        items,
+        currentAssignment: null,
+        upcomingAssignment: null,
+        locationNext: null,
+        evaluatedAt: input.evaluatedAt ?? null,
+      }),
+      evaluatedAt: input.evaluatedAt ?? null,
     };
   }
 
@@ -282,6 +298,7 @@ export function composeEmployeeRuntimeFlow(
   const milestones = collectMilestones(states);
   const issues = collectIssues(states);
   const locationNext = earliestLocationNext(states);
+  const evaluatedAt = input.evaluatedAt ?? states.find((state) => state.asOf?.now)?.asOf.now ?? null;
   const items = composeJobFlowItems({
       harborEvidence,
       templateEvidence,
@@ -289,13 +306,15 @@ export function composeEmployeeRuntimeFlow(
       workOrders: input.workOrders,
       preventiveMaintenance: input.preventiveMaintenance,
       assignmentExceptions: input.assignmentExceptions,
+      evaluatedAt,
+      timeZone: input.timeZone,
     });
   const next = resolveEmployeeNextAction({
     items,
     currentAssignment: input.currentAssignment,
     upcomingAssignment: input.upcomingAssignment,
     locationNext,
-    evaluatedAt: states.find((state) => state.asOf?.now)?.asOf.now ?? null,
+    evaluatedAt,
   });
 
   return {
@@ -321,6 +340,7 @@ export function composeEmployeeRuntimeFlow(
     milestones,
     issues,
     next,
+    evaluatedAt,
     locationNext,
     device: {
       boundUnitId: deviceBoundUnitId,

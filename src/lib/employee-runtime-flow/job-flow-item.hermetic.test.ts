@@ -162,7 +162,7 @@ test("Plant: assigned and completed Work Orders; unauthorized rows never enter v
   assert.equal(items.length, 2);
   assert.equal(items[0]?.ownerKind, "WORK_ORDER");
   assert.equal(items[0]?.href, "/repairs/wo-1");
-  assert.equal(items[0]?.attention, "due_now");
+  assert.equal(items[0]?.attention, "upcoming");
   assert.equal(items[1]?.attention, "completed");
   // Adapter does not invent facility-wide visibility — empty input stays empty.
   assert.deepEqual(jobFlowItemsFromWorkOrders([]), []);
@@ -247,7 +247,7 @@ test("Platform: stable identity, deterministic sort, domain state preserved, no 
     twice.map((row) => `${row.ownerKind}:${row.ownerId}:${row.attention}`),
   );
   assert.equal(once.length, 2);
-  assert.equal(once[0]?.attention, "due_now");
+  assert.equal(once[0]?.attention, "upcoming");
   assert.equal(once[0]?.ownerId, "wo-b");
   assert.equal(once[1]?.attention, "completed");
   assert.equal(dedupeJobFlowItems(once).length, 2);
