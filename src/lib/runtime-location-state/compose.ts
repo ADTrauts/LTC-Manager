@@ -34,9 +34,8 @@ import {
   selectGoverningKeyPointTimings,
   shiftOccurrenceKey,
 } from "@/lib/timeline";
-import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
 import {
-  coverageStateSeverity,
+  consolidateEvaluatedCoverageSlots,
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
   matchingAssignmentsForSlot,
@@ -46,7 +45,6 @@ import {
   type CoverageAssignmentActual,
   type CoverageCycleRef,
   type CoverageTemplateVersionRow,
-  type EvaluatedCoverageSlot,
 } from "@/lib/scheduling/coverage-expectations";
 
 import { deriveRuntimeLocationAnswers } from "./answers";
@@ -133,39 +131,6 @@ export type ExcludedCoverageAssignment = CoverageAssignmentActual & {
 
 function emptyCoverage(availability: RuntimeCoverageState["availability"]): RuntimeCoverageState {
   return { availability, planLifecycle: null, slots: [] };
-}
-
-function mergeSlotsByGrain(
-  slots: readonly EvaluatedCoverageSlot[],
-  input: { facilityId: string; serviceDate: string; departmentId: string; spaceId: string },
-): EvaluatedCoverageSlot[] {
-  const merged = new Map<string, EvaluatedCoverageSlot>();
-  for (const slot of slots) {
-    const cycleStableKey = slot.expectation.cycleStableKey;
-    const key = cycleStableKey
-      ? coverageGrainKey({
-          facilityId: input.facilityId,
-          serviceDate: input.serviceDate,
-          departmentId: input.departmentId,
-          spaceId: input.spaceId,
-          responsibility: slot.expectation.roleKey,
-          cycleStableKey,
-        })
-      : `item:${slot.expectation.sourceItemId ?? slot.expectation.id}`;
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, slot);
-      continue;
-    }
-    const winner =
-      coverageStateSeverity(slot.state) > coverageStateSeverity(existing.state) ? slot : existing;
-    const other = winner === slot ? existing : slot;
-    merged.set(key, {
-      ...winner,
-      fillingAssignmentIds: [...new Set([...winner.fillingAssignmentIds, ...other.fillingAssignmentIds])],
-    });
-  }
-  return [...merged.values()];
 }
 
 function periodCycleRefs(cycles: readonly OperationalCycleDefinition[]): CoverageCycleRef[] {
@@ -360,7 +325,7 @@ function composeTemplateCoverage(input: {
   }
 
   const windows = cycleWindows(input.cycles, input.operationalDateKey, input.timezone);
-  const evaluated = mergeSlotsByGrain(
+  const evaluated = consolidateEvaluatedCoverageSlots(
     evaluateCoverageSlots({
       expectations,
       assignments: input.assignments,
@@ -374,6 +339,7 @@ function composeTemplateCoverage(input: {
       serviceDate: input.operationalDateKey,
       departmentId: input.space.departmentId,
       spaceId: input.space.spaceId,
+      unitId: input.space.unitId,
     },
   );
 

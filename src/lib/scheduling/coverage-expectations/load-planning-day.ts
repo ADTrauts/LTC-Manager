@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import { buildCyclesByStableKey } from "@/lib/operational-cycles/effective-cycle-spaces";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
-import { cycleAppliesToSpace, cycleAppliesToUnit } from "@/lib/operational-cycles/resolve-operational-cycle";
+import { coverageCyclesForPlace } from "./applicable-cycles";
 import { calledOffShiftExcludesAssignment, coverageCallOffQueryDates } from "../call-off-window";
 import { loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
 import { resolveCoverageExpectationsForLocation } from "./match-expectation";
@@ -64,9 +64,11 @@ export async function loadPlanningCoverageDay(
   // Direct Department responsibility still permits a Unit-wide placement.
   const places = [...spaces, ...unitsWithoutRooms.map(unit => ({ id: null, name: null, unitId: unit.id, unit }))];
   const locations = places.map(space => {
-    const applicableCycles = periods.filter(cycle => space.unitId && space.unit
-      ? cycleAppliesToUnit(cycle, { id: space.unitId, unitType: space.unit.unitType, spaceIds: space.id ? [space.id] : [] }, byStableKey)
-      : space.id !== null && cycleAppliesToSpace(cycle, space.id, byStableKey));
+    const applicableCycles = coverageCyclesForPlace(cycles, {
+      id: space.id,
+      unitId: space.unitId,
+      unit: space.unit,
+    });
     const expectations = resolveCoverageExpectationsForLocation({
       items, context: { departmentId, spaceId: space.id, unitId: space.unitId }, cycles: applicableCycles,
     });

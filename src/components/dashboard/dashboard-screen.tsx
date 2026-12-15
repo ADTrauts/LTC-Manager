@@ -165,11 +165,19 @@ async function loadCardView({
     state = "unavailable";
     message = "This card could not be loaded.";
   }
-  const shownMetrics = eligible.form === "summary" || size !== "S" ? metrics : metrics.slice(0, 1);
+  const knownMetrics = metrics.filter((metric) => metric.tone !== "ok");
+  const shownMetrics =
+    eligible.form === "summary" || size !== "S" ? metrics : knownMetrics.length > 0 ? knownMetrics : metrics.slice(0, 1);
+  const availabilityLine = (item: DashboardReadyModel["lines"][number]) =>
+    /incomplete|unavailable|partial/i.test(`${item.id} ${item.title} ${item.detail ?? ""}`);
+  const criticalLines = lines.filter(availabilityLine);
+  const ordinaryLines = lines.filter((item) => !availabilityLine(item));
+  const keptLines = ordinaryLines.slice(0, lineLimit(size));
+  const keptIds = new Set(keptLines.map((item) => item.id));
   const shownLines =
     eligible.accessMode === "SUMMARY"
       ? []
-      : lines.slice(0, lineLimit(size)).map((item) => ({
+      : [...keptLines, ...criticalLines.filter((item) => !keptIds.has(item.id))].map((item) => ({
           ...item,
           href: item.href && isDashboardHrefAuthorized(viewer, item.href) ? dashboardHrefForViewer(viewer, item.href) : null,
         }));

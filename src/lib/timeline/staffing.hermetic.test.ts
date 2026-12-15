@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadAttention, loadCallOffs, loadCoverage } from "@/lib/dashboard/cards/load";
+import { loadAttention, loadCallOffs, loadCoverage, loadHandoff } from "@/lib/dashboard/cards/load";
 import { presentCallOffs, presentCoverage } from "@/lib/dashboard/cards/present";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
@@ -723,4 +723,76 @@ test("a failed attention read is not an empty attention list, and a partial floo
   }
   assert.match(JSON.stringify(callOffCard), /A Pilot/);
   assert.match(JSON.stringify(callOffCard), /incomplete/i);
+});
+
+test("a team hides unverified call-offs, and handoff follows the linked shift", async () => {
+  const team = { scope: { kind: "TEAM", departmentId: "dietary", teamIds: ["team-c"], roomIds: ["2C"] } } as DashboardViewer;
+  const department = { scope: { kind: "DEPARTMENT", departmentId: "dietary" } } as DashboardViewer;
+  const recorded = {
+    dateIso: DAY,
+    summary: { total: 2, open: 2, covered: 0 },
+    items: [
+      { ...callOff("shift-A", "A Pilot").items[0], reason: "Call-off" },
+      { ...callOff("shift-D", "A Pilot").items[0], reason: "2D-only reason", newUnitId: "unit-2" },
+    ],
+  };
+  const states = [room("2C", "A", true)];
+  const hidden = await loadCallOffs({
+    viewer: team,
+    facts: {
+      departmentIds: ["dietary"],
+      runtimeLocations: async () => { throw new Error("synthetic placement read failure"); },
+      callOffs: async () => recorded,
+    } as unknown as DashboardFactPack,
+    size: "S",
+  });
+  assert.equal(hidden.state, "unavailable");
+  assert.equal(/2D-only|shift-D|A Pilot|Recorded/.test(JSON.stringify(hidden)), false);
+
+  const empty = await loadCallOffs({
+    viewer: { scope: { kind: "TEAM", departmentId: "dietary", teamIds: ["team-c"], roomIds: [] } } as DashboardViewer,
+    facts: {
+      departmentIds: ["dietary"],
+      runtimeLocations: async () => { throw new Error("synthetic placement read failure"); },
+      callOffs: async () => recorded,
+    } as unknown as DashboardFactPack,
+    size: "S",
+  });
+  assert.equal(empty.state, "quiet");
+
+  const board = {
+    board: { locations: [{ location: { unitId: "unit-2", rooms: [{ spaceId: "2C" }] }, derivedStatus: "on_track" }] },
+    operationContext: {},
+  };
+  const handoffFacts = {
+    departmentIds: ["dietary"],
+    runtimeLocations: async () => states,
+    operatingBoard: async () => board,
+    callOffs: async () => recorded,
+  } as unknown as DashboardFactPack;
+  const hand = await loadHandoff({ viewer: team, facts: handoffFacts, size: "M" });
+  assert.equal(JSON.stringify(hand).includes("2D-only"), false);
+  assert.equal(JSON.stringify(hand).includes("shift-D"), false);
+
+  const draft = room("2C", "A", true);
+  draft.coverage.planLifecycle = "DRAFT";
+  const draftHand = await loadHandoff({
+    viewer: team,
+    facts: { ...handoffFacts, runtimeLocations: async () => [draft] } as DashboardFactPack,
+    size: "M",
+  });
+  assert.equal(JSON.stringify(draftHand).includes("2D-only"), false);
+  assert.equal(JSON.stringify(draftHand).includes("Call-off"), false);
+
+  const lost = await loadHandoff({
+    viewer: team,
+    facts: { ...handoffFacts, callOffs: async () => { throw new Error("synthetic unavailable read"); } } as DashboardFactPack,
+    size: "M",
+  });
+  assert.equal(lost.state, "unavailable");
+  assert.equal(JSON.stringify(lost).includes("clear handoff"), false);
+
+  const departmentHand = await loadHandoff({ viewer: department, facts: handoffFacts, size: "M" });
+  assert.match(JSON.stringify(departmentHand), /2D-only/);
+  assert.match(JSON.stringify(departmentHand), /Call-off/);
 });

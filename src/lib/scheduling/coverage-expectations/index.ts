@@ -36,11 +36,13 @@ export {
 export {
   assignmentCoversLocation,
   assignmentOverlapsCycle,
+  consolidateEvaluatedCoverageSlots,
   coverageStateSeverity,
   evaluateCoverageSlotState,
   evaluateCoverageSlots,
   matchingAssignmentsForSlot,
   planLifecycleFromStatus,
+  preferCoverageNeed,
   type EvaluatedCoverageSlot,
 } from "./evaluate-coverage";
 export {

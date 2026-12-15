@@ -9,6 +9,7 @@
  * text heuristics. If that field is absent, only partial-fill AT_RISK applies.
  */
 
+import { coverageGrainKey } from "@/lib/scheduling/coverage-episodes/decide";
 import { responsibilityWindowsOverlap } from "@/lib/scheduling/operational-assignments/responsibility-window";
 import { isPlanFrontlineVisible } from "@/lib/scheduling/operational-assignments/assignment-plan";
 
@@ -33,6 +34,95 @@ const COVERAGE_STATE_SEVERITY: Record<CanonicalCoverageState, number> = {
 /** Higher means the need is less filled. One grain keeps the more severe state. */
 export function coverageStateSeverity(state: CanonicalCoverageState): number {
   return COVERAGE_STATE_SEVERITY[state];
+}
+
+/**
+ * One decision for equivalent evaluated needs.
+ * The more severe state wins. When the states match, the larger required count wins.
+ * When those also match, the lexicographically smaller source id wins.
+ * Callers keep every source id and filling reference, and do not add the counts.
+ */
+export function preferCoverageNeed<T>(input: {
+  candidate: T;
+  existing: T;
+  state: (row: T) => CanonicalCoverageState;
+  requiredCount: (row: T) => number;
+  sourceId: (row: T) => string;
+}): T {
+  const severity =
+    coverageStateSeverity(input.state(input.candidate)) - coverageStateSeverity(input.state(input.existing));
+  if (severity > 0) return input.candidate;
+  if (severity < 0) return input.existing;
+  const required = input.requiredCount(input.candidate) - input.requiredCount(input.existing);
+  if (required > 0) return input.candidate;
+  if (required < 0) return input.existing;
+  const candidateId = input.sourceId(input.candidate);
+  const existingId = input.sourceId(input.existing);
+  return candidateId < existingId ? input.candidate : input.existing;
+}
+
+function evaluatedNeedKey(
+  slot: EvaluatedCoverageSlot,
+  place: {
+    facilityId: string;
+    serviceDate: string;
+    departmentId: string;
+    spaceId: string | null;
+    unitId: string | null;
+  },
+): string {
+  const cycleStableKey = slot.expectation.cycleStableKey;
+  if (cycleStableKey && place.spaceId) {
+    return coverageGrainKey({
+      facilityId: place.facilityId,
+      serviceDate: place.serviceDate,
+      departmentId: place.departmentId,
+      spaceId: place.spaceId,
+      responsibility: slot.expectation.roleKey,
+      cycleStableKey,
+    });
+  }
+  const located = place.spaceId
+    ? `space:${place.spaceId}`
+    : place.unitId
+      ? `unit:${place.unitId}`
+      : "unplaced";
+  return `coverage-need:${place.serviceDate}:${place.departmentId}:${located}:${slot.expectation.roleKey}:no-cycle`;
+}
+
+/** Collapse equivalent needs before a room, the assignment board, or the Timeline counts them. */
+export function consolidateEvaluatedCoverageSlots(
+  slots: readonly EvaluatedCoverageSlot[],
+  place: {
+    facilityId: string;
+    serviceDate: string;
+    departmentId: string;
+    spaceId: string | null;
+    unitId: string | null;
+  },
+): EvaluatedCoverageSlot[] {
+  const merged = new Map<string, EvaluatedCoverageSlot>();
+  for (const slot of slots) {
+    const key = evaluatedNeedKey(slot, place);
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, slot);
+      continue;
+    }
+    const winner = preferCoverageNeed({
+      candidate: slot,
+      existing,
+      state: (row) => row.state,
+      requiredCount: (row) => row.expectation.requiredCount,
+      sourceId: (row) => row.expectation.sourceItemId ?? row.expectation.id,
+    });
+    const other = winner === slot ? existing : slot;
+    merged.set(key, {
+      ...winner,
+      fillingAssignmentIds: [...new Set([...winner.fillingAssignmentIds, ...other.fillingAssignmentIds])],
+    });
+  }
+  return [...merged.values()];
 }
 
 export function planLifecycleFromStatus(

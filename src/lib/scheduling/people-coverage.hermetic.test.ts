@@ -3,13 +3,22 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { peopleChangeIsMove } from "./people-coverage";
+import { peopleChangeIsMove, shiftServiceDateWindow } from "./people-coverage";
 
 test("a call-off is not a move", () => {
   assert.equal(peopleChangeIsMove("call-off"), false);
   assert.equal(peopleChangeIsMove("no-call-no-show"), false);
   assert.equal(peopleChangeIsMove("late-arrival"), false);
   assert.equal(peopleChangeIsMove(null), false);
+});
+
+test("a call-off transaction stays on the shift's own service date", () => {
+  const window = shiftServiceDateWindow("2026-12-15");
+  assert.equal(window.start.toISOString(), "2026-12-15T00:00:00.000Z");
+  assert.equal(window.end.toISOString(), "2026-12-16T00:00:00.000Z");
+  const source = readFileSync("src/lib/scheduling/people-coverage.ts", "utf8");
+  assert.match(source, /shiftServiceDateWindow\(input\.serviceDate\)/);
+  assert.equal(source.includes("coverageCallOffQueryDates"), false);
 });
 
 test("a reassignment is a move", () => {

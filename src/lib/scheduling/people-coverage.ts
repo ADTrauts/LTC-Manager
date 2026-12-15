@@ -14,7 +14,12 @@ export function peopleChangeIsMove(template: string | null | undefined): boolean
   return template != null && MOVE_TEMPLATES.has(template);
 }
 
-function dayWindow(serviceDate: string): { start: Date; end: Date } {
+/**
+ * The shift's own service date. A call-off on the next date is outside this window,
+ * so this transaction does not open an episode for the previous night.
+ * Timeline reads do not write episodes. Scheduled Evaluation still revisits open episodes.
+ */
+export function shiftServiceDateWindow(serviceDate: string): { start: Date; end: Date } {
   const start = facilityLocalDateToServiceDate(serviceDate);
   const end = new Date(start);
   end.setUTCDate(end.getUTCDate() + 1);
@@ -28,7 +33,7 @@ export async function markShiftsCalledOff(input: {
   reason: string;
   now?: Date;
 }): Promise<{ marked: number; attentionOutboxIds: string[] }> {
-  const { start, end } = dayWindow(input.serviceDate);
+  const { start, end } = shiftServiceDateWindow(input.serviceDate);
   const serviceDateKey = input.serviceDate.slice(0, 10);
   const calledOffAt = input.now ?? new Date();
   const result = await prisma.$transaction(async (tx) => {
