@@ -12,7 +12,9 @@ import {
   establishedKeyPointOccurrenceKey,
   isKeyPointExecutionClosed,
   keyPointReviewRequired,
+  projectRecordRequirement,
   workOrderPriorityRank,
+  type TimelineEntry,
 } from "@/lib/timeline";
 
 import type {
@@ -140,28 +142,44 @@ const ATTENTION_ORDER: Record<JobFlowItemAttention, number> = {
   not_applicable: 5,
 };
 
-function harborEvidenceAttention(
-  category: EmployeeRuntimeEvidenceItem["category"],
-): JobFlowItemAttention {
-  switch (category) {
-    case "needs_attention":
-      return "needs_attention";
-    case "due_now":
-      return "due_now";
-    case "upcoming":
-      return "upcoming";
-    case "completed":
+function recordAttention(entry: TimelineEntry): JobFlowItemAttention {
+  if (!entry.executionOpen) {
+    if (entry.ownerStatus === "COMPLETED" || entry.ownerStatus === "COMPLETED_WITH_EXCEPTION") {
       return "completed";
-    default:
-      return "informational";
+    }
+    if (entry.ownerStatus === "NOT_APPLICABLE" || entry.ownerStatus === "NEEDS_SETUP") {
+      return "not_applicable";
+    }
+    return "informational";
   }
+  if (entry.ownerStatus === "OVERDUE" || entry.reviewRequired) return "needs_attention";
+  if (entry.ownerStatus === "DUE") return "due_now";
+  if (entry.ownerStatus === "UPCOMING") return "upcoming";
+  return "informational";
 }
 
 /** Harbor / canonical Records projection already on the flow. */
 export function jobFlowItemFromHarborEvidence(row: EmployeeRuntimeEvidenceItem): JobFlowItem {
+  const entry = projectRecordRequirement({
+    requirementKey: row.requirementKey,
+    productState: row.productState,
+    needsSupervisorReview: row.reviewRequired ?? false,
+    serviceDate: "",
+    mode: row.timelineMode ?? "operational",
+    departmentId: null,
+    placeId: row.spaceId,
+    attachmentId: row.attachmentId,
+    recordId: row.recordId,
+    label: row.displayName,
+    windowStartLocal: row.window.start,
+    windowEndLocal: row.window.end,
+    windowStartsAt: row.window.startsAt ?? null,
+    windowEndsAt: row.window.endsAt ?? null,
+  });
+  const acceptsCompletion = row.acceptsCompletion ?? entry.acceptsCompletion;
   return {
     ownerKind: "RECORD_REQUIREMENT",
-    ownerId: `${row.attachmentId}:${row.requirementKey}`,
+    ownerId: entry.identity.occurrenceKey,
     place: {
       unitId: null,
       spaceId: row.spaceId,
@@ -170,14 +188,16 @@ export function jobFlowItemFromHarborEvidence(row: EmployeeRuntimeEvidenceItem):
     time: {
       windowStartsAt: row.window.startsAt ?? null,
       windowEndsAt: row.window.endsAt ?? null,
-      dueAt: row.window.endsAt ?? row.window.startsAt ?? null,
+      dueAt: entry.timing.effectiveInstant ?? row.window.startsAt ?? null,
       windowStartLocal: row.window.start,
       windowEndLocal: row.window.end,
     },
     ownerState: row.productState,
-    attention: harborEvidenceAttention(row.category),
+    attention: recordAttention(entry),
     label: row.displayName,
     href: row.href,
+    reviewRequired: row.reviewRequired ?? entry.reviewRequired,
+    acceptsCompletion,
   };
 }
 
@@ -185,6 +205,15 @@ export function jobFlowItemsFromHarborEvidence(
   rows: readonly EmployeeRuntimeEvidenceItem[],
 ): JobFlowItem[] {
   return rows.map(jobFlowItemFromHarborEvidence);
+}
+
+function templateRecordAcceptsCompletion(state: EvidenceRequirement["state"]): boolean {
+  return (
+    state !== "COMPLETED" &&
+    state !== "COMPLETED_WITH_CORRECTIVE_ACTION" &&
+    state !== "NOT_APPLICABLE" &&
+    state !== "NOT_CONFIGURED"
+  );
 }
 
 function templateEvidenceAttention(row: EvidenceRequirement): JobFlowItemAttention {
@@ -223,6 +252,7 @@ export function jobFlowItemFromTemplateEvidence(row: EvidenceRequirement): JobFl
     attention: templateEvidenceAttention(row),
     label: row.templateName,
     href: null,
+    acceptsCompletion: templateRecordAcceptsCompletion(row.state),
   };
 }
 

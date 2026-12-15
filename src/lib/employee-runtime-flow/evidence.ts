@@ -4,9 +4,16 @@
  */
 
 import type { EvidenceRequirement, EvidenceRequirementState } from "@/lib/operational-evidence/types";
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { resolveFacilityWindowInstants } from "@/lib/operational-time/local-window";
 import type { LogRequirementProductState } from "@/lib/logs-architecture/types";
 import type { RuntimeEvidenceItem, RuntimeLocationState } from "@/lib/runtime-location-state";
+import {
+  projectRecordRequirement,
+  recordExecutionClosed,
+  timelineModeForServiceDate,
+  type TimelineMode,
+} from "@/lib/timeline";
 
 import type { EmployeeEvidenceCategory, EmployeeRuntimeEvidenceItem } from "./types";
 
@@ -15,28 +22,46 @@ export function evidenceCategoryForProductState(
   needsSupervisorReview: boolean,
 ): EmployeeEvidenceCategory | null {
   if (productState === "NOT_APPLICABLE" || productState === "NEEDS_SETUP") return null;
-  if (
-    productState === "OVERDUE" ||
-    productState === "COMPLETED_WITH_EXCEPTION" ||
-    needsSupervisorReview
-  ) {
-    return "needs_attention";
-  }
+  // A saved exception stays completed for the employee. Review does not reopen it.
+  // An open conflict still carries the review flag and stays in needs attention.
+  if (recordExecutionClosed(productState)) return "completed";
+  if (productState === "OVERDUE" || needsSupervisorReview) return "needs_attention";
   if (productState === "DUE") return "due_now";
   if (productState === "UPCOMING") return "upcoming";
-  if (productState === "COMPLETED") return "completed";
   return null;
 }
 
 export function presentHarborEvidenceItem(
   item: RuntimeEvidenceItem,
   spaceId: string,
+  context?: {
+    serviceDate?: string;
+    mode?: TimelineMode;
+    departmentId?: string | null;
+  },
 ): EmployeeRuntimeEvidenceItem | null {
   const category = evidenceCategoryForProductState(
     item.productState,
     item.needsSupervisorReview,
   );
   if (!category) return null;
+  const mode = context?.mode ?? "operational";
+  const entry = projectRecordRequirement({
+    requirementKey: item.requirementKey,
+    productState: item.productState,
+    needsSupervisorReview: item.needsSupervisorReview,
+    serviceDate: context?.serviceDate ?? "",
+    mode,
+    departmentId: context?.departmentId ?? null,
+    placeId: spaceId,
+    attachmentId: item.attachmentId,
+    recordId: item.recordId,
+    label: item.displayName,
+    windowStartLocal: item.window.start,
+    windowEndLocal: item.window.end,
+    windowStartsAt: item.window.startsAt ?? null,
+    windowEndsAt: item.window.endsAt ?? null,
+  });
   return {
     attachmentId: item.attachmentId,
     requirementKey: item.requirementKey,
@@ -53,6 +78,9 @@ export function presentHarborEvidenceItem(
     recordId: item.recordId,
     href: item.href,
     catalogStableKey: item.catalogStableKey,
+    acceptsCompletion: entry.acceptsCompletion,
+    reviewRequired: entry.reviewRequired,
+    timelineMode: mode,
   };
 }
 
@@ -60,13 +88,22 @@ export function collectHarborEvidence(
   states: readonly RuntimeLocationState[],
 ): EmployeeRuntimeEvidenceItem[] {
   const items: EmployeeRuntimeEvidenceItem[] = [];
+  const seen = new Set<string>();
   for (const state of states) {
     const spaceId = state.identity.location.spaceId;
     const serviceDate = state.asOf.operationalDateKey;
     const timeZone = state.asOf.timezone;
+    const todayKey = toServiceDateKey(getFacilityServiceDate(timeZone, state.asOf.now));
+    const mode = timelineModeForServiceDate(serviceDate, todayKey);
     for (const item of state.evidence.items) {
-      const presented = presentHarborEvidenceItem(item, spaceId);
+      const presented = presentHarborEvidenceItem(item, spaceId, {
+        serviceDate,
+        mode,
+        departmentId: state.identity.location.departmentId,
+      });
       if (!presented) continue;
+      if (seen.has(presented.requirementKey)) continue;
+      seen.add(presented.requirementKey);
       if (
         presented.window.start &&
         presented.window.end &&

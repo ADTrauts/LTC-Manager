@@ -39,6 +39,7 @@ function isActionableItem(item: JobFlowItem, evaluatedAt: Date | null): boolean 
   if (item.attention === "completed" || item.attention === "not_applicable") return false;
   if (item.attention === "informational") return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && item.acceptsCompletion === false) return false;
+  if (item.ownerKind === "RECORD_REQUIREMENT" && item.acceptsCompletion === false) return false;
   if (isElapsedUpcomingKeyPoint(item, evaluatedAt)) return false;
   if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
     // An ordinary upcoming Key Point is eligible on the same terms as an adjusted one.
@@ -73,15 +74,8 @@ function itemToNextKind(item: JobFlowItem, band: "overdue" | "due" | "upcoming")
   }
 }
 
-/**
- * Next sourceId stays compatible with presentation href lookup:
- * Records → requirementKey; Work Orders → repair id.
- */
+/** The owner id is already the occurrence key. Do not split it. */
 function itemSourceId(item: JobFlowItem): string {
-  if (item.ownerKind === "RECORD_REQUIREMENT") {
-    const idx = item.ownerId.indexOf(":");
-    return idx >= 0 ? item.ownerId.slice(idx + 1) : item.ownerId;
-  }
   return item.ownerId;
 }
 

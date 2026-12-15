@@ -3,8 +3,9 @@
 | Phase | Status | Scope |
 | --- | --- | --- |
 | TL-01 Shared foundation and first integration | Implemented December 14, 2026 | Key Point identity across Runtime Location State, Dashboard, Calendar preview, and Employee Job Flow. Late-completion and next-action ordering regressions |
-| TL-01A Regression closure | Implemented December 14, 2026, pending review | Governing version, upcoming Key Point order, Harbor window instants, forecast/historical read-only mode |
-| TL-02 Remaining consumers | Not started | Records, Coverage, Work Orders as full Timeline entries, Preventive Maintenance, Notifications, and Audit reconstruction through the same entry type |
+| TL-01A Regression closure | Merged December 14, 2026 in pull request #77 (`b212e97b`) | Governing version, upcoming Key Point order, Harbor window instants, forecast/historical read-only mode. Staged at handoff and not promoted |
+| TL-02A Records | Implemented December 14, 2026, pending review | Record requirements on `TimelineEntry`. Saved exceptions close employee execution and keep supervisor review |
+| TL-02 Remaining consumers | Not started | Coverage, Work Orders as full Timeline entries, Preventive Maintenance, Notifications, and Audit reconstruction through the same entry type |
 | TL-03 Calendar experience | Not started | The full Calendar interface and employee event authoring. Depends on a reviewed CAL-05 reconciliation |
 | Visual Timeline | Not started | No new page and no redesign of Dashboard, Calendar, or Job Flow in TL-01 |
 
@@ -65,8 +66,22 @@ Signed-in dietary pilot, CI gate, disposable databases, and a free port:
 
 Hermetic suite after this pass: 3916 tests, 3551 passed, 0 failed, 365 skipped. ESLint reported no errors on the touched files.
 
-GitHub Verify on `40c7f718` succeeded: pull request run [49407742614](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407742614) and push run [49407731841](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407731841). Pull request #77 stays open for final approval. TL-02, CAL-05, and the visual redesign stay outside this pass.
+GitHub Verify on `40c7f718` succeeded: pull request run [49407742614](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407742614) and push run [49407731841](https://github.com/ADTrauts/LTC-Manager/actions/runs/49407731841). Pull request #77 merged at `b212e97b`. The staged deployment from that handoff was not promoted. CAL-05 and the visual redesign stay outside this pass.
+
+## TL-02A record
+
+Branch `feat/tl-02a-records-timeline`, cut from merged `origin/main` at `b212e97b`. The walkthrough checkout stayed on `main`. No schema change.
+
+Before the change, the read-only diagnostic exited 1 with seven failures. A missing Food Temperature kept its noon deadline from Run alone and dropped it when the location fact was included. `COMPLETED_WITH_CORRECTIVE_ACTION` and `NEEDS_REVIEW` still offered Start and an offline submission, ahead of Second side.
+
+After the change the same diagnostic exits 0. Both exception variants close execution, keep View on `/staffing/logs/records/{id}`, and leave Employee Next on `key-point:2026-12-14:exp-side`. `NEEDS_REVIEW` still sets the owner review flag and one Dashboard watch row. A missing requirement stays one act-now row due at `2026-12-14T17:00:00.000Z` from the requirement, the location instant, or both.
+
+Hermetic suite: 3924 tests, 3559 passed, 0 failed, 365 skipped. `tsc --noEmit` passed. ESLint reported no errors on the touched Timeline, Job Flow, Dashboard, Run, and Runtime Location State files. No schema change.
+
+Signed-in dietary pilot, disposable database `ltc_verify_tl02a`, free port, and `CANONICAL_LOGS_ENABLED=true` for that run only. Production build typechecked, then the suite reran against that build: 12 passed and 2 skipped. The tablet Lunch and Records cases skipped, matching the existing Lunch skip. Chromium kept the 17-room Lunch regression: one actual, Next is Second side.
+
+The Records case then attached Food Temperature to the assigned room with a window that had already ended. The employee saved it through the form: Food item, temperature, Needs attention, and corrective text. The database had one record, status `COMPLETED_WITH_CORRECTIVE_ACTION`. Opening the Start URL again landed on that record and the count stayed one. Reload showed View for that row and Employee Next Second side. The form cannot submit `NEEDS_REVIEW` because corrective text is required, so that status was written on the same saved row afterward and named as an owner seed. Staff reload still showed View, Completed with exception, and Second side, with no Start on that row. The supervisor Logs page showed Food Temperature as View record. The manager Records card listed Food Temperature with Overdue 0. The database was dropped after the run.
 
 ## Next phase
 
-Move Records requirements, Coverage slots, and maintenance deadlines onto `TimelineEntry` without a new store. Rebase and review CAL-05 against current main before any activation depends on this projection. Keep preview read-only until that review accepts a supported date, department, and place.
+Move Coverage slots and maintenance deadlines onto `TimelineEntry` without a new store. Rebase and review CAL-05 against current main before any activation depends on this projection. Keep preview read-only until that review accepts a supported date, department, and place.

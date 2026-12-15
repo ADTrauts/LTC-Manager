@@ -13,6 +13,7 @@ import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
 import type { LogRequirementProductState } from "@/lib/logs-architecture/types";
 import type { RuntimeMilestoneKind } from "@/lib/runtime-location-state";
+import type { TimelineMode } from "@/lib/timeline";
 
 import type { JobFlowItem } from "./job-flow-item";
 
@@ -71,6 +72,10 @@ export type EmployeeRuntimeEvidenceItem = {
   recordId: string | null;
   href: string | null;
   catalogStableKey: string | null;
+  /** From the Record Timeline entry. Absent when a caller built the row by hand. */
+  acceptsCompletion?: boolean;
+  reviewRequired?: boolean;
+  timelineMode?: TimelineMode;
 };
 
 export type EmployeeRuntimeMilestone = {

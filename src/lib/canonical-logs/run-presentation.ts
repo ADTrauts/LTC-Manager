@@ -4,6 +4,7 @@
  */
 
 import type { LogRequirement, LogRequirementProductState } from "@/lib/logs-architecture/types";
+import { projectRecordRequirement, recordExecutionClosed, type TimelineMode } from "@/lib/timeline";
 import type { CatalogEvidenceRule } from "./evidence-rules";
 import { formatLocalTime12h } from "./timing-display";
 
@@ -145,6 +146,7 @@ export function presentRunLogRequirement(input: {
   criticalFailureForcesFailure?: boolean;
   repeatingGroups?: import("./template-structure").RepeatingGroupDefinition[];
   calculations?: import("./template-structure").CalculationDefinition[];
+  timelineMode?: TimelineMode;
 }): RunLogRequirementView {
   const req = input.requirement;
   const displayName = input.localDisplayLabel?.trim() || input.catalogDefinitionName;
@@ -164,8 +166,24 @@ export function presentRunLogRequirement(input: {
         : null,
   });
 
-  const completed =
-    req.productState === "COMPLETED" || req.productState === "COMPLETED_WITH_EXCEPTION";
+  const entry = projectRecordRequirement({
+    requirementKey: req.requirementKey,
+    productState: req.productState,
+    needsSupervisorReview: req.needsSupervisorReview,
+    serviceDate: req.operationalDateKey,
+    mode: input.timelineMode ?? "operational",
+    departmentId: req.departmentId,
+    placeId: null,
+    attachmentId: req.attachmentId,
+    recordId: req.recordId,
+    sourceRevision: String(req.catalogVersion),
+    label: displayName,
+    windowStartLocal: req.windowStartLocal,
+    windowEndLocal: req.windowEndLocal,
+    windowStartsAt: req.windowStartsAt,
+    windowEndsAt: req.windowEndsAt,
+  });
+  const closed = recordExecutionClosed(req.productState);
   const needsSetup = req.productState === "NEEDS_SETUP";
 
   let primaryActionLabel: string | null = null;
@@ -173,7 +191,7 @@ export function presentRunLogRequirement(input: {
   let viewRecordHref: string | null = null;
   let buildSettingsHref: string | null = null;
 
-  if (completed && req.recordId) {
+  if (closed && req.recordId && !entry.acceptsCompletion) {
     primaryActionLabel = "View record";
     viewRecordHref = `/staffing/logs/records/${req.recordId}`;
   } else if (needsSetup) {
@@ -181,11 +199,7 @@ export function presentRunLogRequirement(input: {
       primaryActionLabel = "Open Build settings";
       buildSettingsHref = `/build/logs/attachments/${req.attachmentId}`;
     }
-  } else if (
-    req.productState === "DUE" ||
-    req.productState === "OVERDUE" ||
-    req.productState === "UPCOMING"
-  ) {
+  } else if (entry.acceptsCompletion) {
     primaryActionLabel = req.fields.some((field) => field.fieldType === "TEMPERATURE")
       ? "Record temperature"
       : "Open log";

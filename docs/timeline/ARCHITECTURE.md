@@ -50,10 +50,18 @@ One published Key Point expectation is `key-point:{serviceDate}:{expectationId}`
 
 The employee key `space + cycle stable key + kind` remains only when the milestone has no expectation id, and it then includes the service date when the runtime state has one. That fallback is not reused as the cross-day key for a materialized expectation.
 
+## Records
+
+One Record requirement is the dated key from `logs-architecture/requirement-key.ts`, copied whole. Runtime Location State, Run, Dashboard, and Employee Job Flow use that key. The evidence record id stays the link to the saved row. A submission does not create a second slot.
+
+The projection reads the owner's product state, review flag, and window instants. It does not calculate a second deadline. `COMPLETED` and `COMPLETED_WITH_EXCEPTION` close employee execution. `NEEDS_REVIEW` keeps the supervisor flag and still closes the slot. A different requirement key remains its own follow-up. Forecast and historical modes do not accept completion. A missing instant stays missing.
+
+Dashboard attention merges the location fact and the Run requirement by that key. The known window end is kept, and the row is counted once inside the authorized department.
+
 ## Boundaries
 
 Build edits the recurring plan, including the day column. Calendar displays facts across dates and compares published alternatives without creating live expectations. Dashboard shows the current operational day. Job Flow shows the assigned person's open work. Audit continues to reconstruct expected versus actual from owner history.
 
 CAL-05 controlled activation is not merged here. `origin/feat/cal-05-controlled-activation` at `61586336` is two commits ahead of the main this branch started from. Preview and activation stay separate. An unsupported dependent Key Point still surfaces as a comparison conflict.
 
-Records, Coverage, Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.
+Coverage, Work Orders beyond next-action ordering, Preventive Maintenance, and Notifications still apply their own status rules. They should adopt this contract in a later phase rather than grow a second calculator.

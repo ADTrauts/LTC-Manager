@@ -132,6 +132,7 @@ async function main() {
     OPERATIONAL_ASSIGNMENTS_ENABLED: "true",
     OPERATION_ENGINE_ENABLED: "",
     DIETARY_JOB_FLOW_ENABLED: "true",
+    CANONICAL_LOGS_ENABLED: "true",
   };
 
   try {
