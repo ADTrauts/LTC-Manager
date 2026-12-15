@@ -635,6 +635,7 @@ export async function buildRuntimeBundle(
       preventiveMaintenance: [],
       assignmentExceptions: ownCallOffExceptions,
       evaluatedAt: now,
+      timeZone: facilityTimezone,
       deviceBoundUnitId: input.deviceBoundUnitId,
       offline: {
         bundleRevision: serverRevision,

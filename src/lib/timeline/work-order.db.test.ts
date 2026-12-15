@@ -377,6 +377,7 @@ test("work order reads keep one repair, the local window, and write nothing", { 
       departmentId: dietary.id,
       client: db,
     });
+    assert.equal(dietaryList.openCount, 0);
     assert.equal(dietaryList.some((row) => row.workOrder.id === coolerRepair.id), true);
     assert.equal(dietaryList.some((row) => row.workOrder.id === otherRoom.id), false);
     await assert.rejects(

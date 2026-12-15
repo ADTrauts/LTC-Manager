@@ -68,6 +68,9 @@ export function assignedWorkOrderJobFlowQuery(input: {
       workOrderKind: true,
       priority: true,
       completedAt: true,
+      responsibleDepartmentId: true,
+      assignedEmployeeId: true,
+      responseRequirement: true,
     },
   };
 }
@@ -101,6 +104,9 @@ export async function loadAssignedWorkOrdersForJobFlow(input: {
     workOrderKind: row.workOrderKind,
     priority: row.priority,
     completedAt: row.completedAt,
+    responsibleDepartmentId: row.responsibleDepartmentId,
+    assignedEmployeeId: row.assignedEmployeeId,
+    responseRequirement: row.responseRequirement,
   }));
 }
 

@@ -286,6 +286,7 @@ export async function loadEmployeeRuntimeFlow(
     preventiveMaintenance: [],
     assignmentExceptions,
     evaluatedAt: now,
+    timeZone: timezone,
     deviceBoundUnitId: input.deviceBoundUnitId ?? input.unitId ?? null,
     offline: { stale: input.offlineStale ?? false },
   });

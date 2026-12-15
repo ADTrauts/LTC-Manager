@@ -414,6 +414,145 @@ test("a truncated issue page warns on attention, and a failed work-order read ke
   assert.equal(survived.state === "ready" ? survived.model.lines.some((line) => line.id === "maintenance-incomplete") : false, true);
 });
 
+test("a failed read does not count the same repair twice, and the owner count ignores page order", async () => {
+  const row = order({});
+  const facility = viewer({
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["plant", "dietary"],
+    departments: [
+      { id: "plant", name: "Plant" },
+      { id: "dietary", name: "Food" },
+    ],
+    departmentAccess: { plant: "VIEW", dietary: "MANAGE" },
+  });
+  const shared = facts({
+    departmentIds: ["plant", "dietary"],
+    capabilities: async () => new Map([
+      ["plant", { has: new Set(["maintenance.shared"]) }],
+      ["dietary", { has: new Set(["maintenance.shared"]) }],
+    ]),
+  });
+  const failedDietary = await loadMaintenance({
+    viewer: facility,
+    size: "M",
+    facts: {
+      ...shared,
+      workOrders: async (id: string) => {
+        if (id === "dietary") throw new Error("temporary read error");
+        return Object.assign([row], { openCount: 1, detailIncomplete: false });
+      },
+      assetExceptions: async (id: string) => id === "dietary"
+        ? [{
+            group: "Asset",
+            status: "Assigned · R-7",
+            temporal: "NotConfirmed" as const,
+            unitId: "u",
+            unitName: "2C",
+            sourceHref: "/repairs/wo",
+            availableActions: [],
+            sortRank: 1,
+            workOrderId: "wo",
+          }]
+        : [],
+    } as unknown as DashboardFactPack,
+  });
+  const lines = failedDietary.state === "ready" ? failedDietary.model.lines.filter((line) => line.href === "/repairs/wo") : [];
+  assert.equal(lines.length, 1);
+  assert.equal(failedDietary.state === "ready" ? failedDietary.model.metrics.find((metric) => metric.label === "Open")?.value : null, 1);
+
+  const undated = await loadAttention({
+    viewer: facility,
+    size: "M",
+    facts: {
+      ...shared,
+      workOrders: async (id: string) => {
+        if (id === "dietary") throw new Error("temporary read error");
+        return [order({ dueAt: null })];
+      },
+      assetExceptions: async () => [{
+        group: "Asset",
+        status: "Assigned · R-7",
+        temporal: "NotConfirmed" as const,
+        unitId: "u",
+        unitName: "2C",
+        sourceHref: "/repairs/wo",
+        availableActions: [],
+        sortRank: 1,
+        workOrderId: "wo",
+      }],
+    } as unknown as DashboardFactPack,
+  });
+  assert.equal((undated.attention ?? []).some((item) => item.href === "/repairs/wo" && (item.severity === "act_now" || item.severity === "due_soon")), false);
+
+  const summary = viewer({
+    ...facility,
+    departmentAccess: { plant: "SUMMARY", dietary: "VIEW" },
+  });
+  const hidden = await loadAttention({
+    viewer: summary,
+    size: "M",
+    facts: { ...shared, workOrders: async () => [row] } as unknown as DashboardFactPack,
+  });
+  assert.equal(hidden.state === "ready" ? hidden.model.lines.filter((line) => line.href === "/repairs/wo").length : 0, 0);
+
+  const own = Array.from({ length: 80 }, (_, index) => order({ id: `own${index}`, dueAt: new Date(+NOW + index * 60_000) }));
+  for (const row of own) row.workOrder.responsibleDepartmentId = "dietary";
+  const foreign = order({ id: "foreign", dueAt: new Date(+NOW + 100 * 60_000) });
+  const client = {
+    repair: {
+      count: async ({ where }: { where: { responsibleDepartmentId?: string; OR?: unknown[] } }) => {
+        const source = where.responsibleDepartmentId
+          ? [foreign, ...own].filter((item) => item.workOrder.responsibleDepartmentId === where.responsibleDepartmentId)
+          : [foreign, ...own];
+        return source.length;
+      },
+      findMany: async ({ where, take }: { where: { OR?: { responsibleDepartmentId?: string; requestingDepartmentId?: string }[] }; take: number }) => {
+        const matched = [foreign, ...own].filter((item) =>
+          where.OR?.some((clause) =>
+            clause.responsibleDepartmentId === item.workOrder.responsibleDepartmentId
+            || clause.requestingDepartmentId === item.workOrder.requestingDepartmentId,
+          ),
+        );
+        return matched.slice(0, take).map((item) => item.workOrder);
+      },
+    },
+  };
+  const dietaryQueue = await queryWorkOrderQueue(client as never, { facilityId: "facility", departmentId: "dietary" });
+  const plantQueue = await queryWorkOrderQueue(client as never, { facilityId: "facility", departmentId: "plant" });
+  assert.equal(dietaryQueue.openCount, 80);
+  assert.equal(plantQueue.openCount, 1);
+  const card = await loadMaintenance({
+    viewer: facility,
+    size: "M",
+    facts: {
+      ...shared,
+      workOrders: async (id: string) => Object.assign(
+        (id === "dietary" ? dietaryQueue.rows : plantQueue.rows).map((workOrder) => ({
+          workOrder,
+          presentation: presentWorkOrder(workOrder),
+        })),
+        { openCount: id === "dietary" ? dietaryQueue.openCount : plantQueue.openCount, detailIncomplete: false },
+      ),
+    } as unknown as DashboardFactPack,
+  });
+  const glance = await loadGlance({
+    viewer: facility,
+    size: "M",
+    facts: {
+      ...shared,
+      workOrders: async (id: string) => Object.assign(
+        (id === "dietary" ? dietaryQueue.rows : plantQueue.rows).map((workOrder) => ({
+          workOrder,
+          presentation: presentWorkOrder(workOrder),
+        })),
+        { openCount: id === "dietary" ? dietaryQueue.openCount : plantQueue.openCount },
+      ),
+    } as unknown as DashboardFactPack,
+  });
+  assert.equal(card.state === "ready" ? card.model.metrics.find((metric) => metric.label === "Open")?.value : null, 81);
+  assert.match(glance.state === "ready" ? glance.model.lines.find((line) => line.id === "dietary")?.detail ?? "" : "", /\b80 open repairs\b/);
+});
+
 test("the open queue is shared by the responsible department and does not grant a second identity", () => {
   const where = workOrderQueueWhere({ facilityId: "facility", departmentId: DEPARTMENT });
   assert.deepEqual(where.OR, [

@@ -1247,6 +1247,20 @@ export function workOrderQueueWhere(input: {
   };
 }
 
+/** Open repairs this department owns. A request it only placed is not part of the count. */
+export function ownedOpenWorkOrderWhere(input: {
+  facilityId: string;
+  departmentId: string;
+  spaceIdFilter?: ReadonlySet<string>;
+}) {
+  return {
+    unit: { facilityId: input.facilityId },
+    ...(input.spaceIdFilter ? { spaceId: { in: [...input.spaceIdFilter] } } : {}),
+    responsibleDepartmentId: input.departmentId,
+    status: { in: [...OPEN_WORK_ORDER_STATUSES] },
+  };
+}
+
 /**
  * Open repairs only, counted separately from the bounded detail page.
  * Newer closed repairs cannot push an older open repair out of the count.
@@ -1256,8 +1270,10 @@ export async function queryWorkOrderQueue(
   input: { facilityId: string; departmentId: string; take?: number; spaceIdFilter?: ReadonlySet<string> },
 ) {
   const where = workOrderQueueWhere(input);
+  const ownedWhere = ownedOpenWorkOrderWhere(input);
   const take = input.take ?? WORK_ORDER_QUEUE_DETAIL_LIMIT;
-  const [openCount, rows] = await Promise.all([
+  const [ownedOpenCount, queueCount, rows] = await Promise.all([
+    client.repair.count({ where: ownedWhere }),
     client.repair.count({ where }),
     client.repair.findMany({
       where,
@@ -1275,7 +1291,12 @@ export async function queryWorkOrderQueue(
       take,
     }),
   ]);
-  return { openCount, rows, detailIncomplete: openCount > rows.length };
+  const ownedOnPage = rows.filter((row) => row.responsibleDepartmentId === input.departmentId).length;
+  return {
+    openCount: ownedOpenCount,
+    rows,
+    detailIncomplete: ownedOpenCount > ownedOnPage || queueCount > rows.length,
+  };
 }
 
 export async function listWorkOrders(

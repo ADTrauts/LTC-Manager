@@ -2,13 +2,14 @@
  * EmployeeRuntimeFlow → Neighborhood / SPACE employee presentation.
  * Phase 2C-2C: primary normalized source is flow.items. Parallel collections
  * enrich href/actions only — they must not create duplicate visible rows.
- * Labels and grouping only. Does not resolve OA, RLS, evidence, or next.
+ * Labels and grouping only. A room's next action is chosen once from that room.
  */
 
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
 import { formatClock } from "@/lib/unit-workspace/space";
 
 import type { JobFlowItem, JobFlowItemAttention, JobFlowOwnerKind } from "./job-flow-item";
+import { resolveRoomNextAction } from "./next-action";
 import { operationSummaryLabel } from "./operation";
 import type {
   EmployeeEvidenceCategory,
@@ -17,6 +18,7 @@ import type {
   EmployeeRuntimeIssue,
   EmployeeRuntimeLocation,
   EmployeeRuntimeMilestone,
+  EmployeeRuntimeNextAction,
 } from "./types";
 import {
   EMPLOYEE_ASSIGNMENT_UNAVAILABLE_LABEL,
@@ -461,28 +463,44 @@ function spaceAttention(
   return "No work currently due";
 }
 
-function nextHref(
+function selectedNext(
+  flow: EmployeeRuntimeFlow,
+  grain: "neighborhood" | "space",
+  spaceId: string | null,
+  showExecution: boolean,
+): EmployeeRuntimeNextAction {
+  if (grain === "space" && spaceId && showExecution) {
+    return resolveRoomNextAction({
+      items: flow.items,
+      spaceId,
+      currentAssignment: flow.currentAssignment,
+      locationNext: flow.locationNext,
+      evaluatedAt: flow.evaluatedAt ?? null,
+    });
+  }
+  return flow.next;
+}
+
+function destinationForNext(
+  next: EmployeeRuntimeNextAction,
   landingUnitId: string,
-  workOrders: EmployeeRuntimePresentedItem[],
   evidence: EmployeeRuntimePresentedItem[],
   flow: EmployeeRuntimeFlow,
 ): string | null {
-  const next = flow.next;
   if (next.kind === "none") return null;
+  const selected = flow.items.find((row) => row.ownerId === next.sourceId);
   if (next.kind === "due_work_order" || next.kind === "upcoming_work_order") {
-    const displayed = workOrders.find((row) => row.id === next.sourceId && row.actionLabel === "Open");
-    return displayed?.href ?? workOrders.find((row) => row.actionLabel === "Open")?.href ?? null;
+    return selected?.href ?? null;
   }
   if (next.kind.endsWith("_evidence")) {
-    return evidence.find((row) => row.id === next.sourceId)?.href ?? null;
+    return selected?.href ?? evidence.find((row) => row.id === next.sourceId)?.href ?? null;
   }
   if (next.kind === "milestone" && next.spaceId) {
-    const point = flow.items.find((row) => row.ownerId === next.sourceId);
-    if (point?.acceptsCompletion === false) return null;
-    return spaceHref(landingUnitId, next.spaceId);
+    if (selected?.acceptsCompletion === false) return null;
+    return selected?.href ?? spaceHref(landingUnitId, next.spaceId);
   }
   if (next.spaceId) return spaceHref(landingUnitId, next.spaceId);
-  return null;
+  return selected?.href ?? null;
 }
 
 export function presentEmployeeRuntimeExperience(input: {
@@ -569,16 +587,15 @@ export function presentEmployeeRuntimeExperience(input: {
           startsAtLabel: upcoming.startsAt ? formatClock(upcoming.startsAt, timezone) : null,
         }
       : null,
-    next:
-      flow.next.kind !== "none" &&
-      (showExecution || showPersonalWorkOrders)
-        ? {
-            label: flow.next.label,
-            href: nextHref(landingUnitId, workOrders, evidenceItems, flow),
-            actionLabel:
-              flow.next.kind === "due_work_order" || flow.next.kind === "upcoming_work_order" ? "Open" : "Start",
-          }
-        : null,
+    next: (() => {
+      const next = selectedNext(flow, grain, spaceId, showExecution);
+      if (next.kind === "none" || (!showExecution && !showPersonalWorkOrders)) return null;
+      return {
+        label: next.label,
+        href: destinationForNext(next, landingUnitId, evidenceItems, flow),
+        actionLabel: next.kind === "due_work_order" || next.kind === "upcoming_work_order" ? "Open" : "Start",
+      };
+    })(),
     locationNext:
       showExecution && flow.locationNext
         ? {

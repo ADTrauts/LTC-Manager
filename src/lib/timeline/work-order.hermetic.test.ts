@@ -4,7 +4,8 @@ import test from "node:test";
 import { assignedWorkOrderHistoryRange, assignedWorkOrderJobFlowQuery } from "@/lib/employee-runtime-flow/load-canonical-contributors";
 import { composeJobFlowItems } from "@/lib/employee-runtime-flow/job-flow-item";
 import type { JobFlowWorkOrderSource } from "@/lib/employee-runtime-flow/job-flow-item";
-import { resolveEmployeeNextAction } from "@/lib/employee-runtime-flow/next-action";
+import { resolveEmployeeNextAction, resolveRoomNextAction } from "@/lib/employee-runtime-flow/next-action";
+import { serializeEmployeeRuntimeJobFlowContext } from "@/lib/employee-runtime-flow/serialize-offline";
 import { composeEmployeeRuntimeFlow } from "@/lib/employee-runtime-flow/compose";
 import { presentEmployeeRuntimeExperience } from "@/lib/employee-runtime-flow/present";
 import { serializeOfflineJobFlowItem } from "@/lib/employee-runtime-flow/serialize-offline";
@@ -351,6 +352,7 @@ test("a room Next stays on that room, and cancellation history uses the terminal
   });
   assert.equal(room.workOrders.length, 1);
   assert.equal(room.workOrders[0]?.id, "2C");
+  assert.equal(room.next?.label, "2C");
   assert.equal(room.next?.href, "/repairs/2C");
   assert.equal(other.next, null);
   assert.equal(other.workOrders.some((item) => item.actionLabel === "Open"), false);
@@ -405,4 +407,125 @@ test("a room Next stays on that room, and cancellation history uses the terminal
   assert.equal(online.find((item) => item.ownerId === "exact")?.attention, "needs_attention");
   assert.equal(cached.find((item) => item.ownerId === "future")?.attention, "upcoming");
   assert.equal(cached.every((item) => item.offlineAction === null), true);
+});
+
+test("a room chooses one next action, and a mismatched device does not name the repair", () => {
+  const assignment = {
+    id: "daily",
+    roleKey: "TECH",
+    roleLabel: "Plant",
+    unitId: "u",
+    unitName: "u",
+    startsAt: null,
+    endsAt: null,
+    status: "ACTIVE",
+    scopeKind: "SPACES" as const,
+  };
+  const base = {
+    operationalAssignmentsEnabled: true,
+    canonicalLogsEnabled: false,
+    currentAssignment: assignment,
+    upcomingAssignment: null,
+    assignmentLocations: [],
+    spaceRefs: [{ spaceId: "2C", departmentId: "plant", unitId: "u", displayName: "2C" }],
+    states: [],
+    templateEvidence: [],
+    evaluatedAt: NOW,
+    deviceBoundUnitId: "u",
+  };
+  const outside = repair({ id: "pump-A", title: "2A pump", spaceId: "2A", dueAt: new Date(+NOW - 30 * 60_000) });
+  const local = repair({ id: "cooler-C", title: "2C cooler", spaceId: "2C" });
+  const both = presentEmployeeRuntimeExperience({
+    flow: composeEmployeeRuntimeFlow({ ...base, workOrders: [outside, local] }),
+    grain: "space",
+    spaceId: "2C",
+    landingUnitId: "u",
+    timezone: ZONE,
+  });
+  assert.equal(both.next?.label, "2C cooler");
+  assert.equal(both.next?.href, "/repairs/cooler-C");
+  for (const status of ["ON_HOLD", "WAITING_ON_VENDOR", "COMPLETED", "CANCELLED"] as const) {
+    const view = presentEmployeeRuntimeExperience({
+      flow: composeEmployeeRuntimeFlow({
+        ...base,
+        workOrders: [outside, repair({ id: "cooler-C", title: "2C cooler", spaceId: "2C", status, completedAt: NOW })],
+      }),
+      grain: "space",
+      spaceId: "2C",
+      landingUnitId: "u",
+      timezone: ZONE,
+    });
+    assert.equal(view.next, null, status);
+  }
+  const empty = presentEmployeeRuntimeExperience({
+    flow: composeEmployeeRuntimeFlow({ ...base, workOrders: [outside] }),
+    grain: "space",
+    spaceId: "2C",
+    landingUnitId: "u",
+    timezone: ZONE,
+  });
+  assert.equal(empty.next, null);
+  const record = resolveRoomNextAction({
+    items: [
+      {
+        ownerKind: "RECORD_REQUIREMENT",
+        ownerId: "temp",
+        place: { unitId: "u", spaceId: "2C", assetId: null },
+        time: { windowStartsAt: NOW, windowEndsAt: null, dueAt: NOW, windowStartLocal: null, windowEndLocal: null },
+        ownerState: "DUE",
+        attention: "due_now",
+        label: "Cooler temperature",
+        href: "/records/temp",
+        acceptsCompletion: true,
+      },
+      {
+        ownerKind: "WORK_ORDER",
+        ownerId: "pump-A",
+        place: { unitId: "u", spaceId: "2A", assetId: null },
+        time: { windowStartsAt: null, windowEndsAt: null, dueAt: new Date(+NOW - 60_000), windowStartLocal: null, windowEndLocal: null },
+        ownerState: "ASSIGNED",
+        attention: "needs_attention",
+        label: "2A pump",
+        href: "/repairs/pump-A",
+        acceptsCompletion: false,
+      },
+    ],
+    spaceId: "2C",
+    currentAssignment: assignment,
+    locationNext: null,
+    evaluatedAt: NOW,
+  });
+  assert.equal(record.label, "Cooler temperature");
+  assert.equal(record.kind, "due_evidence");
+  const mismatch = composeEmployeeRuntimeFlow({ ...base, workOrders: [local], deviceBoundUnitId: "v" });
+  const cached = serializeEmployeeRuntimeJobFlowContext(mismatch, {
+    state: "ASSIGNED",
+    unitId: "v",
+    unitName: "Other",
+    bundleRevision: "v",
+    lastSyncedAt: NOW.toISOString(),
+  });
+  assert.equal(cached.expectation.includes("2C cooler"), false);
+  assert.match(cached.expectation, /another location/i);
+
+  const losAngeles = projectWorkOrder({
+    id: "exact",
+    status: "ASSIGNED",
+    dueAt: new Date("2026-12-15T06:00:00.000Z"),
+    now: new Date("2026-12-15T06:00:00.000Z"),
+    timeZone: "America/Los_Angeles",
+    departmentId: "p",
+    unitId: "u",
+    spaceId: "s",
+    assetId: null,
+    assignedEmployeeId: "tech",
+    responseRequirement: "IMMEDIATE",
+    label: "exact",
+  });
+  assert.equal(losAngeles.entry.identity.serviceDate, "2026-12-14");
+  assert.equal(losAngeles.entry.timing.effectiveLocal, "22:00");
+  assert.equal(losAngeles.entry.identity.departmentId, "p");
+  assert.equal(losAngeles.assignedEmployeeId, "tech");
+  assert.equal(losAngeles.immediateResponse, true);
+  assert.equal(losAngeles.entry.identity.occurrenceKey, "work-order:exact");
 });

@@ -16,6 +16,7 @@ import { OFFLINE_JOB_FLOW_ITEM_SCHEMA_VERSION } from "@/lib/offline/types";
 
 import type { JobFlowItem } from "./job-flow-item";
 import { operationSummaryLabel } from "./operation";
+import { EMPLOYEE_DEVICE_MISMATCH_LABEL } from "./present";
 import type { EmployeeRuntimeFlow } from "./types";
 
 export function serializeEmployeeRuntimeJobFlowContext(
@@ -43,8 +44,9 @@ export function serializeEmployeeRuntimeJobFlowContext(
     cycleId: flow.operation.kind === "shared" ? flow.operation.cycleStableKey : null,
     cycleLabel: flow.operation.kind === "none" ? null : operationSummaryLabel(flow.operation),
     cycleType: flow.operation.kind === "shared" ? "CUSTOM" : null,
-    expectation:
-      flow.assignmentAvailability === "unavailable"
+    expectation: flow.device.mismatch
+      ? EMPLOYEE_DEVICE_MISMATCH_LABEL
+      : flow.assignmentAvailability === "unavailable"
         ? "Assignment unavailable"
         : flow.next.kind !== "none"
           ? flow.next.label

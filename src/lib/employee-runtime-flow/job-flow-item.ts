@@ -110,6 +110,8 @@ export type JobFlowWorkOrderSource = {
   /** Terminal instant. Cancellation uses the same owner field as completion, with status CANCELLED. */
   completedAt?: Date | null;
   responsibleDepartmentId?: string | null;
+  /** The employee the repair assigns. This is not a daily Assignment. */
+  assignedEmployeeId?: string | null;
 };
 
 export type JobFlowAssignmentExceptionSource = {
@@ -349,17 +351,19 @@ function attentionFromProjected(projected: ProjectedWorkOrder, evaluated: boolea
 export function jobFlowItemFromWorkOrder(
   row: JobFlowWorkOrderSource,
   evaluatedAt: Date | null = null,
+  timeZone?: string | null,
 ): JobFlowItem {
   const projected = projectWorkOrder({
     id: row.id,
     status: row.status,
     dueAt: row.dueAt,
     now: evaluatedAt ?? new Date(0),
+    timeZone,
     departmentId: row.responsibleDepartmentId ?? null,
     unitId: row.unitId,
     spaceId: row.spaceId,
     assetId: row.assetId,
-    assignedEmployeeId: null,
+    assignedEmployeeId: row.assignedEmployeeId ?? null,
     priority: row.priority,
     responseRequirement: row.responseRequirement,
     pmOccurrenceId: row.pmOccurrenceId,
@@ -397,8 +401,9 @@ export function jobFlowItemFromWorkOrder(
 export function jobFlowItemsFromWorkOrders(
   rows: readonly JobFlowWorkOrderSource[],
   evaluatedAt: Date | null = null,
+  timeZone?: string | null,
 ): JobFlowItem[] {
-  return rows.map((row) => jobFlowItemFromWorkOrder(row, evaluatedAt));
+  return rows.map((row) => jobFlowItemFromWorkOrder(row, evaluatedAt, timeZone));
 }
 
 /**
@@ -529,12 +534,14 @@ export function composeJobFlowItems(input: {
   assignmentExceptions?: readonly JobFlowAssignmentExceptionSource[];
   /** The same instant the rest of the Timeline uses. Absent does not invent an overdue repair. */
   evaluatedAt?: Date | null;
+  /** Facility clock for the projected local date. Absent keeps the platform default. */
+  timeZone?: string | null;
 }): JobFlowItem[] {
   const merged = [
     ...jobFlowItemsFromHarborEvidence(input.harborEvidence ?? []),
     ...jobFlowItemsFromTemplateEvidence(input.templateEvidence ?? []),
     ...jobFlowItemsFromMilestones(input.milestones ?? []),
-    ...jobFlowItemsFromWorkOrders(input.workOrders ?? [], input.evaluatedAt ?? null),
+    ...jobFlowItemsFromWorkOrders(input.workOrders ?? [], input.evaluatedAt ?? null, input.timeZone),
     ...jobFlowItemsFromPreventiveMaintenance(input.preventiveMaintenance ?? []),
     ...jobFlowItemsFromAssignmentExceptions(input.assignmentExceptions ?? []),
   ];

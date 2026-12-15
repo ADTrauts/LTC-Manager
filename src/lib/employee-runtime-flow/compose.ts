@@ -52,6 +52,8 @@ export type ComposeEmployeeRuntimeFlowInput = {
   assignmentExceptions?: readonly JobFlowAssignmentExceptionSource[];
   /** Shared evaluation instant. Work Order bands use this clock and no other. */
   evaluatedAt?: Date | null;
+  /** Facility timezone for the projected local clock. */
+  timeZone?: string | null;
   deviceBoundUnitId?: string | null;
   offline?: {
     bundleRevision?: string | null;
@@ -91,6 +93,7 @@ function emptyFlow(
     milestones: [],
     issues: [],
     next: { kind: "none", label: "", spaceId: null, sourceId: "" },
+    evaluatedAt: input.evaluatedAt ?? null,
     locationNext: null,
     device: {
       boundUnitId: input.deviceBoundUnitId ?? null,
@@ -256,6 +259,7 @@ export function composeEmployeeRuntimeFlow(
       preventiveMaintenance: input.preventiveMaintenance,
       assignmentExceptions: input.assignmentExceptions,
       evaluatedAt: input.evaluatedAt ?? null,
+      timeZone: input.timeZone,
     });
     return {
       ...signedIn,
@@ -271,6 +275,7 @@ export function composeEmployeeRuntimeFlow(
         locationNext: null,
         evaluatedAt: input.evaluatedAt ?? null,
       }),
+      evaluatedAt: input.evaluatedAt ?? null,
     };
   }
 
@@ -302,6 +307,7 @@ export function composeEmployeeRuntimeFlow(
       preventiveMaintenance: input.preventiveMaintenance,
       assignmentExceptions: input.assignmentExceptions,
       evaluatedAt,
+      timeZone: input.timeZone,
     });
   const next = resolveEmployeeNextAction({
     items,
@@ -334,6 +340,7 @@ export function composeEmployeeRuntimeFlow(
     milestones,
     issues,
     next,
+    evaluatedAt,
     locationNext,
     device: {
       boundUnitId: deviceBoundUnitId,

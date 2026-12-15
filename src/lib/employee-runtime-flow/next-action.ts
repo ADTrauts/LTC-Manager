@@ -173,3 +173,26 @@ export function resolveEmployeeNextAction(input: {
 }): EmployeeRuntimeNextAction {
   return resolveFromItems(input);
 }
+
+/**
+ * One next action for the room on screen. The facility-wide winner stays on the
+ * neighborhood. A room does not borrow that winner's name or another repair's link.
+ */
+export function resolveRoomNextAction(input: {
+  items: readonly JobFlowItem[];
+  spaceId: string;
+  currentAssignment: JobFlowAssignmentSnapshot | null;
+  locationNext: EmployeeRuntimeLocationNext | null;
+  evaluatedAt?: Date | null;
+}): EmployeeRuntimeNextAction {
+  const items = input.items.filter((item) => item.place.spaceId === input.spaceId);
+  const locationNext = input.locationNext?.spaceId === input.spaceId ? input.locationNext : null;
+  const next = resolveEmployeeNextAction({
+    items,
+    currentAssignment: input.currentAssignment,
+    upcomingAssignment: null,
+    locationNext,
+    evaluatedAt: input.evaluatedAt ?? null,
+  });
+  return next.kind === "assignment_transition" ? none() : next;
+}

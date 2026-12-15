@@ -74,6 +74,18 @@ test("the assigned cooler repair is one overdue item, then one closeout", async 
     await expect(cachedStrip.getByTestId("offline-job-flow-item")).toContainText("Repair cooler");
     await expect(cachedStrip.getByRole("button", { name: "Complete Work Order" })).toHaveCount(0);
   }
+  let freshOfflineDocument: "loaded" | "not-served" = "not-served";
+  try {
+    await techPage.reload({ timeout: 8_000, waitUntil: "domcontentloaded" });
+    freshOfflineDocument = "loaded";
+  } catch {
+    freshOfflineDocument = "not-served";
+  }
+  test.info().annotations.push({ type: "fresh-offline-document", description: freshOfflineDocument });
+  if (freshOfflineDocument === "loaded") {
+    await expect(techPage.getByText("Repair cooler").first()).toBeVisible();
+    await expect(techPage.getByRole("button", { name: "Complete Work Order" })).toHaveCount(0);
+  }
   await techPage.context().setOffline(false);
 
   await supervisorPage.goto(`/repairs/${fixture.repairId}`);
