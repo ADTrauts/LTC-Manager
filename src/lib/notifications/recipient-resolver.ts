@@ -545,14 +545,12 @@ async function resolveWorkOrderAssignee(
     });
     if (!scope) return { ok: false, cause: RECIPIENT_UNRESOLVED_CAUSE.departmentNotInFacility };
   }
-  const namedByEvent = input.assigneeEmployeeId?.trim() || null;
-  return resolveAssignee(
-    db,
-    input,
-    scope,
-    namedByEvent ?? repair.assignedEmployeeId,
-    "work_order",
-  );
+  // A named person is the recipient for that event: overdue intake passes the
+  // confirmed assignee, and an assignment event passes the person on that
+  // history row. A caller that does not name anyone receives the current
+  // repair assignee.
+  const named = input.assigneeEmployeeId?.trim() || repair.assignedEmployeeId;
+  return resolveAssignee(db, input, scope, named, "work_order");
 }
 
 async function resolveAssetOwner(

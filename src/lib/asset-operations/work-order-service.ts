@@ -761,6 +761,7 @@ export async function assignResponsibleEmployee(
     responsibleDepartmentId?: string | null;
     comment?: string | null;
     client?: DbClient;
+    now?: Date;
   },
 ) {
   const client = input.client ?? prisma;
@@ -793,11 +794,11 @@ export async function assignResponsibleEmployee(
   }
 
   const actorUserId = sessionUserIdForFk(session);
-  const now = new Date();
+  const now = input.now ?? new Date();
   return runWorkOrderMutation(client, async (tx) => {
     const before = await tx.repair.findFirst({
       where: { id: input.repairId },
-      select: { status: true, dueAt: true, assignedEmployeeId: true },
+      select: { status: true, dueAt: true, assignedEmployeeId: true, responsibleDepartmentId: true },
     });
     const changed = await applyWorkOrderAssigneeChange(tx, {
       repairId: input.repairId,
@@ -815,6 +816,7 @@ export async function assignResponsibleEmployee(
             status: changed.repair.status,
             dueAt: changed.repair.dueAt,
             assignedEmployeeId: changed.repair.assignedEmployeeId,
+            responsibleDepartmentId: changed.repair.responsibleDepartmentId,
           },
           historyEventId: null,
           occurredAt: now,

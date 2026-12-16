@@ -750,6 +750,9 @@ test("intervention, coverage, key points, and excluded threads follow the same d
     const group = await db.departmentOperationalCycleKeyTimeGroup.create({
       data: { cycleId: keyCycle.id, dueLocal: "12:00" },
     });
+    await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+      data: { keyTimeGroupId: group.id, cycleId: keyCycle.id, spaceId: space.id },
+    });
     await db.operationalCycleKeyTimeDayExpectation.create({
       data: {
         facilityId: facility.id,

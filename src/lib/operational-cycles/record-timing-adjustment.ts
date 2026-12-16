@@ -145,7 +145,7 @@ export async function recordOperationalTimingAdjustment(
       select: { spaceId: true },
     });
     const occurred = new Set(actuals.map((actual) => actual.spaceId));
-    for (const expectation of expectations) {
+    const postponed = expectations.filter((expectation) => {
       const wasOverdue = isRequiredKeyPointOverdue({
         occurrenceTracking: "REQUIRED",
         configuredDueLocal: expectation.configuredDueLocal,
@@ -159,7 +159,20 @@ export async function recordOperationalTimingAdjustment(
         hasActual: occurred.has(expectation.spaceId),
         nowLocalHhMm: nowLocal,
       });
-      if (!wasOverdue || stillOverdue) continue;
+      return wasOverdue && !stillOverdue;
+    });
+    // Read the old timing above. A repeat intake must see the new owner timing below.
+    await client.operationalCycleKeyTimeDayExpectation.updateMany({
+      where: { cycleId: cycle.id, serviceDate: input.serviceDate },
+      data: {
+        adjustedDueLocal: nextDue,
+        adjustmentReason: input.reason.trim(),
+        adjustedAt: now,
+        adjustedByUserId: sessionUserIdForFk(input.session),
+        adjustedByEmployeeId: input.session.authKind === "employee" ? input.session.uid : null,
+      },
+    });
+    for (const expectation of postponed) {
       const created = await enqueueKeyPointDeadlineMoved(
         client as Prisma.TransactionClient,
         {
@@ -176,16 +189,6 @@ export async function recordOperationalTimingAdjustment(
       );
       if (created) attentionOutboxIds.push(created);
     }
-    await client.operationalCycleKeyTimeDayExpectation.updateMany({
-      where: { cycleId: cycle.id, serviceDate: input.serviceDate },
-      data: {
-        adjustedDueLocal: nextDue,
-        adjustmentReason: input.reason.trim(),
-        adjustedAt: now,
-        adjustedByUserId: sessionUserIdForFk(input.session),
-        adjustedByEmployeeId: input.session.authKind === "employee" ? input.session.uid : null,
-      },
-    });
   }
 
   return { ok: true as const, id: row.id, attentionOutboxIds };

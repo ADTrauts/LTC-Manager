@@ -16,6 +16,11 @@ import { processScheduledEvaluationOutbox } from "@/lib/scheduled-evaluation/run
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 
 import { workOrderDeadlineFromCivilDate } from "./work-order-due-state";
+import {
+  enqueueWorkOrderOverdue,
+  enqueueWorkOrderOverdueEnded,
+  enqueueWorkOrderOverdueResolved,
+} from "./work-order-overdue-attention";
 import { evaluateWorkOrderOverdue } from "./work-order-time-evaluation";
 import {
   assignResponsibleEmployee,
@@ -355,6 +360,526 @@ test("work order overdue follows the deadline and stays separate from assignment
 
     const replay = await processNotificationOutboxRow(db, { outboxId: opened[0]! });
     assert.equal(replay.outcome, "already_processed");
+  } finally {
+    process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = previousFlag;
+    for (const facilityId of ids.facilityIds) {
+      await db.notificationDelivery.deleteMany({ where: { notificationRecipient: { notification: { facilityId } } } });
+      await db.notificationRecipient.deleteMany({ where: { notification: { facilityId } } });
+      await db.notification.deleteMany({ where: { facilityId } });
+      await db.notificationOutbox.deleteMany({ where: { facilityId } });
+      await db.repairLaborEntry.deleteMany({ where: { repair: { unit: { facilityId } } } });
+      await db.repair.deleteMany({ where: { unit: { facilityId } } });
+      await db.unitSpace.deleteMany({ where: { facilityId } });
+      await db.unit.deleteMany({ where: { facilityId } });
+      await db.employee.deleteMany({ where: { facilityId } });
+      await db.department.deleteMany({ where: { facilityId } });
+      await db.userFacilityRolePeriod.deleteMany({ where: { userFacilityAccess: { facilityId } } });
+      await db.userFacilityAccess.deleteMany({ where: { facilityId } });
+    }
+    if (ids.userIds.length) await db.user.deleteMany({ where: { id: { in: ids.userIds } } });
+    if (ids.facilityIds.length) await db.facility.deleteMany({ where: { id: { in: ids.facilityIds } } });
+    if (ids.orgId) await db.organization.deleteMany({ where: { id: ids.orgId } });
+    await db.$disconnect();
+  }
+});
+
+test("a transfer and a return keep one overdue delivery for the current technician", { skip }, async (t) => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = tag();
+  const previousFlag = process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED;
+  process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = "false";
+  const ids: { orgId?: string; facilityIds: string[]; userIds: string[] } = { facilityIds: [], userIds: [] };
+  const due = new Date("2026-07-20T16:00:00.000Z");
+  const beforeDue = new Date("2026-07-20T15:00:00.000Z");
+  const scan = new Date("2026-07-20T16:05:00.000Z");
+  const closedAt = new Date("2026-07-20T17:07:00.000Z");
+  try {
+    await db.role.upsert({
+      where: { key: RoleKey.SUPERVISOR },
+      create: { key: RoleKey.SUPERVISOR, name: "SUPERVISOR" },
+      update: { isActive: true },
+    });
+    const role = await db.role.findUniqueOrThrow({ where: { key: RoleKey.SUPERVISOR } });
+    const org = await db.organization.create({ data: { name: `WO Handoff ${suffix}` } });
+    ids.orgId = org.id;
+    const facility = await db.facility.create({
+      data: { organizationId: org.id, displayName: `Handoff ${suffix}`, timezone: "America/New_York" },
+    });
+    ids.facilityIds.push(facility.id);
+    const plant = await db.department.create({
+      data: { facilityId: facility.id, key: `PLANT_${suffix}`, name: "Plant", isActive: true },
+    });
+    const facilities = await db.department.create({
+      data: { facilityId: facility.id, key: `FAC_${suffix}`, name: "Facilities", isActive: true },
+    });
+    const unit = await db.unit.create({
+      data: { facilityId: facility.id, name: `Kitchen ${suffix}`, unitType: "KITCHEN" },
+    });
+    const space = await db.unitSpace.create({
+      data: { facilityId: facility.id, unitId: unit.id, name: `Cooler ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    async function person(label: string) {
+      const user = await db.user.create({
+        data: {
+          email: `handoff-${label}-${suffix}@example.test`,
+          displayName: label,
+          facilityId: facility.id,
+          roleId: role.id,
+          passwordHash: "hash",
+          emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      });
+      ids.userIds.push(user.id);
+      const access = await db.userFacilityAccess.create({
+        data: { userId: user.id, facilityId: facility.id, isActive: true },
+      });
+      await db.userFacilityRolePeriod.create({
+        data: { userFacilityAccessId: access.id, roleKey: RoleKey.SUPERVISOR, startsAt: new Date("2026-01-01T00:00:00.000Z") },
+      });
+      const employee = await db.employee.create({
+        data: {
+          facilityId: facility.id,
+          userId: user.id,
+          firstName: "Tech",
+          lastName: label,
+          email: user.email,
+          roleType: RoleKey.STAFF,
+          primaryDepartmentId: plant.id,
+        },
+      });
+      return { user, employee };
+    }
+    const actor = await person("actor");
+    const techA = await person("a");
+    const techB = await person("b");
+    const session = supervisor(facility.id, actor.user.id, plant.id);
+    const repair = await createWorkOrderDirect(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      unitId: unit.id,
+      spaceId: space.id,
+      title: "Cooler check",
+      description: "Transfer the overdue repair",
+      responsibleDepartmentId: plant.id,
+      assignedEmployeeId: techA.employee.id,
+      dueAt: due,
+      client: db,
+      now: beforeDue,
+    });
+    const discovered = await evaluateWorkOrderOverdue({ db, now: scan, facilityIds: [facility.id] });
+    assert.equal(discovered.outboxIds.length, 1);
+    const raced = await Promise.all([
+      processNotificationOutboxRow(db, { outboxId: discovered.outboxIds[0]! }),
+      processNotificationOutboxRow(db, { outboxId: discovered.outboxIds[0]! }),
+    ]);
+    assert.equal(raced.filter((row) => row.outcome === "applied").length, 1);
+    assert.equal(raced.filter((row) => row.outcome === "already_processed").length, 1);
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techB.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+      now: new Date(scan.getTime() + 1 * 60_000),
+    });
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techA.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+      now: new Date(scan.getTime() + 2 * 60_000),
+    });
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techB.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+      now: new Date(scan.getTime() + 3 * 60_000),
+    });
+    const live = await db.notification.findFirstOrThrow({
+      where: { facilityId: facility.id, sourceType: "work_order_overdue", resolvedAt: null, expiresAt: null },
+      include: { recipients: { include: { deliveries: true } } },
+    });
+    assert.equal(live.departmentId, facilities.id);
+    assert.deepEqual(live.recipients.map((row) => row.userId), [techB.user.id]);
+    assert.equal(live.recipients[0]?.deliveries.filter((row) => row.channel === "IN_APP").length, 1);
+    const assignmentHistory = await db.notification.findMany({
+      where: { facilityId: facility.id, sourceType: "work_order_assignment" },
+      include: { recipients: true },
+    });
+    const historyUsers = assignmentHistory.flatMap((row) => row.recipients.map((recipient) => recipient.userId)).sort();
+    assert.ok(historyUsers.includes(techA.user.id));
+    assert.ok(historyUsers.includes(techB.user.id));
+    const current = assignmentHistory.filter((row) => !row.expiresAt && !row.resolvedAt);
+    assert.equal(current.length, 1);
+    assert.deepEqual(current[0]!.recipients.map((row) => row.userId), [techB.user.id]);
+    await updateWorkOrderStatus(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      toStatus: "IN_PROGRESS",
+      client: db,
+      now: closedAt,
+    });
+    await updateWorkOrderStatus(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      toStatus: "COMPLETED",
+      client: db,
+      now: closedAt,
+    });
+    const closed = await db.notification.findUniqueOrThrow({ where: { id: live.id } });
+    const ended = await db.notification.findUniqueOrThrow({ where: { id: current[0]!.id } });
+    assert.equal(ended.expiresAt?.toISOString(), closedAt.toISOString());
+    assert.equal(ended.resolvedAt, null);
+    assert.ok(ended.occurredAt <= closedAt);
+    assert.equal(await db.notification.count({
+      where: { facilityId: facility.id, sourceType: "work_order_assignment", resolvedAt: null, expiresAt: null },
+    }), 0);
+    assert.ok(closed.occurredAt <= closedAt);
+    assert.equal(closed.resolvedAt?.toISOString(), closedAt.toISOString());
+    assert.equal(closed.expiresAt, null);
+    assert.equal(await db.notification.count({ where: { facilityId: facility.id, sourceType: "work_order_overdue" } }), 1);
+
+    // Pause after the processor has actually read A. Allow the independent owner
+    // transaction to finish, or observe it waiting for the processor's row lock.
+    for (const action of ["reassign", "clear", "transfer", "complete", "cancel", "postpone", "withdraw"] as const) {
+      for (const overlap of [true, false]) {
+        await t.test(`overdue worker ${overlap ? "overlapping" : "after"} ${action}`, async () => {
+          const scope = { facilityId: facility.id, departmentId: plant.id, client: db };
+          const order = await createWorkOrderDirect(session, {
+            ...scope, unitId: unit.id, spaceId: space.id, title: "Cooler " + action, description: action,
+            responsibleDepartmentId: plant.id, assignedEmployeeId: techA.employee.id, dueAt: due, now: beforeDue,
+          });
+          const target = { ...scope, repairId: order.id };
+          if (action === "complete") {
+            await updateWorkOrderStatus(session, { ...target, toStatus: "IN_PROGRESS", now: beforeDue });
+          }
+          const queued = await db.$transaction(tx => enqueueWorkOrderOverdue(tx, {
+            repairId: order.id, dueAt: due, assigneeEmployeeId: techA.employee.id, occurredAt: scan, intake: "deadline",
+          }));
+          assert.ok(queued?.created);
+          const now = new Date(scan.getTime() + 60_000);
+          const change = () => {
+            if (action === "complete" || action === "cancel") {
+              return updateWorkOrderStatus(session, {
+                ...target, toStatus: action === "complete" ? "COMPLETED" : "CANCELLED", now,
+              });
+            }
+            if (action === "withdraw" || action === "postpone") {
+              return recordWorkOrderDeadline(session, {
+                ...target, dueAt: action === "withdraw" ? null : new Date(now.getTime() + 3_600_000), now,
+              });
+            }
+            return assignResponsibleEmployee(session, {
+              ...target, assignedEmployeeId: action === "clear" ? null : techB.employee.id,
+              responsibleDepartmentId: action === "transfer" ? facilities.id : plant.id, now,
+            });
+          };
+          if (overlap) {
+            let signal!: () => void;
+            const read = new Promise<void>(done => { signal = done; });
+            let resume!: () => void;
+            const released = new Promise<void>(done => { resume = done; });
+            assert.ok(databaseUrl);
+            const single = new URL(databaseUrl);
+            single.searchParams.set("connection_limit", "1");
+            const reader = new PrismaClient({ datasources: { db: { url: single.href } } });
+            const observer = new PrismaClient({ datasources: { db: { url: single.href } } });
+            const [worker] = await reader.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            const paused = reader.$extends({
+              query: { repair: { async findFirst({ args, query }) {
+                const result = await query(args);
+                if (args.where?.id === order.id) {
+                  signal();
+                  await released;
+                }
+                return result;
+              } } },
+            });
+            const opening = processNotificationOutboxRow(paused as unknown as PrismaClient, { outboxId: queued.id });
+            try {
+              await Promise.race([read, opening.then(r => { throw new Error("Expected a repair read, got " + r.outcome); })]);
+              let done = false;
+              const edit = change().finally(() => { done = true; });
+              try {
+                const until = Date.now() + 4000;
+                while (!done) {
+                  const [wait] = await observer.$queryRaw<Array<{ blocked: boolean }>>`
+                    SELECT EXISTS (
+                      SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND ${worker!.pid}::int = ANY(pg_blocking_pids(pid))
+                    ) AS blocked`;
+                  if (wait?.blocked) break;
+                  assert.ok(Date.now() < until, "expected a completed owner change or a blocked owner transaction");
+                }
+              } finally {
+                resume();
+                await edit;
+              }
+              assert.notEqual((await opening).outcome, "failed");
+            } finally {
+              resume();
+              await opening;
+              await Promise.all([reader.$disconnect(), observer.$disconnect()]);
+            }
+          } else {
+            await change();
+            const opened = await processNotificationOutboxRow(db, { outboxId: queued.id });
+            assert.notEqual(opened.outcome, "failed");
+          }
+          const replay = await processNotificationOutboxRow(db, { outboxId: queued.id });
+          assert.equal(replay.outcome, "already_processed");
+          async function checkThread() {
+            const rows = await db.notification.findMany({
+              where: { facilityId: facility.id, sourceType: "work_order_overdue", metadata: { path: ["repairId"], equals: order.id } },
+              include: { recipients: { include: { deliveries: true } } },
+            });
+            assert.ok(rows.length <= 1, "one overdue thread per repair");
+            const active = rows.filter(n => !n.expiresAt && !n.resolvedAt);
+            const stillOverdue = action === "transfer" || action === "reassign" || action === "clear";
+            assert.equal(active.length, stillOverdue ? 1 : 0, "active overdue count after " + action);
+            if (stillOverdue) {
+              assert.equal(active[0]!.departmentId, action === "transfer" ? facilities.id : plant.id);
+              const people = active[0]!.recipients;
+              assert.deepEqual(people.map(p => p.userId), action === "clear" ? [] : [techB.user.id]);
+              assert.equal(people.flatMap(p => p.deliveries).filter(d => d.channel === "IN_APP").length, people.length);
+            } else if (rows.length) {
+              assert.deepEqual(rows[0]!.resolvedAt, action === "complete" ? now : null);
+              assert.deepEqual(rows[0]!.expiresAt, action === "complete" ? null : now);
+            }
+          }
+          await checkThread();
+          const again = await evaluateWorkOrderOverdue({
+            db, now: new Date(now.getTime() + 300_000), facilityIds: [facility.id],
+          });
+          assert.equal(await processScheduledEvaluationOutbox(db, again.outboxIds), 0);
+          await checkThread();
+        });
+      }
+    }
+  } finally {
+    process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = previousFlag;
+    for (const facilityId of ids.facilityIds) {
+      await db.notificationDelivery.deleteMany({ where: { notificationRecipient: { notification: { facilityId } } } });
+      await db.notificationRecipient.deleteMany({ where: { notification: { facilityId } } });
+      await db.notification.deleteMany({ where: { facilityId } });
+      await db.notificationOutbox.deleteMany({ where: { facilityId } });
+      await db.repairLaborEntry.deleteMany({ where: { repair: { unit: { facilityId } } } });
+      await db.repair.deleteMany({ where: { unit: { facilityId } } });
+      await db.unitSpace.deleteMany({ where: { facilityId } });
+      await db.unit.deleteMany({ where: { facilityId } });
+      await db.employee.deleteMany({ where: { facilityId } });
+      await db.department.deleteMany({ where: { facilityId } });
+      await db.userFacilityRolePeriod.deleteMany({ where: { userFacilityAccess: { facilityId } } });
+      await db.userFacilityAccess.deleteMany({ where: { facilityId } });
+    }
+    if (ids.userIds.length) await db.user.deleteMany({ where: { id: { in: ids.userIds } } });
+    if (ids.facilityIds.length) await db.facility.deleteMany({ where: { id: { in: ids.facilityIds } } });
+    if (ids.orgId) await db.organization.deleteMany({ where: { id: ids.orgId } });
+    await db.$disconnect();
+  }
+});
+
+test("repeated deadline changes and a concurrent close follow the current owner", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = tag();
+  const previousFlag = process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED;
+  process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = "false";
+  const ids: { orgId?: string; facilityIds: string[]; userIds: string[] } = { facilityIds: [], userIds: [] };
+  const due = new Date("2026-07-20T16:00:00.000Z");
+  const laterDue = new Date("2026-07-20T18:00:00.000Z");
+  const beforeDue = new Date("2026-07-20T15:00:00.000Z");
+  const scan = new Date("2026-07-20T16:05:00.000Z");
+  const moveAway = new Date("2026-07-20T16:10:00.000Z");
+  const restore = new Date("2026-07-20T16:20:00.000Z");
+  const close = new Date("2026-07-20T17:07:00.000Z");
+  try {
+    await db.role.upsert({
+      where: { key: RoleKey.SUPERVISOR },
+      create: { key: RoleKey.SUPERVISOR, name: "SUPERVISOR" },
+      update: { isActive: true },
+    });
+    const role = await db.role.findUniqueOrThrow({ where: { key: RoleKey.SUPERVISOR } });
+    const org = await db.organization.create({ data: { name: `WO Repeat ${suffix}` } });
+    ids.orgId = org.id;
+    const facility = await db.facility.create({
+      data: { organizationId: org.id, displayName: `Repeat ${suffix}`, timezone: "America/New_York" },
+    });
+    ids.facilityIds.push(facility.id);
+    const plant = await db.department.create({
+      data: { facilityId: facility.id, key: `PLANT_${suffix}`, name: "Plant", isActive: true },
+    });
+    const facilities = await db.department.create({
+      data: { facilityId: facility.id, key: `FAC_${suffix}`, name: "Facilities", isActive: true },
+    });
+    const unit = await db.unit.create({
+      data: { facilityId: facility.id, name: `Kitchen ${suffix}`, unitType: "KITCHEN" },
+    });
+    const space = await db.unitSpace.create({
+      data: { facilityId: facility.id, unitId: unit.id, name: `Cooler ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    const user = await db.user.create({
+      data: {
+        email: `repeat-${suffix}@example.test`,
+        displayName: "Tech",
+        facilityId: facility.id,
+        roleId: role.id,
+        passwordHash: "hash",
+        emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    });
+    ids.userIds.push(user.id);
+    const access = await db.userFacilityAccess.create({
+      data: { userId: user.id, facilityId: facility.id, isActive: true },
+    });
+    await db.userFacilityRolePeriod.create({
+      data: { userFacilityAccessId: access.id, roleKey: RoleKey.SUPERVISOR, startsAt: new Date("2026-01-01T00:00:00.000Z") },
+    });
+    const employee = await db.employee.create({
+      data: {
+        facilityId: facility.id,
+        userId: user.id,
+        firstName: "Tech",
+        lastName: "Repeat",
+        email: user.email,
+        roleType: RoleKey.STAFF,
+        primaryDepartmentId: plant.id,
+      },
+    });
+    const session = supervisor(facility.id, user.id, plant.id);
+    async function openAssigned(title: string) {
+      const repair = await createWorkOrderDirect(session, {
+        facilityId: facility.id,
+        departmentId: plant.id,
+        unitId: unit.id,
+        spaceId: space.id,
+        title,
+        description: title,
+        responsibleDepartmentId: plant.id,
+        assignedEmployeeId: employee.id,
+        dueAt: due,
+        client: db,
+        now: beforeDue,
+      });
+      const discovered = await evaluateWorkOrderOverdue({ db, now: scan, facilityIds: [facility.id] });
+      for (const outboxId of discovered.outboxIds) {
+        const row = await db.notificationOutbox.findUnique({ where: { id: outboxId }, select: { payload: true } });
+        const payload = row?.payload as { repairId?: string } | null;
+        if (payload?.repairId === repair.id) await processNotificationOutboxRow(db, { outboxId });
+      }
+      return repair;
+    }
+    async function overdueFor(repairId: string) {
+      return db.notification.findFirstOrThrow({
+        where: { facilityId: facility.id, sourceType: "work_order_overdue", metadata: { path: ["repairId"], equals: repairId } },
+      });
+    }
+
+    const ordered = await openAssigned("Ordered deadline");
+    await recordWorkOrderDeadline(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: ordered.id,
+      dueAt: laterDue,
+      client: db,
+      now: moveAway,
+    });
+    const moved = await overdueFor(ordered.id);
+    assert.equal(moved.expiresAt?.toISOString(), moveAway.toISOString());
+    assert.equal(moved.resolvedAt, null);
+    await recordWorkOrderDeadline(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: ordered.id,
+      dueAt: due,
+      client: db,
+      now: restore,
+    });
+    const restored = await overdueFor(ordered.id);
+    assert.equal(restored.expiresAt, null);
+    assert.equal(restored.resolvedAt, null);
+    assert.equal(restored.occurredAt.toISOString(), restore.toISOString());
+
+    const delayed = await openAssigned("Delayed deadline");
+    const endedId = await db.$transaction(async (tx) => {
+      await tx.repair.update({ where: { id: delayed.id }, data: { dueAt: laterDue } });
+      const ended = await enqueueWorkOrderOverdueEnded(tx, {
+        repairId: delayed.id,
+        historyEventId: `move-${suffix}`,
+        occurredAt: moveAway,
+        endedReason: "deadline_moved",
+      });
+      await tx.repair.update({ where: { id: delayed.id }, data: { dueAt: due } });
+      const again = await enqueueWorkOrderOverdue(tx, {
+        repairId: delayed.id,
+        dueAt: due,
+        assigneeEmployeeId: employee.id,
+        occurredAt: restore,
+        intake: "deadline",
+        historyEventId: null,
+      });
+      assert.equal(again?.created, false);
+      return ended;
+    });
+    const staleEnd = await processNotificationOutboxRow(db, { outboxId: endedId });
+    assert.equal(staleEnd.outcome, "expire_noop");
+    const stillDue = await overdueFor(delayed.id);
+    assert.equal(stillDue.expiresAt, null);
+    assert.equal(stillDue.resolvedAt, null);
+
+    const raced = await openAssigned("Concurrent close");
+    const raceIds = await db.$transaction(async (tx) => {
+      const opening = await enqueueWorkOrderOverdue(tx, {
+        repairId: raced.id,
+        dueAt: due,
+        assigneeEmployeeId: employee.id,
+        occurredAt: moveAway,
+        intake: "deadline",
+        historyEventId: `open-${suffix}`,
+      });
+      await tx.repair.update({ where: { id: raced.id }, data: { status: "COMPLETED", completedAt: close } });
+      const history = await tx.repairUpdate.create({
+        data: { repairId: raced.id, updateText: "Completed", updatedAt: close },
+      });
+      const resolved = await enqueueWorkOrderOverdueResolved(tx, {
+        repairId: raced.id,
+        historyEventId: history.id,
+        occurredAt: close,
+      });
+      return { opening: opening?.id ?? null, resolved };
+    });
+    assert.ok(raceIds.opening);
+    const racedResults = await Promise.all([
+      processNotificationOutboxRow(db, { outboxId: raceIds.opening }),
+      processNotificationOutboxRow(db, { outboxId: raceIds.resolved }),
+    ]);
+    assert.equal(racedResults.filter((row) => row.outcome === "resolved" || row.outcome === "resolve_noop").length, 2);
+    const closedRace = await overdueFor(raced.id);
+    assert.equal(closedRace.resolvedAt?.toISOString(), close.toISOString());
+    assert.equal(closedRace.expiresAt, null);
+
+    const transferred = await openAssigned("Department transfer");
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: transferred.id,
+      assignedEmployeeId: employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+      now: moveAway,
+    });
+    const movedDepartment = await overdueFor(transferred.id);
+    assert.equal(movedDepartment.departmentId, facilities.id);
+    assert.equal(movedDepartment.expiresAt, null);
   } finally {
     process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = previousFlag;
     for (const facilityId of ids.facilityIds) {

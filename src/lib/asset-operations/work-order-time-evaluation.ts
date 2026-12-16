@@ -97,7 +97,7 @@ export async function evaluateWorkOrderOverdue(input: {
         continue;
       }
       try {
-        const outboxId = await input.db.$transaction((tx) =>
+        const published = await input.db.$transaction((tx) =>
           enqueueWorkOrderOverdue(tx, {
             repairId: row.id,
             dueAt: row.dueAt!,
@@ -106,8 +106,9 @@ export async function evaluateWorkOrderOverdue(input: {
             intake: "deadline",
           }),
         );
+        if (!published?.created) continue;
         result.transitions += 1;
-        result.outboxIds.push(outboxId);
+        result.outboxIds.push(published.id);
         if (result.transitions >= CANDIDATE_BATCH) { interrupted = true; break; }
       } catch (error) {
         result.failures += 1;

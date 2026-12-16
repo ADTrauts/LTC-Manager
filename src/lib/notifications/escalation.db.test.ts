@@ -865,6 +865,9 @@ test("coverage, key points, and work orders escalate without changing severity",
     const group = await db.departmentOperationalCycleKeyTimeGroup.create({
       data: { cycleId: keyCycle.id, dueLocal: "12:00" },
     });
+    await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+      data: { keyTimeGroupId: group.id, cycleId: keyCycle.id, spaceId: space.id },
+    });
     await db.operationalCycleKeyTimeDayExpectation.create({
       data: {
         facilityId: facility.id,

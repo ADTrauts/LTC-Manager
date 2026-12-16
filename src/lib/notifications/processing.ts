@@ -15,6 +15,9 @@ import {
   type PrismaClient,
 } from "@prisma/client";
 
+import { confirmWorkOrderOverdueOpening } from "@/lib/asset-operations/work-order-overdue-attention";
+import { readKeyPointAttentionFact, type KeyPointAttentionFact } from "@/lib/operational-cycles/key-point-attention-fact";
+
 import { isNotificationEventType } from "./event-types";
 import { parseNotificationPayload, type ParsedNotificationPayload } from "./payload";
 import { initialEscalationTiming } from "./escalation";
@@ -35,10 +38,12 @@ import {
   workOrderOverduePresentation,
 } from "./presentation";
 import {
+  RECIPIENT_UNRESOLVED_CAUSE,
   resolveNotificationRecipients,
   type RecipientResolution,
   type UnresolvedRecipient,
 } from "./recipient-resolver";
+import { WORK_ORDER_OVERDUE_THREAD_KIND, workOrderOverdueThreadKey } from "./thread-key";
 
 const PRIORITY_RANK: Record<NotificationPriority, number> = {
   UPDATE: 0,
@@ -227,13 +232,364 @@ async function applyOutboxRow(
       note: outboxEvaluationNote("unsupported", policy.reason),
     });
   }
+  if (parsed.parsed.kind === "key_point") {
+    await lockKeyPointOwner(tx, row.facilityId);
+  }
+  // Different outbox rows can describe the same repair. Serialize the owner
+  // read and thread write with that repair's edits, even before a thread exists.
+  if (parsed.parsed.kind === "work_order_overdue" || parsed.parsed.kind === "work_order_overdue_end") {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT r."id" FROM "Repair" r
+      JOIN "Unit" u ON u."id" = r."unitId"
+      WHERE r."id" = ${parsed.parsed.thread.repairId} AND u."facilityId" = ${row.facilityId}
+      FOR UPDATE OF r
+    `);
+  }
+  if (policy.outcome === "resolve" || policy.outcome === "expire") {
+    const staleEnd = await ignoreStaleTimelineEnd(tx, row, parsed.parsed);
+    if (staleEnd) return staleEnd;
+  }
   if (policy.outcome === "resolve") {
     return resolveThread(tx, row, parsed.parsed, policy);
   }
   if (policy.outcome === "expire") {
     return expireThread(tx, row, parsed.parsed, policy);
   }
-  return notifyThread(tx, row, parsed.parsed, policy);
+  const suppressed = await suppressStaleTimelineOpening(tx, row, parsed.parsed);
+  if (suppressed.action === "done") return suppressed.result;
+  return notifyThread(tx, row, parsed.parsed, policy, suppressed.context);
+}
+
+type OpeningContext = {
+  assigneeEmployeeId?: string | null;
+  departmentId?: string | null;
+  locationLabel?: string | null;
+  subjectLabel?: string | null;
+  keyPointLabel?: string | null;
+};
+
+type AttentionThreadSnapshot = {
+  id: string;
+  occurredAt: Date;
+  resolvedAt: Date | null;
+  expiresAt: Date | null;
+};
+
+function laterInstant(existing: AttentionThreadSnapshot | null, occurredAt: Date): Date {
+  if (existing && existing.occurredAt > occurredAt) return existing.occurredAt;
+  return occurredAt;
+}
+
+function newerLiveOpening(existing: AttentionThreadSnapshot | null, occurredAt: Date): boolean {
+  return Boolean(existing && existing.occurredAt > occurredAt && !existing.resolvedAt && !existing.expiresAt);
+}
+
+function payloadDueAt(payload: Prisma.JsonValue): Date | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const value = (payload as { dueAt?: unknown }).dueAt;
+  if (typeof value !== "string") return null;
+  const dueAt = new Date(value);
+  return Number.isNaN(dueAt.getTime()) ? null : dueAt;
+}
+
+// Timing changes and recording take FOR UPDATE on this facility before editing
+// the cycle. A shared reader lock keeps the fact valid through the thread write,
+// including the first opening, when there is no notification row to lock.
+async function lockKeyPointOwner(tx: Prisma.TransactionClient, facilityId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Facility" WHERE "id" = ${facilityId} FOR KEY SHARE`);
+}
+
+async function loadAttentionThread(
+  tx: Prisma.TransactionClient,
+  facilityId: string,
+  threadKey: string,
+): Promise<AttentionThreadSnapshot | null> {
+  return tx.notification.findUnique({
+    where: { facilityId_dedupeKey: { facilityId, dedupeKey: threadKey } },
+    select: { id: true, occurredAt: true, resolvedAt: true, expiresAt: true },
+  });
+}
+
+async function settleKeyPointOpening(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date },
+  parsed: Extract<ParsedNotificationPayload, { kind: "key_point" }>,
+  existing: AttentionThreadSnapshot | null,
+  mode: "resolve" | "expire",
+  settlement: { at: Date; reason: string | null },
+): Promise<NotificationProcessingResult> {
+  if (existing?.resolvedAt) {
+    return finish(tx, row.id, {
+      outcome: mode === "resolve" ? "resolved" : "expire_noop",
+      notificationId: existing.id,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    });
+  }
+  if (mode === "expire" && existing?.expiresAt) {
+    return finish(tx, row.id, {
+      outcome: "expired",
+      notificationId: existing.id,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    });
+  }
+  const policy = evaluateAttentionPolicy({ eventType: "milestone.overdue" });
+  if (policy.outcome !== "notify") {
+    return finish(tx, row.id, {
+      outcome: "unsupported",
+      notificationId: existing?.id ?? null,
+      recipientCount: 0,
+      unresolved: [],
+      note: outboxEvaluationNote("unsupported", "key_point_settlement"),
+    });
+  }
+  const presentation = keyPointPresentation(parsed);
+  let notificationId = existing?.id ?? null;
+  if (!existing) {
+    await tx.$executeRawUnsafe("SAVEPOINT notification_thread");
+    try {
+      const created = await tx.notification.create({
+        data: {
+          facilityId: row.facilityId,
+          departmentId: row.departmentId,
+          kind: policy.kind,
+          category: policy.category,
+          priority: policy.priority,
+          sourceType: "key_point_occurrence",
+          sourceId: parsed.threadKey,
+          title: presentation.title,
+          body: presentation.body,
+          actionPath: presentation.actionPath,
+          groupKey: null,
+          dedupeKey: parsed.threadKey,
+          requiresAcknowledgement: false,
+          occurredAt: row.occurredAt,
+          policyVersion: policy.policyVersion,
+          metadata: {
+            explanationFacts: policy.explanationFacts,
+            protected: policy.protected,
+            display: {
+              locationLabel: parsed.locationLabel,
+              keyPointLabel: parsed.keyPointLabel,
+              expectedLocal: parsed.expectedLocal,
+            },
+          },
+        },
+        select: { id: true },
+      });
+      notificationId = created.id;
+      await tx.$executeRawUnsafe("RELEASE SAVEPOINT notification_thread");
+    } catch (error) {
+      await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT notification_thread");
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+      const winner = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+      notificationId = winner?.id ?? null;
+    }
+  }
+  if (notificationId) {
+    const current = await tx.notification.findUnique({
+      where: { id: notificationId },
+      select: { metadata: true },
+    });
+    const prior = metadataRecord(current?.metadata ?? null);
+    await tx.notification.update({
+      where: { id: notificationId },
+      data:
+        mode === "resolve"
+          ? {
+              resolvedAt: settlement.at,
+              expiresAt: null,
+              metadata: { ...prior, resolvedBy: settlement.reason },
+            }
+          : {
+              expiresAt: settlement.at,
+              metadata: { ...prior, endedReason: settlement.reason },
+            },
+    });
+  }
+  return finish(tx, row.id, {
+    outcome: mode === "resolve" ? "resolved" : "expired",
+    notificationId,
+    recipientCount: 0,
+    unresolved: [],
+    note: null,
+  });
+}
+
+async function ignoreStaleTimelineEnd(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date },
+  parsed: ParsedNotificationPayload,
+): Promise<NotificationProcessingResult | null> {
+  if (
+    parsed.kind === "key_point" &&
+    (parsed.policyInput.eventType === "milestone.recorded" ||
+      parsed.policyInput.eventType === "milestone.deadline_moved")
+  ) {
+    const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+    const fact: KeyPointAttentionFact = await readKeyPointAttentionFact(tx, {
+      facilityId: parsed.thread.facilityId,
+      departmentId: parsed.thread.departmentId,
+      serviceDate: parsed.thread.serviceDate,
+      spaceId: parsed.thread.spaceId,
+      cycleStableKey: parsed.thread.cycleStableKey,
+      at: laterInstant(existing, row.occurredAt),
+    });
+    if (parsed.policyInput.eventType === "milestone.recorded" && fact.outcome !== "recorded") {
+      return finish(tx, row.id, {
+        outcome: "resolve_noop",
+        notificationId: existing?.id ?? null,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
+    if (
+      parsed.policyInput.eventType === "milestone.deadline_moved" &&
+      fact.outcome === "overdue"
+    ) {
+      return finish(tx, row.id, {
+        outcome: "expire_noop",
+        notificationId: existing?.id ?? null,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
+    if (parsed.policyInput.eventType === "milestone.deadline_moved" && fact.outcome === "recorded" && existing && !existing.resolvedAt) {
+      return settleKeyPointOpening(tx, row, parsed, existing, "resolve", {
+        at: fact.recordedAt,
+        reason: "milestone.recorded",
+      });
+    }
+    return null;
+  }
+  if (parsed.kind !== "work_order_overdue_end") return null;
+  const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+  if (!newerLiveOpening(existing, row.occurredAt) || !existing) return null;
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: parsed.thread.repairId,
+    at: existing.occurredAt,
+  });
+  if (confirmation.outcome !== "overdue") return null;
+  return finish(tx, row.id, {
+    outcome: parsed.policyInput.eventType === "work_order.overdue_resolved" ? "resolve_noop" : "expire_noop",
+    notificationId: existing.id,
+    recipientCount: 0,
+    unresolved: [],
+    note: null,
+  });
+}
+
+async function suppressStaleTimelineOpening(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date; payload: Prisma.JsonValue },
+  parsed: ParsedNotificationPayload,
+): Promise<{ action: "continue"; context?: OpeningContext } | { action: "done"; result: NotificationProcessingResult }> {
+  if (parsed.kind === "key_point" && parsed.policyInput.eventType === "milestone.overdue") {
+    const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+    const fact = await readKeyPointAttentionFact(tx, {
+      facilityId: parsed.thread.facilityId,
+      departmentId: parsed.thread.departmentId,
+      serviceDate: parsed.thread.serviceDate,
+      spaceId: parsed.thread.spaceId,
+      cycleStableKey: parsed.thread.cycleStableKey,
+      at: laterInstant(existing, row.occurredAt),
+    });
+    if (fact.outcome === "overdue" && fact.expectedLocal === parsed.expectedLocal) {
+      return {
+        action: "continue",
+        context: { keyPointLabel: fact.keyPointLabel, locationLabel: fact.locationLabel },
+      };
+    }
+    // An older opening for a different minute cannot end a still-overdue point.
+    // The current minute's own intake or refresh supplies its display and timing.
+    if (fact.outcome === "overdue") {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    const settlement =
+      fact.outcome === "recorded"
+        ? { at: fact.recordedAt, reason: "milestone.recorded" }
+        : { at: fact.changedAt ?? row.occurredAt, reason: fact.endedReason ?? "deadline_moved" };
+    return {
+      action: "done",
+      result: await settleKeyPointOpening(
+        tx,
+        row,
+        parsed,
+        existing,
+        fact.outcome === "recorded" ? "resolve" : "expire",
+        settlement,
+      ),
+    };
+  }
+  if (parsed.kind !== "work_order_overdue") return { action: "continue" };
+  const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: parsed.thread.repairId,
+    at: laterInstant(existing, row.occurredAt),
+  });
+  if (confirmation.outcome === "overdue") {
+    if (confirmation.facilityId !== row.facilityId) {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    const eventDue = payloadDueAt(row.payload);
+    if (eventDue && eventDue.getTime() !== confirmation.dueAt.getTime()) {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    return {
+      action: "continue",
+      context: {
+        assigneeEmployeeId: confirmation.assigneeEmployeeId,
+        departmentId: confirmation.departmentId,
+        locationLabel: confirmation.locationLabel,
+        subjectLabel: confirmation.subjectLabel,
+      },
+    };
+  }
+  // This is an opening, not the time of the owner transition. The owner's
+  // overdue_resolved or overdue_ended row carries the terminal time and reason.
+  // Settling here would cause that row to skip the authoritative transition.
+  return {
+    action: "done",
+    result: await finish(tx, row.id, {
+      outcome: confirmation.outcome === "resolved" ? "resolve_noop" : "expire_noop",
+      notificationId: existing?.id ?? null,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    }),
+  };
 }
 
 async function expireThread(
@@ -241,15 +597,17 @@ async function expireThread(
   row: { id: string; facilityId: string; occurredAt: Date },
   parsed: ParsedNotificationPayload,
   policy: Extract<AttentionPolicyResult, { outcome: "expire" }>,
+  finalize: typeof finish = finish,
 ): Promise<NotificationProcessingResult> {
   if (parsed.kind === "work_order_end") {
-    const ended = await endWorkOrderAssignmentAttention(tx, {
+    const { ended } = await endWorkOrderAssignmentAttention(tx, {
       facilityId: row.facilityId,
       repairId: parsed.repairId,
       occurredAt: row.occurredAt,
+      assignmentEventId: parsed.assignmentEventId,
       endedReason: "responsibility_ended",
     });
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: ended > 0 ? "expired" : "expire_noop",
       notificationId: null,
       recipientCount: 0,
@@ -264,7 +622,7 @@ async function expireThread(
     parsed.kind !== "work_order_intervention_end" &&
     parsed.kind !== "asset_outage_end"
   ) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "unsupported",
       notificationId: null,
       recipientCount: 0,
@@ -277,13 +635,28 @@ async function expireThread(
     select: { id: true, resolvedAt: true, expiresAt: true, metadata: true },
   });
   if (!existing || existing.resolvedAt || existing.expiresAt) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "expire_noop",
       notificationId: existing?.id ?? null,
       recipientCount: 0,
       unresolved: [],
       note: null,
     });
+  }
+  if (parsed.kind === "work_order_overdue_end" && parsed.policyInput.eventType === "work_order.overdue_ended") {
+    const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+      repairId: parsed.thread.repairId,
+      at: row.occurredAt,
+    });
+    if (confirmation.outcome === "overdue") {
+      return finalize(tx, row.id, {
+        outcome: "expire_noop",
+        notificationId: existing.id,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
   }
   const prior =
     existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata)
@@ -301,7 +674,7 @@ async function expireThread(
       },
     },
   });
-  return finish(tx, row.id, {
+  return finalize(tx, row.id, {
     outcome: "expired",
     notificationId: existing.id,
     recipientCount: 0,
@@ -381,6 +754,8 @@ async function notifyThread(
   },
   parsed: ParsedNotificationPayload,
   policy: Extract<AttentionPolicyResult, { outcome: "notify" }>,
+  context?: OpeningContext,
+  finalize: typeof finish = finish,
 ): Promise<NotificationProcessingResult> {
   if (
     parsed.kind !== "coverage" &&
@@ -394,7 +769,7 @@ async function notifyThread(
     parsed.kind !== "asset_out_of_service" &&
     parsed.kind !== "work_order_intervention"
   ) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "deferred",
       notificationId: null,
       recipientCount: 0,
@@ -403,7 +778,7 @@ async function notifyThread(
     });
   }
   if (policy.namedSourceUserId) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "deferred",
       notificationId: null,
       recipientCount: 0,
@@ -412,7 +787,7 @@ async function notifyThread(
     });
   }
   if (policy.audience === "floor" && !row.departmentId) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "deferred",
       notificationId: null,
       recipientCount: 0,
@@ -421,24 +796,36 @@ async function notifyThread(
     });
   }
 
+  const keyPointLabel = context?.keyPointLabel || (parsed.kind === "key_point" ? parsed.keyPointLabel : "");
+  const keyPointLocation = context?.locationLabel || (parsed.kind === "key_point" ? parsed.locationLabel : "");
+  const workOrderLocation =
+    context?.locationLabel || (parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.locationLabel : "");
+  const workOrderSubject =
+    context?.subjectLabel || (parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.subjectLabel : "");
+  const ownerDepartmentId =
+    parsed.kind === "work_order_overdue" ? context?.departmentId ?? row.departmentId : row.departmentId;
   const presentation =
     parsed.kind === "coverage"
       ? coveragePresentation(parsed.display, parsed.thread.serviceDate)
       : parsed.kind === "assignment"
         ? assignmentPresentation(parsed.subjectLabel)
         : parsed.kind === "key_point"
-          ? keyPointPresentation(parsed)
+          ? keyPointPresentation({
+              locationLabel: keyPointLocation,
+              keyPointLabel,
+              expectedLocal: parsed.expectedLocal,
+            })
           : parsed.kind === "work_order"
             ? workOrderAssignmentPresentation({
                 repairId: parsed.thread.repairId,
-                locationLabel: parsed.locationLabel,
-                subjectLabel: parsed.subjectLabel,
+                locationLabel: workOrderLocation,
+                subjectLabel: workOrderSubject,
               })
               : parsed.kind === "work_order_overdue"
               ? workOrderOverduePresentation({
                   repairId: parsed.thread.repairId,
-                  locationLabel: parsed.locationLabel,
-                  subjectLabel: parsed.subjectLabel,
+                  locationLabel: workOrderLocation,
+                  subjectLabel: workOrderSubject,
                 })
               : parsed.kind === "work_order_intervention"
                 ? workOrderInterventionPresentation({
@@ -468,13 +855,15 @@ async function notifyThread(
 
   const resolution = await resolveNotificationRecipients(tx, {
     facilityId: row.facilityId,
-    departmentId: row.departmentId,
+    departmentId: ownerDepartmentId,
     audience: policy.audience,
     reasons: policy.recipientReasons,
     assigneeEmployeeId:
-      parsed.kind === "assignment" || parsed.kind === "work_order" || parsed.kind === "work_order_overdue"
-        ? parsed.assigneeEmployeeId
-        : null,
+      parsed.kind === "work_order_overdue"
+        ? context?.assigneeEmployeeId ?? null
+        : parsed.kind === "assignment" || parsed.kind === "work_order"
+          ? parsed.assigneeEmployeeId
+          : null,
     repairId:
       parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.thread.repairId : null,
     onDuty:
@@ -546,8 +935,8 @@ async function notifyThread(
           ? parsed.display
           : parsed.kind === "key_point"
             ? {
-                locationLabel: parsed.locationLabel,
-                keyPointLabel: parsed.keyPointLabel,
+                locationLabel: keyPointLocation,
+                keyPointLabel,
                 expectedLocal: parsed.expectedLocal,
               }
             : { subjectLabel: parsed.subjectLabel },
@@ -595,6 +984,9 @@ async function notifyThread(
     escalationEligible: policy.response.escalationEligible,
   };
 
+  const departmentMismatch =
+    parsed.kind === "work_order_overdue" &&
+    resolution.unresolved.some((item) => item.cause === RECIPIENT_UNRESOLVED_CAUSE.workOrderDepartmentMismatch);
   const existing = await tx.notification.findUnique({
     where: { facilityId_dedupeKey: { facilityId: row.facilityId, dedupeKey: parsed.threadKey } },
     select: { id: true, priority: true, occurredAt: true, resolvedAt: true, expiresAt: true },
@@ -604,7 +996,7 @@ async function notifyThread(
     Boolean(existing?.expiresAt) &&
     !existing?.resolvedAt;
   if (existing?.resolvedAt) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "deferred",
       notificationId: existing.id,
       recipientCount: 0,
@@ -622,10 +1014,10 @@ async function notifyThread(
         occurredAt: row.occurredAt,
       });
     }
-    if (parsed.kind === "work_order_overdue") {
+    if (parsed.kind === "work_order_overdue" && !departmentMismatch) {
       await replaceRecipients(tx, existing.id, resolution, policy.recipientReasons);
     }
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "priority_held",
       notificationId: existing.id,
       recipientCount: 0,
@@ -634,15 +1026,24 @@ async function notifyThread(
     });
   }
 
+  const threadRow =
+    parsed.kind === "work_order_overdue" ? { ...row, departmentId: ownerDepartmentId } : row;
   const notificationId = existing
-    ? await updateOpenThread(tx, existing, row.occurredAt, write, reopenExpired)
-    : await createThread(tx, row, parsed.threadKey, write);
+    ? await updateOpenThread(
+        tx,
+        existing,
+        row.occurredAt,
+        write,
+        reopenExpired,
+        parsed.kind === "work_order_overdue" ? ownerDepartmentId : undefined,
+      )
+    : await createThread(tx, threadRow, parsed.threadKey, write);
   const opened = await tx.notification.findUnique({
     where: { id: notificationId },
     select: { resolvedAt: true },
   });
   if (opened?.resolvedAt) {
-    return finish(tx, row.id, {
+    return finalize(tx, row.id, {
       outcome: "deferred",
       notificationId,
       recipientCount: 0,
@@ -651,8 +1052,9 @@ async function notifyThread(
     });
   }
 
-  const recipientCount =
-    parsed.kind === "work_order_overdue"
+  const recipientCount = departmentMismatch
+    ? 0
+    : parsed.kind === "work_order_overdue"
       ? await replaceRecipients(tx, notificationId, resolution, policy.recipientReasons)
       : await persistRecipients(tx, notificationId, resolution);
   if (parsed.kind === "assignment") {
@@ -669,11 +1071,12 @@ async function notifyThread(
       facilityId: row.facilityId,
       repairId: parsed.thread.repairId,
       assigneeEmployeeId: parsed.assigneeEmployeeId,
+      assignmentEventId: parsed.thread.assignmentEventId,
       notificationId,
       occurredAt: row.occurredAt,
     });
   }
-  return finish(tx, row.id, {
+  return finalize(tx, row.id, {
     outcome: "applied",
     notificationId,
     recipientCount,
@@ -699,23 +1102,49 @@ async function endWorkOrderAssignmentAttention(
     occurredAt: Date;
     endedReason: "responsibility_ended";
     exceptNotificationId?: string | null;
+    assignmentEventId: string;
   },
-): Promise<number> {
+): Promise<{ ended: number; newerAtSameTime: boolean }> {
   const rows = await tx.notification.findMany({
     where: {
       facilityId: input.facilityId,
       category: "work_order",
+      sourceType: "work_order_assignment",
+      metadata: { path: ["repairId"], equals: input.repairId },
       resolvedAt: null,
       expiresAt: null,
       ...(input.exceptNotificationId ? { id: { not: input.exceptNotificationId } } : {}),
     },
-    select: { id: true, metadata: true, sourceType: true },
+    select: { id: true, metadata: true, sourceType: true, occurredAt: true },
   });
+  // Order equal instants by the repair's own history. Fetch only the tied assignments.
+  const tiedIds = rows.flatMap((row) => {
+    if (row.occurredAt.getTime() !== input.occurredAt.getTime()) return [];
+    const id = metadataRecord(row.metadata).assignmentEventId;
+    return typeof id === "string" ? [id] : [];
+  });
+  const history = tiedIds.length
+    ? await tx.repairUpdate.findMany({
+        where: { repairId: input.repairId, id: { in: [...tiedIds, input.assignmentEventId] } },
+        orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+      })
+    : [];
+  const position = new Map(history.map((row, index) => [row.id, index] as const));
+  const current = position.get(input.assignmentEventId);
   let ended = 0;
+  let newerAtSameTime = false;
   for (const row of rows) {
     if (row.sourceType !== "work_order_assignment") continue;
     const prior = metadataRecord(row.metadata);
-    if (prior.repairId !== input.repairId) continue;
+    if (prior.repairId !== input.repairId || row.occurredAt > input.occurredAt) continue;
+    if (row.occurredAt.getTime() === input.occurredAt.getTime()) {
+      if (typeof prior.assignmentEventId !== "string") continue;
+      const sibling = position.get(prior.assignmentEventId);
+      if (sibling === undefined || current === undefined) continue;
+      if (sibling > current) newerAtSameTime = true;
+      if (sibling >= current) continue;
+    }
     await tx.notification.update({
       where: { id: row.id },
       data: {
@@ -725,7 +1154,7 @@ async function endWorkOrderAssignmentAttention(
     });
     ended += 1;
   }
-  return ended;
+  return { ended, newerAtSameTime };
 }
 
 /**
@@ -739,16 +1168,18 @@ async function settleWorkOrderAssignment(
     facilityId: string;
     repairId: string;
     assigneeEmployeeId: string;
+    assignmentEventId: string;
     notificationId: string;
     occurredAt: Date;
   },
 ): Promise<void> {
-  await endWorkOrderAssignmentAttention(tx, {
+  const { newerAtSameTime } = await endWorkOrderAssignmentAttention(tx, {
     facilityId: input.facilityId,
     repairId: input.repairId,
     occurredAt: input.occurredAt,
     endedReason: "responsibility_ended",
     exceptNotificationId: input.notificationId,
+    assignmentEventId: input.assignmentEventId,
   });
   const repair = await tx.repair.findFirst({
     where: { id: input.repairId, unit: { facilityId: input.facilityId } },
@@ -762,13 +1193,14 @@ async function settleWorkOrderAssignment(
     where: {
       facilityId: input.facilityId,
       category: "work_order",
+      sourceType: "work_order_assignment",
       id: { not: input.notificationId },
       occurredAt: { gt: input.occurredAt },
       metadata: { path: ["repairId"], equals: input.repairId },
     },
     select: { id: true },
   });
-  if (stillAssigned && !newer) return;
+  if (stillAssigned && !newer && !newerAtSameTime) return;
   const current = await tx.notification.findUnique({
     where: { id: input.notificationId },
     select: { metadata: true, resolvedAt: true, expiresAt: true },
@@ -823,6 +1255,7 @@ async function updateOpenThread(
   occurredAt: Date,
   write: ThreadWrite,
   reopen = false,
+  departmentId?: string | null,
 ): Promise<string> {
   const current = await tx.notification.findUnique({
     where: { id: existing.id },
@@ -849,6 +1282,7 @@ async function updateOpenThread(
       metadata: write.metadata,
       policyVersion: write.policyVersion,
       occurredAt: occurredAt > existing.occurredAt ? occurredAt : existing.occurredAt,
+      ...(departmentId !== undefined ? { departmentId } : {}),
       ...(timing ?? {}),
       ...(reopen ? { expiresAt: null } : {}),
     },
@@ -993,6 +1427,119 @@ async function persistRecipients(
     count += 1;
   }
   return count;
+}
+
+/**
+ * A later adjustment can return to a minute whose intake was already processed.
+ * Keep the original attempt immutable. Only reconcile a changed thread against
+ * the current owner, using the same policy, recipients and delivery machinery.
+ */
+export async function refreshKeyPointAttention(
+  tx: Prisma.TransactionClient,
+  input: { facilityId: string; dedupeKey: string; at: Date },
+): Promise<void> {
+  const { facilityId, dedupeKey } = input;
+  const prior = await tx.notificationOutbox.findUnique({
+    where: { facilityId_dedupeKey: { facilityId, dedupeKey } },
+  });
+  if (!prior || prior.occurredAt >= input.at) return;
+  // An opening still in the queue will recheck the owner itself. A second
+  // postponement must keep its own effective instant even if the first is pending.
+  if (!prior.processedAt && prior.eventType === "milestone.overdue") return;
+  if (prior.eventType !== "milestone.overdue" && prior.eventType !== "milestone.deadline_moved") return;
+  const result = parseNotificationPayload({
+    eventType: prior.eventType, facilityId, departmentId: prior.departmentId, payload: prior.payload,
+  });
+  if (!result.ok || result.parsed.kind !== "key_point") return;
+  const parsed = result.parsed;
+  const opening = prior.eventType === "milestone.overdue";
+  const target = async () => {
+    const current = await tx.notification.findUnique({
+      where: { facilityId_dedupeKey: { facilityId, dedupeKey: parsed.threadKey } },
+      select: { id: true, occurredAt: true, resolvedAt: true, expiresAt: true, metadata: true },
+    });
+    if (!current || current.resolvedAt || (current.expiresAt ?? current.occurredAt) > input.at) return null;
+    if (!opening) return current.expiresAt ? null : current;
+    // An adjustment can move between two already-missed minutes. Keep the same
+    // live thread and only refresh if its displayed deadline actually changed.
+    const display = metadataRecord(metadataRecord(current.metadata).display ?? null);
+    return current.expiresAt || display.expectedLocal !== parsed.expectedLocal ? current : null;
+  };
+  const existing = await target();
+  if (!existing) return;
+  await lockKeyPointOwner(tx, facilityId);
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Notification" WHERE "id" = ${existing.id} FOR UPDATE`);
+  if (!(await target())) return;
+  const fact = await readKeyPointAttentionFact(tx, { ...parsed.thread, at: input.at });
+  const policy = evaluateAttentionPolicy(parsed.policyInput);
+  const row = { ...prior, occurredAt: input.at };
+  const refreshed: typeof finish = async (_tx, outboxId, outcome) => ({ ...outcome, outboxId });
+  if (opening && policy.outcome === "notify" && fact.outcome === "overdue" && fact.expectedLocal === parsed.expectedLocal) {
+    await notifyThread(tx, row, parsed, policy, fact, refreshed);
+  }
+  if (!opening && policy.outcome === "expire" && fact.outcome === "inactive" && fact.expectedLocal === parsed.expectedLocal) {
+    await expireThread(tx, row, parsed, policy, refreshed);
+  }
+}
+
+/** Re-read the current overdue repair when a repeated handoff matches an earlier intake key. */
+export async function refreshLiveWorkOrderOverdue(
+  tx: Prisma.TransactionClient,
+  input: { repairId: string; at: Date },
+): Promise<void> {
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: input.repairId,
+    at: input.at,
+  });
+  if (confirmation.outcome !== "overdue") return;
+  const existing = await tx.notification.findUnique({
+    where: {
+      facilityId_dedupeKey: {
+        facilityId: confirmation.facilityId,
+        dedupeKey: workOrderOverdueThreadKey({
+          kind: WORK_ORDER_OVERDUE_THREAD_KIND,
+          facilityId: confirmation.facilityId,
+          repairId: confirmation.repairId,
+        }),
+      },
+    },
+    select: { id: true, resolvedAt: true, expiresAt: true, metadata: true },
+  });
+  if (!existing || existing.resolvedAt || existing.expiresAt) return;
+  const policy = evaluateAttentionPolicy({ eventType: "work_order.overdue" });
+  if (policy.outcome !== "notify") return;
+  const resolution = await resolveNotificationRecipients(tx, {
+    facilityId: confirmation.facilityId,
+    departmentId: confirmation.departmentId,
+    audience: policy.audience,
+    reasons: policy.recipientReasons,
+    assigneeEmployeeId: confirmation.assigneeEmployeeId,
+    repairId: confirmation.repairId,
+    onDuty: null,
+    onCall: null,
+  });
+  if (resolution.unresolved.some((item) => item.cause === RECIPIENT_UNRESOLVED_CAUSE.workOrderDepartmentMismatch)) {
+    return;
+  }
+  const presentation = workOrderOverduePresentation({
+    repairId: confirmation.repairId,
+    locationLabel: confirmation.locationLabel,
+    subjectLabel: confirmation.subjectLabel,
+  });
+  await tx.notification.update({
+    where: { id: existing.id },
+    data: {
+      departmentId: confirmation.departmentId,
+      title: presentation.title,
+      body: presentation.body,
+      actionPath: presentation.actionPath,
+      metadata: {
+        ...metadataRecord(existing.metadata),
+        display: { subjectLabel: confirmation.subjectLabel },
+      },
+    },
+  });
+  await replaceRecipients(tx, existing.id, resolution, policy.recipientReasons);
 }
 
 async function finish(

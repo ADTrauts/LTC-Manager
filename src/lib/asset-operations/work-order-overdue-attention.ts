@@ -13,6 +13,7 @@ import {
   workOrderOverdueIntakeDedupeKey,
   workOrderOverdueResolvedIntakeDedupeKey,
 } from "@/lib/notifications/thread-key";
+import { projectWorkOrder, workOrderOccurrenceKey } from "@/lib/timeline";
 
 import { evaluateWorkOrderDueState } from "./work-order-due-state";
 
@@ -22,6 +23,7 @@ export type WorkOrderDueSnapshot = {
   status: string;
   dueAt: Date | null;
   assignedEmployeeId: string | null;
+  responsibleDepartmentId?: string | null;
 };
 
 async function loadWorkOrder(tx: Tx, repairId: string) {
@@ -30,14 +32,83 @@ async function loadWorkOrder(tx: Tx, repairId: string) {
     select: {
       id: true,
       title: true,
+      status: true,
       dueAt: true,
       assignedEmployeeId: true,
       responsibleDepartmentId: true,
       requestingDepartmentId: true,
-      unit: { select: { facilityId: true, name: true } },
+      priority: true,
+      responseRequirement: true,
+      pmOccurrenceId: true,
+      assetId: true,
+      unitId: true,
+      spaceId: true,
+      completedAt: true,
+      unit: { select: { facilityId: true, name: true, facility: { select: { timezone: true } } } },
       space: { select: { name: true } },
     },
   });
+}
+
+export type WorkOrderOverdueConfirmation =
+  | {
+      outcome: "overdue";
+      repairId: string;
+      facilityId: string;
+      departmentId: string | null;
+      dueAt: Date;
+      assigneeEmployeeId: string | null;
+      locationLabel: string;
+      subjectLabel: string;
+    }
+  | { outcome: "resolved" }
+  | { outcome: "ended" }
+  | { outcome: "missing" };
+
+/**
+ * The repair row inside the caller's transaction.
+ * Discovery is only a candidate. Completion resolves. Cancellation, postponement,
+ * and a cleared deadline end the condition. Hold and vendor wait keep it.
+ */
+export async function confirmWorkOrderOverdueOpening(
+  tx: Tx,
+  input: { repairId: string; at: Date },
+): Promise<WorkOrderOverdueConfirmation> {
+  const repair = await loadWorkOrder(tx, input.repairId);
+  if (!repair?.unit.facilityId) return { outcome: "missing" };
+  const departmentId = repair.responsibleDepartmentId ?? repair.requestingDepartmentId;
+  const projected = projectWorkOrder({
+    id: repair.id,
+    status: repair.status,
+    dueAt: repair.dueAt,
+    now: input.at,
+    timeZone: repair.unit.facility?.timezone ?? null,
+    departmentId,
+    unitId: repair.unitId,
+    spaceId: repair.spaceId,
+    assetId: repair.assetId,
+    assignedEmployeeId: repair.assignedEmployeeId,
+    priority: repair.priority,
+    responseRequirement: repair.responseRequirement,
+    pmOccurrenceId: repair.pmOccurrenceId,
+    label: repair.title,
+    completedAt: repair.completedAt,
+  });
+  if (projected.dueState === "OVERDUE" && projected.dueAt) {
+    const place = [repair.space?.name, repair.unit.name].filter(Boolean).join(", ");
+    return {
+      outcome: "overdue",
+      repairId: repair.id,
+      facilityId: repair.unit.facilityId,
+      departmentId,
+      dueAt: projected.dueAt,
+      assigneeEmployeeId: projected.assignedEmployeeId,
+      locationLabel: place || repair.unit.name,
+      subjectLabel: repair.title,
+    };
+  }
+  if (repair.status === "COMPLETED") return { outcome: "resolved" };
+  return { outcome: "ended" };
 }
 
 export async function enqueueWorkOrderOverdue(
@@ -50,32 +121,33 @@ export async function enqueueWorkOrderOverdue(
     intake: "deadline" | "assignee";
     historyEventId?: string | null;
   },
-): Promise<string> {
-  const repair = await loadWorkOrder(tx, input.repairId);
-  if (!repair?.unit.facilityId) {
-    throw new Error("Work Order overdue requires the Work Order facility");
-  }
-  const place = [repair.space?.name, repair.unit.name].filter(Boolean).join(", ");
+): Promise<{ id: string; created: boolean } | null> {
+  const current = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: input.repairId,
+    at: input.occurredAt,
+  });
+  if (current.outcome !== "overdue") return null;
   const result = await enqueueNotificationEvent(tx, {
-    facilityId: repair.unit.facilityId,
-    departmentId: repair.responsibleDepartmentId ?? repair.requestingDepartmentId,
+    facilityId: current.facilityId,
+    departmentId: current.departmentId,
     eventType: "work_order.overdue",
     aggregateType: "work_order_overdue",
-    aggregateId: repair.id,
+    aggregateId: current.repairId,
     occurredAt: input.occurredAt,
     dedupeKey:
       input.intake === "assignee"
-        ? workOrderOverdueAssigneeIntakeDedupeKey(repair.id, input.dueAt, input.assigneeEmployeeId)
-        : workOrderOverdueIntakeDedupeKey(repair.id, input.dueAt, input.historyEventId),
+        ? workOrderOverdueAssigneeIntakeDedupeKey(current.repairId, current.dueAt, current.assigneeEmployeeId)
+        : workOrderOverdueIntakeDedupeKey(current.repairId, current.dueAt, input.historyEventId),
     payload: {
-      repairId: repair.id,
-      dueAt: input.dueAt.toISOString(),
-      assigneeEmployeeId: input.assigneeEmployeeId,
-      locationLabel: place || repair.unit.name,
-      subjectLabel: repair.title,
+      repairId: current.repairId,
+      dueAt: current.dueAt.toISOString(),
+      assigneeEmployeeId: current.assigneeEmployeeId,
+      locationLabel: current.locationLabel,
+      subjectLabel: current.subjectLabel,
+      occurrenceKey: workOrderOccurrenceKey(current.repairId),
     },
   });
-  return result.id;
+  return { id: result.id, created: result.outcome === "created" };
 }
 
 export async function enqueueWorkOrderOverdueEnded(
@@ -157,17 +229,21 @@ export async function syncWorkOrderDueAttention(
 
   if (afterState === "OVERDUE" && input.after.dueAt) {
     const opened = beforeState !== "OVERDUE" || dueChanged;
-    if (!opened && !assigneeChanged) return [];
-    return [
-      await enqueueWorkOrderOverdue(tx, {
-        repairId: input.repairId,
-        dueAt: input.after.dueAt,
-        assigneeEmployeeId: input.after.assignedEmployeeId,
-        occurredAt: input.occurredAt,
-        intake: opened ? "deadline" : "assignee",
-        historyEventId: input.historyEventId,
-      }),
-    ];
+    const ownerChanged = input.before.responsibleDepartmentId !== input.after.responsibleDepartmentId;
+    if (!opened && !assigneeChanged && !ownerChanged) return [];
+    const published = await enqueueWorkOrderOverdue(tx, {
+      repairId: input.repairId,
+      dueAt: input.after.dueAt,
+      assigneeEmployeeId: input.after.assignedEmployeeId,
+      occurredAt: input.occurredAt,
+      intake: opened ? "deadline" : "assignee",
+      historyEventId: input.historyEventId,
+    });
+    if (published && !published.created) {
+      const { refreshLiveWorkOrderOverdue } = await import("@/lib/notifications/processing");
+      await refreshLiveWorkOrderOverdue(tx, { repairId: input.repairId, at: input.occurredAt });
+    }
+    return published?.created ? [published.id] : [];
   }
 
   if (beforeState !== "OVERDUE" || !input.historyEventId) return [];
