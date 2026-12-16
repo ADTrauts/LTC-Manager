@@ -22,13 +22,20 @@ export function TimingAuditPanel({ rows }: { rows: readonly TimingAuditRow[] }) 
           columns={["Date", "Location", "Key Point", "Planned", "Adjusted", "Actual", "Source"]}
         >
           {rows.map((row) => (
-            <ReviewTableRow key={`${row.serviceDate}-${row.keyPointStableKey}-${row.locationId ?? "dept"}`}>
+            <ReviewTableRow
+              key={`${row.serviceDate}-${row.cycleVersion ?? ""}-${row.keyPointStableKey}-${row.locationId ?? "department"}`}
+            >
               <ReviewCell>{row.serviceDate}</ReviewCell>
               <ReviewCell>{row.locationLabel ?? "—"}</ReviewCell>
               <ReviewCell>{row.keyPointLabel}</ReviewCell>
               <ReviewCell>{row.plannedLocal ?? "—"}</ReviewCell>
               <ReviewCell>{row.adjustedLocal ?? "—"}</ReviewCell>
-              <ReviewCell>{row.actual ?? "—"}</ReviewCell>
+              <ReviewCell>
+                {row.actual ?? "—"}
+                {row.enteredLocal ? (
+                  <span className="block text-xs text-zinc-500">Entered {row.enteredLocal}</span>
+                ) : null}
+              </ReviewCell>
               <ReviewCell>{sourceLabel(row.source)}</ReviewCell>
             </ReviewTableRow>
           ))}

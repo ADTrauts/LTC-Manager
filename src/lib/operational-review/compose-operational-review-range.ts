@@ -106,6 +106,7 @@ export function aggregateOperationalReviewDays(
     } else {
       totals.serviceEvaluatedDays += 1;
       for (const row of day.milestones.items) {
+        if (row.required === false) continue;
         totals.serviceExpected += 1;
         if (row.actualOccurredAt) totals.serviceRecorded += 1;
         else totals.serviceNotRecorded += 1;

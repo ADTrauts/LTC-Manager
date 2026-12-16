@@ -361,7 +361,9 @@ export function applyCanonicalKeyPointOccurrence<
 }
 
 export type ReviewKeyTimeOccurrenceInput = {
-  spaceId: string;
+  spaceId: string | null;
+  departmentId?: string | null;
+  cycleId?: string | null;
   cycleStableKey: string;
   cycleVersion: number;
   cycleLabel: string;
@@ -371,10 +373,19 @@ export type ReviewKeyTimeOccurrenceInput = {
 
 export type ReviewKeyTimeOccurrenceActual = {
   spaceId: string | null;
+  departmentId?: string | null;
   cycleStableKey: string;
   cycleVersion: number;
   recordedAt: Date;
 };
+
+function reviewOccurrenceGrain(row: {
+  departmentId?: string | null;
+  cycleStableKey: string;
+  spaceId: string | null;
+}): string {
+  return `${row.departmentId ?? ""}:${row.cycleStableKey}:${row.spaceId ?? ""}`;
+}
 
 /** Review occurrence is the current Key Point actual. A pointer on the expectation is ignored. */
 export function projectReviewKeyTimeOccurrences(
@@ -383,25 +394,23 @@ export function projectReviewKeyTimeOccurrences(
 ): Array<ReviewKeyTimeOccurrenceInput & { completedAt: Date | null }> {
   const grouped = new Map<string, ReviewKeyTimeOccurrenceActual[]>();
   for (const actual of actuals) {
-    if (!actual.spaceId) continue;
-    const key = `${actual.cycleStableKey}:${actual.spaceId}`;
+    const key = reviewOccurrenceGrain(actual);
     const list = grouped.get(key) ?? [];
     list.push(actual);
     grouped.set(key, list);
   }
   const projected = expectations.map((row) => {
-    const current = currentKeyPointActual(
-      grouped.get(`${row.cycleStableKey}:${row.spaceId}`) ?? [],
-    );
+    const current = currentKeyPointActual(grouped.get(reviewOccurrenceGrain(row)) ?? []);
     return { ...row, completedAt: current?.recordedAt ?? null };
   });
-  const seen = new Set(projected.map((row) => `${row.cycleStableKey}:${row.spaceId}`));
+  const seen = new Set(projected.map((row) => reviewOccurrenceGrain(row)));
   for (const [key, rows] of grouped) {
     if (seen.has(key)) continue;
     const current = currentKeyPointActual(rows);
-    if (!current?.spaceId) continue;
+    if (!current) continue;
     projected.push({
       spaceId: current.spaceId,
+      departmentId: current.departmentId ?? null,
       cycleStableKey: current.cycleStableKey,
       cycleVersion: current.cycleVersion,
       cycleLabel: current.cycleStableKey,

@@ -391,7 +391,12 @@ export function CanonicalReview({
                 <ReviewCell>{row.cycleLabel}</ReviewCell>
                 <ReviewCell>{row.milestone.kindLabel}</ReviewCell>
                 <ReviewCell>{row.milestone.expectedTimeLabel ?? "—"}</ReviewCell>
-                <ReviewCell>{row.milestone.actualTimeLabel ?? "—"}</ReviewCell>
+                <ReviewCell>
+                  {row.milestone.actualTimeLabel ?? "—"}
+                  {row.milestone.enteredTimeLabel ? (
+                    <span className="block text-xs text-zinc-500">Entered {row.milestone.enteredTimeLabel}</span>
+                  ) : null}
+                </ReviewCell>
                 <ReviewCell>
                   <ReviewStatus
                     kind={
@@ -403,7 +408,11 @@ export function CanonicalReview({
                     }
                   >
                     {row.milestone.varianceLabel ??
-                      (row.milestone.missing ? "Not recorded" : "Recorded")}
+                      (row.milestone.actualTimeLabel
+                        ? "Recorded"
+                        : row.milestone.required
+                          ? "Not recorded"
+                          : "Not required")}
                   </ReviewStatus>
                 </ReviewCell>
               </ReviewTableRow>

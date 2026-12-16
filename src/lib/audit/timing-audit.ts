@@ -30,6 +30,8 @@ export type TimingAuditRow = {
   adjustedLocal: string | null;
   actual: string | null;
   recordedAt: string | null;
+  /** Facility-local minute of the recording instant, when it differs from the actual minute. */
+  enteredLocal?: string | null;
   source: TimingAuditSource;
 };
 
@@ -46,7 +48,7 @@ export function composeOperationalTimingAudit(
         locationLabel: day.locationLabel,
         keyPointStableKey: day.keyPointStableKey,
         keyPointLabel: day.keyPointLabel,
-        cycleVersion: day.canonicalActual?.cycleVersion ?? day.cycleVersion,
+        cycleVersion: day.cycleVersion ?? day.canonicalActual?.cycleVersion ?? null,
         plannedLocal: day.plannedLocal,
         adjustedLocal: day.adjustedLocal,
         actual: day.canonicalActual?.actualLocal ?? null,

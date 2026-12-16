@@ -63,9 +63,12 @@ export type PresentedMilestoneRow = {
   kindLabel: string;
   expectedTimeLabel: string | null;
   actualTimeLabel: string | null;
+  enteredTimeLabel: string | null;
   varianceLabel: string | null;
   missing: boolean;
+  required: boolean;
   spaceId: string | null;
+  occurrenceKey: string | null;
 };
 
 export type PresentedServiceCycle = {
@@ -441,26 +444,45 @@ export function presentOperationalReviewDay(
     return row.coveredSpaceIds.includes(spaceId) || locations.some((loc) => loc.parentUnitId === row.unitId);
   });
 
-  const milestoneItems = model.milestones.items.filter((row) => matchesSpace(row.spaceId) || !row.spaceId);
+  const milestoneItems = model.milestones.items.filter((row) => {
+    if (!spaceId) return true;
+    if (row.kind === "KEY_TIME" && row.spaceId == null) return false;
+    return matchesSpace(row.spaceId) || !row.spaceId;
+  });
   const cycles = [...model.cycles.versions]
     .filter((cycle) => !spaceId || cycle.spaceIds.length === 0 || cycle.spaceIds.includes(spaceId))
     .sort((a, b) => compareLabel(a.startLocal ?? "", b.startLocal ?? "") || compareLabel(a.label, b.label))
     .map((cycle): PresentedServiceCycle => {
       const items = milestoneItems
-        .filter((row) => row.cycleStableKey === cycle.stableKey)
-        .map((row): PresentedMilestoneRow => ({
-          kindLabel: milestoneKindLabel(row.kind),
-          expectedTimeLabel: formatClock(row.expectedTimeLocal),
-          actualTimeLabel: formatInstant(row.actualOccurredAt, model.timezone),
-          varianceLabel: milestoneVarianceLabel({
-            serviceDate: model.serviceDate,
-            timezone: model.timezone,
-            expectedTimeLocal: row.expectedTimeLocal,
-            actualOccurredAt: row.actualOccurredAt,
-          }),
-          missing: !row.actualOccurredAt,
-          spaceId: row.spaceId,
-        }));
+        .filter((row) => {
+          if (row.kind === "KEY_TIME" && row.cycleId) return row.cycleId === cycle.id;
+          if (row.kind === "KEY_TIME") {
+            return row.cycleStableKey === cycle.stableKey && row.cycleVersion === cycle.version;
+          }
+          return row.cycleStableKey === cycle.stableKey;
+        })
+        .map((row): PresentedMilestoneRow => {
+          const actualTimeLabel = formatInstant(row.actualOccurredAt, model.timezone);
+          const enteredTimeLabel = formatInstant(row.actualRecordedAt, model.timezone);
+          const required = row.required !== false;
+          return {
+            kindLabel: milestoneKindLabel(row.kind),
+            expectedTimeLabel: formatClock(row.expectedTimeLocal),
+            actualTimeLabel,
+            enteredTimeLabel:
+              actualTimeLabel && enteredTimeLabel && actualTimeLabel !== enteredTimeLabel ? enteredTimeLabel : null,
+            varianceLabel: milestoneVarianceLabel({
+              serviceDate: model.serviceDate,
+              timezone: model.timezone,
+              expectedTimeLocal: row.expectedTimeLocal,
+              actualOccurredAt: row.actualOccurredAt,
+            }),
+            missing: required && !row.actualOccurredAt,
+            required,
+            spaceId: row.spaceId,
+            occurrenceKey: row.occurrenceKey ?? null,
+          };
+        });
       return {
         stableKey: cycle.stableKey,
         label: cycle.label,
@@ -503,7 +525,7 @@ export function presentOperationalReviewDay(
   );
   const lateMilestones = countBy(
     cycles.flatMap((cycle) => cycle.milestones),
-    (row) => Boolean(row.varianceLabel?.includes("late")),
+    (row) => row.required && Boolean(row.varianceLabel?.includes("late")),
   );
 
   const summaryItems: ReviewSummaryItem[] = [];
@@ -542,7 +564,7 @@ export function presentOperationalReviewDay(
   if (lateMilestones > 0) {
     const firstLate = cycles
       .flatMap((cycle) => cycle.milestones.map((row) => ({ cycle: cycle.label, row })))
-      .find((item) => item.row.varianceLabel?.includes("late"));
+      .find((item) => item.row.required && item.row.varianceLabel?.includes("late"));
     summaryItems.push({
       id: "service-late",
       name: "Late service milestones",
@@ -551,7 +573,8 @@ export function presentOperationalReviewDay(
         ? `${firstLate.row.kindLabel} ${firstLate.row.varianceLabel}`
         : `${lateMilestones} service timing exception${lateMilestones === 1 ? "" : "s"}`,
     });
-  } else if (missingMilestones > 0) {
+  }
+  if (missingMilestones > 0) {
     summaryItems.push({
       id: "service-missing",
       name: "Service not recorded",

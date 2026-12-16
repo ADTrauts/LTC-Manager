@@ -322,13 +322,42 @@ export function composeOperationalReviewDay(
       }
     }
     if (cycle.nodeKind === "KEY_TIME") {
-      for (const group of cycle.keyTimeGroups) {
-        for (const spaceId of group.spaceIds) {
-          const actual = facts.keyTimeActuals.find(
-            (row) => row.spaceId === spaceId && row.cycleStableKey === cycle.stableKey,
-          );
+      if (facts.keyPointHistory === "reconstructed") {
+        for (const actual of facts.keyTimeActuals) {
+          if (actual.cycleId !== cycle.id) continue;
+          const recordedAt = actual.recordedAt ?? actual.completedAt;
           milestoneItems.push({
             kind: "KEY_TIME",
+            cycleId: cycle.id,
+            cycleStableKey: cycle.stableKey,
+            cycleVersion: actual.cycleVersion || cycle.version,
+            cycleLabel: actual.cycleLabel || cycle.label,
+            expectedTimeLocal:
+              actual.adjustedDueLocal?.trim() || actual.configuredDueLocal?.trim() || null,
+            spaceId: actual.spaceId,
+            unitId: null,
+            actualOccurredAt: actual.occurredAt?.toISOString() ?? null,
+            actualRecordedAt: recordedAt?.toISOString() ?? null,
+            required: actual.required !== false && actual.evidenceKind !== "actual_only",
+            occurrenceKey: actual.occurrenceKey ?? null,
+          });
+        }
+        continue;
+      }
+      for (const group of cycle.keyTimeGroups) {
+        for (const spaceId of group.spaceIds) {
+          const actual = facts.keyTimeActuals.find((row) => {
+            if (row.departmentId && cycle.departmentId && row.departmentId !== cycle.departmentId) return false;
+            if (row.cycleId) return row.cycleId === cycle.id && row.spaceId === spaceId;
+            return (
+              row.spaceId === spaceId &&
+              row.cycleStableKey === cycle.stableKey &&
+              row.cycleVersion === cycle.version
+            );
+          });
+          milestoneItems.push({
+            kind: "KEY_TIME",
+            cycleId: cycle.id,
             cycleStableKey: cycle.stableKey,
             cycleVersion: cycle.version,
             cycleLabel: cycle.label,

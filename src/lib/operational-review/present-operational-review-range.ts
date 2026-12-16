@@ -282,7 +282,8 @@ export function presentOperationalReviewRange(
       count: totals.serviceLate,
       label: `${totals.serviceLate} late service milestone${totals.serviceLate === 1 ? "" : "s"}`,
     });
-  } else if (totals.serviceNotRecorded > 0) {
+  }
+  if (totals.serviceNotRecorded > 0) {
     summaryItems.push({
       id: "service-missing",
       name: "Service not recorded",

@@ -71,8 +71,9 @@ async function loadTimingAudit(input: {
   departmentId: string | null;
   fromDateKey: string;
   toDateKey: string;
-  locationId: string | null;
-}): Promise<TimingAuditRow[] | null> {
+    locationId: string | null;
+    now: Date;
+  }): Promise<TimingAuditRow[] | null> {
   if (!input.departmentId) return null;
   const departmentId = input.departmentId;
   try {
@@ -103,6 +104,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     redirect(query ? `/reports?${query}` : "/reports");
   }
 
+  const now = new Date();
   const start = params.start?.trim() || "";
   const end = params.end?.trim() || "";
   const rangeMode = Boolean(start && end && start !== end);
@@ -117,6 +119,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       startServiceDate: params.start,
       endServiceDate: params.end,
       departmentId: deptNav.activeDepartmentId,
+      now,
     });
     if (!loaded.ok) {
       const fallback = params.start?.trim() || loaded.todayKey;
@@ -146,6 +149,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
         fromDateKey: loaded.model.startServiceDate,
         toDateKey: loaded.model.endServiceDate,
         locationId: spaceId,
+        now,
       }),
     ]);
     return (
@@ -169,6 +173,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     facilityId,
     serviceDate: params.date || start || end || undefined,
     departmentId: deptNav.activeDepartmentId,
+    now,
   });
   const presentation = presentOperationalReviewDay(model, {
     spaceId,
@@ -216,6 +221,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       fromDateKey: facts.serviceDate,
       toDateKey: facts.serviceDate,
       locationId: spaceId,
+      now,
     }),
   ]);
 
