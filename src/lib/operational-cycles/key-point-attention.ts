@@ -7,6 +7,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { enqueueNotificationEvent } from "@/lib/notifications/outbox";
+import { refreshKeyPointAttention } from "@/lib/notifications/processing";
 import {
   keyPointDeadlineMovedIntakeDedupeKey,
   keyPointOverdueIntakeDedupeKey,
@@ -21,6 +22,8 @@ export type KeyPointAttentionGrain = Omit<KeyPointAttentionThread, "kind"> & {
   keyPointLabel: string;
   /** Stored expectation id. Older events omit it; the thread key does not use it. */
   expectationId?: string | null;
+  /** Recheck a previously used minute after a timing edit. */
+  revised?: boolean;
 };
 
 function payload(grain: KeyPointAttentionGrain): Prisma.InputJsonValue {
@@ -59,6 +62,7 @@ export async function enqueueKeyPointOverdue(
   occurredAt: Date,
 ): Promise<string | null> {
   const identity = thread(grain);
+  const dedupeKey = keyPointOverdueIntakeDedupeKey(identity, grain.expectedLocal);
   const result = await enqueueNotificationEvent(tx, {
     facilityId: grain.facilityId,
     departmentId: grain.departmentId,
@@ -66,9 +70,12 @@ export async function enqueueKeyPointOverdue(
     aggregateType: "key_point_occurrence",
     aggregateId: `${grain.serviceDate}:${grain.spaceId}:${grain.cycleStableKey}`,
     occurredAt,
-    dedupeKey: keyPointOverdueIntakeDedupeKey(identity, grain.expectedLocal),
+    dedupeKey,
     payload: payload(grain),
   });
+  if (result.outcome === "duplicate" && grain.revised) {
+    await refreshKeyPointAttention(tx, { facilityId: grain.facilityId, dedupeKey, at: occurredAt });
+  }
   return result.outcome === "created" ? result.id : null;
 }
 
@@ -97,6 +104,7 @@ export async function enqueueKeyPointDeadlineMoved(
   occurredAt: Date,
 ): Promise<string | null> {
   const identity = thread(grain);
+  const dedupeKey = keyPointDeadlineMovedIntakeDedupeKey(identity, grain.expectedLocal);
   const result = await enqueueNotificationEvent(tx, {
     facilityId: grain.facilityId,
     departmentId: grain.departmentId,
@@ -104,8 +112,11 @@ export async function enqueueKeyPointDeadlineMoved(
     aggregateType: "key_point_occurrence",
     aggregateId: `${grain.serviceDate}:${grain.spaceId}:${grain.cycleStableKey}`,
     occurredAt,
-    dedupeKey: keyPointDeadlineMovedIntakeDedupeKey(identity, grain.expectedLocal),
+    dedupeKey,
     payload: payload(grain),
   });
+  if (result.outcome === "duplicate") {
+    await refreshKeyPointAttention(tx, { facilityId: grain.facilityId, dedupeKey, at: occurredAt });
+  }
   return result.outcome === "created" ? result.id : null;
 }

@@ -55,6 +55,7 @@ export type KeyPointAdjustmentFact = {
 };
 
 export type GoverningKeyPointAlert = {
+  revised: boolean;
   candidate: KeyPointCandidate;
   expectedLocal: string;
   keyPointLabel: string;
@@ -356,6 +357,7 @@ export function governingOverdueKeyPoints(input: {
     .filter((row) => row.overdue)
     .map((row) => ({
       candidate: row.candidate,
+      revised: row.changedAt !== null,
       expectedLocal: row.expectedLocal,
       keyPointLabel: row.keyPointLabel,
       locationLabel: row.locationLabel,

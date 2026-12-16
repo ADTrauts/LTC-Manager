@@ -383,7 +383,7 @@ test("work order overdue follows the deadline and stays separate from assignment
   }
 });
 
-test("a transfer and a return keep one overdue delivery for the current technician", { skip }, async () => {
+test("a transfer and a return keep one overdue delivery for the current technician", { skip }, async (t) => {
   assert.ok(databaseUrl);
   const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   const suffix = tag();
@@ -547,6 +547,124 @@ test("a transfer and a return keep one overdue delivery for the current technici
     assert.equal(closed.resolvedAt?.toISOString(), closedAt.toISOString());
     assert.equal(closed.expiresAt, null);
     assert.equal(await db.notification.count({ where: { facilityId: facility.id, sourceType: "work_order_overdue" } }), 1);
+
+    // Pause after the processor has actually read A. Allow the independent owner
+    // transaction to finish, or observe it waiting for the processor's row lock.
+    for (const action of ["reassign", "clear", "transfer", "complete", "cancel", "postpone", "withdraw"] as const) {
+      for (const overlap of [true, false]) {
+        await t.test(`overdue worker ${overlap ? "overlapping" : "after"} ${action}`, async () => {
+          const scope = { facilityId: facility.id, departmentId: plant.id, client: db };
+          const order = await createWorkOrderDirect(session, {
+            ...scope, unitId: unit.id, spaceId: space.id, title: "Cooler " + action, description: action,
+            responsibleDepartmentId: plant.id, assignedEmployeeId: techA.employee.id, dueAt: due, now: beforeDue,
+          });
+          const target = { ...scope, repairId: order.id };
+          if (action === "complete") {
+            await updateWorkOrderStatus(session, { ...target, toStatus: "IN_PROGRESS", now: beforeDue });
+          }
+          const queued = await db.$transaction(tx => enqueueWorkOrderOverdue(tx, {
+            repairId: order.id, dueAt: due, assigneeEmployeeId: techA.employee.id, occurredAt: scan, intake: "deadline",
+          }));
+          assert.ok(queued?.created);
+          const now = new Date(scan.getTime() + 60_000);
+          const change = () => {
+            if (action === "complete" || action === "cancel") {
+              return updateWorkOrderStatus(session, {
+                ...target, toStatus: action === "complete" ? "COMPLETED" : "CANCELLED", now,
+              });
+            }
+            if (action === "withdraw" || action === "postpone") {
+              return recordWorkOrderDeadline(session, {
+                ...target, dueAt: action === "withdraw" ? null : new Date(now.getTime() + 3_600_000), now,
+              });
+            }
+            return assignResponsibleEmployee(session, {
+              ...target, assignedEmployeeId: action === "clear" ? null : techB.employee.id,
+              responsibleDepartmentId: action === "transfer" ? facilities.id : plant.id, now,
+            });
+          };
+          if (overlap) {
+            let signal!: () => void;
+            const read = new Promise<void>(done => { signal = done; });
+            let resume!: () => void;
+            const released = new Promise<void>(done => { resume = done; });
+            assert.ok(databaseUrl);
+            const single = new URL(databaseUrl);
+            single.searchParams.set("connection_limit", "1");
+            const reader = new PrismaClient({ datasources: { db: { url: single.href } } });
+            const observer = new PrismaClient({ datasources: { db: { url: single.href } } });
+            const [worker] = await reader.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            const paused = reader.$extends({
+              query: { repair: { async findFirst({ args, query }) {
+                const result = await query(args);
+                if (args.where?.id === order.id) {
+                  signal();
+                  await released;
+                }
+                return result;
+              } } },
+            });
+            const opening = processNotificationOutboxRow(paused as unknown as PrismaClient, { outboxId: queued.id });
+            try {
+              await Promise.race([read, opening.then(r => { throw new Error("Expected a repair read, got " + r.outcome); })]);
+              let done = false;
+              const edit = change().finally(() => { done = true; });
+              try {
+                const until = Date.now() + 4000;
+                while (!done) {
+                  const [wait] = await observer.$queryRaw<Array<{ blocked: boolean }>>`
+                    SELECT EXISTS (
+                      SELECT 1 FROM pg_stat_activity
+                      WHERE datname = current_database() AND ${worker!.pid}::int = ANY(pg_blocking_pids(pid))
+                    ) AS blocked`;
+                  if (wait?.blocked) break;
+                  assert.ok(Date.now() < until, "expected a completed owner change or a blocked owner transaction");
+                }
+              } finally {
+                resume();
+                await edit;
+              }
+              assert.notEqual((await opening).outcome, "failed");
+            } finally {
+              resume();
+              await opening;
+              await Promise.all([reader.$disconnect(), observer.$disconnect()]);
+            }
+          } else {
+            await change();
+            const opened = await processNotificationOutboxRow(db, { outboxId: queued.id });
+            assert.notEqual(opened.outcome, "failed");
+          }
+          const replay = await processNotificationOutboxRow(db, { outboxId: queued.id });
+          assert.equal(replay.outcome, "already_processed");
+          async function checkThread() {
+            const rows = await db.notification.findMany({
+              where: { facilityId: facility.id, sourceType: "work_order_overdue", metadata: { path: ["repairId"], equals: order.id } },
+              include: { recipients: { include: { deliveries: true } } },
+            });
+            assert.ok(rows.length <= 1, "one overdue thread per repair");
+            const active = rows.filter(n => !n.expiresAt && !n.resolvedAt);
+            const stillOverdue = action === "transfer" || action === "reassign" || action === "clear";
+            assert.equal(active.length, stillOverdue ? 1 : 0, "active overdue count after " + action);
+            if (stillOverdue) {
+              assert.equal(active[0]!.departmentId, action === "transfer" ? facilities.id : plant.id);
+              const people = active[0]!.recipients;
+              assert.deepEqual(people.map(p => p.userId), action === "clear" ? [] : [techB.user.id]);
+              assert.equal(people.flatMap(p => p.deliveries).filter(d => d.channel === "IN_APP").length, people.length);
+            } else if (rows.length) {
+              assert.deepEqual(rows[0]!.resolvedAt, action === "complete" ? now : null);
+              assert.deepEqual(rows[0]!.expiresAt, action === "complete" ? null : now);
+            }
+          }
+          await checkThread();
+          const again = await evaluateWorkOrderOverdue({
+            db, now: new Date(now.getTime() + 300_000), facilityIds: [facility.id],
+          });
+          assert.equal(await processScheduledEvaluationOutbox(db, again.outboxIds), 0);
+          await checkThread();
+        });
+      }
+    }
   } finally {
     process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = previousFlag;
     for (const facilityId of ids.facilityIds) {

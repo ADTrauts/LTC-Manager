@@ -645,3 +645,103 @@ test("an overdue Key Point with no on-duty supervisor still keeps the source con
     await db.$disconnect();
   }
 });
+
+for (const { revised, delayed } of [
+  { revised: "12:00", delayed: false }, { revised: "12:05", delayed: false },
+  { revised: "12:00", delayed: true }, { revised: "12:05", delayed: true },
+]) {
+  test(`repeated Lunch deadline ${revised}, first end ${delayed ? "delayed" : "in order"}`, { skip }, async () => {
+    assert.ok(databaseUrl);
+    const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const suffix = tag();
+    const zone = "America/New_York";
+    const userIds: string[] = [];
+    try {
+      const staff = await db.role.upsert({
+        where: { key: RoleKey.STAFF }, create: { key: RoleKey.STAFF, name: "STAFF" }, update: { isActive: true },
+      });
+      const point = await buildPoint(db, { suffix, zone, label: "Lunch", withSupervisor: true, staffRoleId: staff.id });
+      userIds.push(point.user.id);
+      const facilityId = point.facility.id;
+      const notice = () => db.notification.findFirstOrThrow({ where: { facilityId, sourceType: "key_point_occurrence" } });
+      const count = () => getActiveAttentionCountForUser(db, { userId: point.user.id, facilityId });
+      async function move(clock: string, to: string) {
+        const result = await recordOperationalTimingAdjustment({
+          session: session(point.user.id, facilityId, "SUPERVISOR"), cycleId: point.cycle.id,
+          serviceDate: point.serviceDate, adjustedDueLocal: to, reason: "Service timing changed", now: at(clock, zone),
+        }, db);
+        assert.equal(result.ok, true);
+      }
+      await tick(db, [facilityId], at("12:05", zone));
+      const initial = await notice();
+      assert.equal(await count(), 1);
+      // Saving through the transaction client leaves the first end in the outbox.
+      const firstMove = await db.$transaction(tx => recordOperationalTimingAdjustment({
+        session: session(point.user.id, facilityId, "SUPERVISOR"), cycleId: point.cycle.id,
+        serviceDate: point.serviceDate, adjustedDueLocal: "12:30", reason: "Postpone Lunch", now: at("12:06", zone),
+      }, tx));
+      assert.ok(firstMove.ok);
+      assert.equal(firstMove.attentionOutboxIds.length, 1);
+      const drain = async () => {
+        assert.equal(await processScheduledEvaluationOutbox(db, firstMove.attentionOutboxIds), 0);
+      };
+      if (!delayed) await drain();
+      assert.equal(await count(), delayed ? 1 : 0);
+      const originalAttempts = await db.notificationOutbox.findMany({
+        where: { facilityId }, select: { id: true, processedAt: true, attemptCount: true, dedupeKey: true },
+        orderBy: { id: "asc" },
+      });
+      assert.equal(originalAttempts.length, 2);
+      await move("12:08", revised);
+      await tick(db, [facilityId], at("12:10", zone));
+      assert.equal(await count(), 1, "the new overdue revision must reach the on-duty supervisor");
+      assert.equal((await notice()).expiresAt, null);
+      if (revised === "12:05") await move("12:11", "12:30");
+      if (delayed) await drain();
+      await drain();
+      const replay = await tick(db, [facilityId], at("12:15", zone));
+      assert.equal(replay.transitions, 0);
+      const last = await notice();
+      assert.equal(last.id, initial.id);
+      assert.equal((last.metadata as { display: { expectedLocal: string } }).display.expectedLocal, revised);
+      assert.equal(last.resolvedAt, null);
+      assert.equal(await count(), revised === "12:05" ? 0 : 1, "a second postponement must clear the supervisor bell");
+      assert.deepEqual(last.expiresAt, revised === "12:05" ? at("12:11", zone) : null);
+      assert.equal(await db.notification.count({ where: { facilityId } }), 1);
+      const recipients = await db.notificationRecipient.findMany({ where: { notificationId: last.id } });
+      assert.deepEqual(recipients.map(r => r.userId), [point.user.id]);
+      assert.equal(await db.notificationDelivery.count({
+        where: { notificationRecipientId: recipients[0]!.id, channel: "IN_APP" },
+      }), 1);
+      assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId } }), 0);
+      const attempts = await db.notificationOutbox.findMany({
+        where: { id: { in: originalAttempts.map(row => row.id) } },
+        select: { id: true, processedAt: true, attemptCount: true, dedupeKey: true }, orderBy: { id: "asc" },
+      });
+      for (const original of originalAttempts) {
+        const attempt = attempts.find(row => row.id === original.id);
+        assert.ok(attempt?.processedAt);
+        assert.equal(attempt.attemptCount, 1);
+        assert.equal(attempt.dedupeKey, original.dedupeKey);
+        if (original.processedAt) assert.deepEqual(attempt, original);
+      }
+      assert.equal(await db.notificationOutbox.count({ where: { facilityId } }), revised === "12:00" ? 2 : 3);
+      if (revised === "12:00") {
+        const recorded = await completeKeyTimeDayExpectation({
+          session: session(point.user.id, facilityId, "STAFF"), expectationId: point.expectation.id, now: at("12:16", zone),
+        }, db);
+        assert.equal(recorded.ok, true);
+        await tick(db, [facilityId], at("12:20", zone));
+        assert.equal(await count(), 0);
+        const closed = await notice();
+        assert.equal(closed.id, initial.id);
+        assert.deepEqual(closed.resolvedAt, at("12:16", zone));
+        assert.equal(closed.expiresAt, null);
+        assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId } }), 1);
+      }
+    } finally {
+      await cleanup(db, suffix, userIds);
+      await db.$disconnect();
+    }
+  });
+}

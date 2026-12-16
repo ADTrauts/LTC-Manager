@@ -239,6 +239,7 @@ async function evaluateFacility(
             locationLabel: alert.locationLabel,
             keyPointLabel: alert.keyPointLabel,
             expectationId: alert.candidate.id,
+            revised: alert.revised,
           },
           now,
         ),
