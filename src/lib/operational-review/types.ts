@@ -299,6 +299,7 @@ export type ReviewWaiverFact = {
 };
 
 export type ReviewEvidenceRecordFact = LogHistorySubmission & {
+  departmentId?: string | null;
   logAttachmentId: string | null;
   attachmentStableKey: string | null;
   catalogStableKey: string | null;
@@ -402,7 +403,7 @@ export type OperationalReviewDayFacts = {
   assignments: ReviewAssignmentFact[];
   plans: ReviewPlanFact[];
   cycles: ReviewCycleFact[];
-  publishedCyclesForLogs: PublishedCycleForLogs[];
+  publishedCyclesForLogs: Array<PublishedCycleForLogs & { departmentId?: string }>;
   serveryMilestoneActuals: ReviewServeryMilestoneActual[];
   keyTimeActuals: ReviewKeyTimeActual[];
   /** Set when Key Points were reconstructed from the governing definition. */

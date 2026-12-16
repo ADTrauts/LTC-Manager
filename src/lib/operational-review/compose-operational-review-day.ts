@@ -143,11 +143,16 @@ export function composeOperationalReviewDay(
         ...historical,
         status: "ACTIVE",
       };
-      const submissions = facts.evidenceRecords.filter(
-        (row) =>
+      const submissions = facts.evidenceRecords.filter((row) => {
+        if (row.departmentId && row.departmentId !== historical.departmentId) return false;
+        return (
           row.logAttachmentId === historical.id ||
           row.attachmentStableKey === historical.stableKey ||
-          (spaceId && row.spaceId === spaceId && row.catalogStableKey === historical.catalogStableKey),
+          (spaceId && row.spaceId === spaceId && row.catalogStableKey === historical.catalogStableKey)
+        );
+      });
+      const publishedCycles = facts.publishedCyclesForLogs.filter(
+        (cycle) => !cycle.departmentId || cycle.departmentId === historical.departmentId,
       );
       const [day] = projectLogExpectationHistory({
         segments: [segment],
@@ -156,7 +161,7 @@ export function composeOperationalReviewDay(
         todayKey: facts.todayKey,
         now: facts.now,
         facilityTimezone: facts.timezone,
-        publishedCycles: facts.publishedCyclesForLogs,
+        publishedCycles,
         submissions,
         waivers: (facts.waivers ?? [])
           .filter((waiver) => waiver.operationalDateKey === facts.serviceDate)

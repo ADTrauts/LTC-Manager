@@ -135,6 +135,7 @@ export async function loadOperationalReviewDayFacts(input: {
         operationalDate: true,
         templateVersion: true,
         catalogDefinition: { select: { stableKey: true } },
+        departmentId: true,
         spaceId: true,
         unitId: true,
         occurredAt: true,
@@ -423,6 +424,7 @@ export async function loadOperationalReviewDayFacts(input: {
           exceptionCount: score.exceptions.length,
         };
       })(),
+      departmentId: row.departmentId,
       logAttachmentId: row.logAttachmentId,
       attachmentStableKey: row.attachmentStableKey,
       catalogStableKey: row.catalogDefinition?.stableKey ?? null,
@@ -459,13 +461,15 @@ export async function loadOperationalReviewDayFacts(input: {
       ).map((cycle) => ({ ...cycle, departmentId })),
     );
     publishedCyclesForLogs.push(
-      ...(await loadPublishedCyclesForLogsOnDate({
-        client: input.client as PrismaClient,
-        facilityId: input.facilityId,
-        departmentId,
-        operationalDateKey: input.serviceDate,
-        timezone,
-      })),
+      ...(
+        await loadPublishedCyclesForLogsOnDate({
+          client: input.client as PrismaClient,
+          facilityId: input.facilityId,
+          departmentId,
+          operationalDateKey: input.serviceDate,
+          timezone,
+        })
+      ).map((cycle) => ({ ...cycle, departmentId })),
     );
   }
 

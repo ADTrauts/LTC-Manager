@@ -97,7 +97,7 @@ export function groupAttachmentLineages(
 ): Map<string, ReviewAttachmentSegmentFact[]> {
   const byLineage = new Map<string, ReviewAttachmentSegmentFact[]>();
   for (const segment of segments) {
-    const key = lineageOf(segment);
+    const key = `${segment.departmentId}\u0000${lineageOf(segment)}`;
     const list = byLineage.get(key) ?? [];
     list.push(segment);
     byLineage.set(key, list);

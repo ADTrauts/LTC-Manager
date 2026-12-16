@@ -142,6 +142,7 @@ export async function loadOperationalReviewRangeFacts(input: {
           operationalDate: true,
           templateVersion: true,
           catalogDefinition: { select: { stableKey: true } },
+          departmentId: true,
           spaceId: true,
           unitId: true,
           occurredAt: true,
@@ -379,13 +380,15 @@ export async function loadOperationalReviewRangeFacts(input: {
             { includeKeyTimes: true },
           )
         ).map((cycle) => ({ ...cycle, departmentId })),
-        publishedCyclesForLogs: await loadPublishedCyclesForLogsOnDate({
-          client: input.client as PrismaClient,
-          facilityId: input.facilityId,
-          departmentId,
-          operationalDateKey: serviceDate,
-          timezone,
-        }),
+        publishedCyclesForLogs: (
+          await loadPublishedCyclesForLogsOnDate({
+            client: input.client as PrismaClient,
+            facilityId: input.facilityId,
+            departmentId,
+            operationalDateKey: serviceDate,
+            timezone,
+          })
+        ).map((cycle) => ({ ...cycle, departmentId })),
       })),
     ),
   );

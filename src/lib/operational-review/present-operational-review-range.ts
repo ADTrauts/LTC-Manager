@@ -357,7 +357,13 @@ export function presentOperationalReviewRange(
     rangeLabel: `${formatServiceDateLabel(model.startServiceDate)} – ${formatServiceDateLabel(model.endServiceDate)}`,
     dayCount: model.dayCount,
     empty: !hasAnyItem,
-    quiet: hasAnyItem && summaryItems.length === 0 && unavailableItems.length === 0,
+    quiet:
+      hasAnyItem &&
+      summaryItems.length === 0 &&
+      unavailableItems.length === 0 &&
+      !scopedDays.some((day) =>
+        day.evidence.occurrences.some((row) => row.state === "overdue" || row.state === "needs_review"),
+      ),
     summaryItems,
     unavailableItems,
     evidenceEvaluated:

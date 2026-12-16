@@ -7,6 +7,7 @@ import { cookies } from "next/headers";
 import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadAuditOperationalRecords } from "@/lib/audit/load-audit-records";
 import { loadOperationalTimingAudit } from "@/lib/audit/load-timing-audit";
 import type { AuditRecordSlot } from "@/lib/audit/audit-records";
@@ -157,7 +158,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
         end={loaded.model.endServiceDate}
         todayKey={loaded.model.todayKey}
         definition={definition}
-        auditSlots={auditSlots}
+        auditSlots={auditSlots ? scopeAuditSlots(auditSlots, spaceId) : null}
         timingRows={timingRows}
         departmentId={deptNav.activeDepartmentId}
         showLegacyReport={false}
@@ -221,7 +222,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   return (
     <CanonicalReview
       definition={definition}
-      auditSlots={auditSlots}
+      auditSlots={auditSlots ? scopeAuditSlots(auditSlots, spaceId) : null}
       timingRows={timingRows}
       departmentId={deptNav.activeDepartmentId}
       liveLocationsUnavailable={liveLocationsUnavailable}

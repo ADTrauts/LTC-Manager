@@ -121,6 +121,7 @@ export function mapReviewEvidenceRecords(
     operationalDate: Date;
     templateVersion: number;
     outOfStandard: boolean;
+    departmentId?: string | null;
     logAttachmentId: string | null;
     attachmentStableKey: string | null;
     catalogDefinition: { stableKey: string } | null;
@@ -143,6 +144,7 @@ export function mapReviewEvidenceRecords(
       valueNumber: numeric?.valueNumber ?? null,
       unitLabel: null,
       outOfStandard: row.outOfStandard,
+      departmentId: row.departmentId ?? null,
       logAttachmentId: row.logAttachmentId,
       attachmentStableKey: row.attachmentStableKey,
       catalogStableKey: row.catalogDefinition?.stableKey ?? null,

@@ -144,6 +144,7 @@ export type OperationalReviewDayPresentation = {
     availability: ReviewDomainAvailability;
     unavailableMessage: string | null;
     attention: PresentedEvidenceRow[];
+    scheduled: PresentedEvidenceRow[];
     completed: PresentedEvidenceRow[];
   };
   coverage: {
@@ -554,6 +555,22 @@ export function presentOperationalReviewDay(
       label: `${missed} evidence item${missed === 1 ? "" : "s"} missed`,
     });
   }
+  if (daySummary.overdue > 0) {
+    summaryItems.push({
+      id: "evidence-overdue",
+      name: "Evidence overdue",
+      count: daySummary.overdue,
+      label: `${daySummary.overdue} evidence item${daySummary.overdue === 1 ? "" : "s"} overdue`,
+    });
+  }
+  if (daySummary.needsReview > 0) {
+    summaryItems.push({
+      id: "evidence-review",
+      name: "Evidence needs review",
+      count: daySummary.needsReview,
+      label: `${daySummary.needsReview} evidence item${daySummary.needsReview === 1 ? "" : "s"} need review`,
+    });
+  }
   if (corrective > 0) {
     summaryItems.push({
       id: "evidence-corrective",
@@ -704,7 +721,10 @@ export function presentOperationalReviewDay(
       availability: model.evidence.availability,
       unavailableMessage: domainUnavailable(model.evidence.availability),
       attention: evidenceRows.filter((row) => row.attention),
-      completed: evidenceRows.filter((row) => !row.attention),
+      scheduled: evidenceRows.filter((row) => row.state === "upcoming" || row.state === "due"),
+      completed: evidenceRows.filter(
+        (row) => !row.attention && row.state !== "upcoming" && row.state !== "due",
+      ),
     },
     coverage: {
       availability: model.coverage.availability,

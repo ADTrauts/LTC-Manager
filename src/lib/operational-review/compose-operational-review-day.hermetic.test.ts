@@ -642,6 +642,111 @@ test("an unvisited day reconstructs Key Points from the published group", () => 
   );
 });
 
+test("two departments that share a room and catalog stay separate in either order", () => {
+  const window = [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 10 }];
+  const dietary = coolerAttachment({
+    id: "att-dietary",
+    stableKey: "cooler-dietary",
+    departmentId: "dietary",
+    dailyWindows: window,
+  });
+  const evs = coolerAttachment({
+    id: "att-evs",
+    stableKey: "cooler-evs",
+    departmentId: "evs",
+    dailyWindows: window,
+  });
+  const savedKey = composeOperationalReviewDay(
+    facts({ departmentId: null, departmentIds: ["dietary", "evs"], attachmentSegments: [dietary] }),
+  ).evidence.occurrences[0]!.requirementKey;
+  const saved = evidence({
+    id: "rec-dietary",
+    requirementKey: savedKey,
+    logRequirementKey: savedKey,
+    departmentId: "dietary",
+    logAttachmentId: "att-dietary",
+    attachmentStableKey: "cooler-dietary",
+  });
+  for (const attachmentSegments of [
+    [dietary, evs],
+    [evs, dietary],
+  ]) {
+    const states = composeOperationalReviewDay(
+      facts({
+        departmentId: null,
+        departmentIds: ["dietary", "evs"],
+        attachmentSegments,
+        evidenceRecords: [saved],
+      }),
+    ).evidence.occurrences.map((row) => [row.attachmentStableKey, row.state]);
+    assert.deepEqual(states.sort(), [
+      ["cooler-dietary", "completed"],
+      ["cooler-evs", "not_complete"],
+    ]);
+  }
+});
+
+test("shared cycle names keep each department's window", () => {
+  const cycleFor = (departmentId: string, startLocal: string, endLocal: string) => ({
+    stableKey: "lunch",
+    label: "Lunch",
+    startLocal,
+    endLocal,
+    overnight: false,
+    startsAt: new Date("2026-09-01T15:00:00.000Z"),
+    endsAt: new Date("2026-09-01T16:00:00.000Z"),
+    departmentId,
+  });
+  const attachment = (departmentId: string) =>
+    coolerAttachment({
+      id: `att-${departmentId}`,
+      stableKey: `cooler-${departmentId}`,
+      departmentId,
+      timingMode: "OPERATIONAL_CYCLE",
+      dailyWindows: [],
+      cycleSelections: [{ cycleStableKey: "lunch", displaySequence: 10 }],
+    });
+  const model = composeOperationalReviewDay(
+    facts({
+      departmentId: null,
+      departmentIds: ["dietary", "evs"],
+      attachmentSegments: [attachment("dietary"), attachment("evs")],
+      publishedCyclesForLogs: [
+        cycleFor("dietary", "11:00", "12:00"),
+        cycleFor("evs", "14:00", "15:00"),
+      ],
+    }),
+  );
+  assert.deepEqual(
+    model.evidence.occurrences
+      .map((row) => [row.attachmentStableKey, row.windowStartLocal, row.windowEndLocal, row.state])
+      .sort(),
+    [
+      ["cooler-dietary", "11:00", "12:00", "not_complete"],
+      ["cooler-evs", "14:00", "15:00", "not_complete"],
+    ],
+  );
+});
+
+test("an empty day stays empty and an overlap stays unavailable", () => {
+  const empty = composeOperationalReviewDay(facts({ attachmentSegments: [] }));
+  assert.equal(empty.evidence.availability.status, "evaluated");
+  assert.equal(empty.evidence.occurrences.length, 0);
+
+  const first = coolerAttachment({ id: "att-a", stableKey: "cooler-a" });
+  const overlap = coolerAttachment({
+    id: "att-b",
+    stableKey: "cooler-b",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+  });
+  const unavailable = composeOperationalReviewDay(
+    facts({ attachmentSegments: [first, overlap] }),
+  );
+  assert.equal(unavailable.evidence.availability.status, "unavailable");
+  assert.equal(unavailable.evidence.occurrences.every((row) => row.state === "unavailable"), true);
+  assert.equal(unavailable.evidence.occurrences.some((row) => row.state === "not_complete"), false);
+});
+
 test("milestone expected stays distinct from actual", () => {
   const model = composeOperationalReviewDay(
     facts({

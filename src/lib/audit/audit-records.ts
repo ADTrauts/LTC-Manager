@@ -8,7 +8,12 @@
 
 import { presentRecordForm } from "@/lib/canonical-logs/record-engine";
 import { attachmentLineageKey } from "@/lib/canonical-logs/attachment-update-policy";
-import { selectSegmentForDate, type LogExpectationHistorySegment } from "@/lib/canonical-logs/expectation-history";
+import type { LogExpectationHistorySegment } from "@/lib/canonical-logs/expectation-history";
+import {
+  attachmentHistoryReliability,
+  catalogDefinitionForHistory,
+} from "@/lib/operational-review/historical-attachment";
+import type { ReviewAttachmentSegmentFact } from "@/lib/operational-review/types";
 import {
   resolveLogRequirementsForAttachment,
   type PublishedCycleForLogs,
@@ -178,6 +183,40 @@ function dateKeys(fromKey: string, toKey: string): string[] {
   return keys;
 }
 
+function historySegment(segment: LogExpectationHistorySegment): ReviewAttachmentSegmentFact {
+  const row = segment as LogExpectationHistorySegment & { updatedAt?: Date; createdAt?: Date };
+  return {
+    ...segment,
+    updatedAt: row.updatedAt ?? segment.effectiveFrom,
+    createdAt: row.createdAt ?? segment.effectiveFrom,
+  };
+}
+
+export function scopeAuditSlots(
+  slots: readonly AuditRecordSlot[],
+  spaceId: string | null | undefined,
+): AuditRecordSlot[] {
+  if (!spaceId) return [...slots];
+  return slots.filter((slot) => slot.spaceId === spaceId);
+}
+
+export function recordExportSearchParams(input: {
+  departmentId: string;
+  definition: string;
+  from: string;
+  to: string;
+  spaceId?: string | null;
+}): URLSearchParams {
+  const params = new URLSearchParams({
+    departmentId: input.departmentId,
+    definition: input.definition,
+    from: input.from,
+    to: input.to,
+  });
+  if (input.spaceId) params.set("spaceId", input.spaceId);
+  return params;
+}
+
 function lineageOf(segment: LogExpectationHistorySegment): string {
   return attachmentLineageKey({
     catalogStableKey: segment.catalogStableKey,
@@ -213,8 +252,15 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
 
   for (const serviceDate of keys) {
     for (const group of lineages.values()) {
-      const segment = selectSegmentForDate(group, serviceDate);
-      if (!segment) continue;
+      const historyGroup = group.map(historySegment);
+      const reliability = attachmentHistoryReliability({
+        segments: historyGroup,
+        lineageSegments: historyGroup,
+        serviceDateKey: serviceDate,
+        timezone: input.facilityTimezone,
+      });
+      if (reliability.status !== "reliable") continue;
+      const segment = catalogDefinitionForHistory(reliability.covering);
       if (input.catalogStableKey && segment.catalogStableKey !== input.catalogStableKey) continue;
       const targets = targetsForSegment(segment, serviceDate, input);
       if (targets.length === 0) continue;
