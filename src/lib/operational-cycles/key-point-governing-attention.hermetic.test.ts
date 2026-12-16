@@ -67,6 +67,7 @@ function catalogRow(definition: ReturnType<typeof cycle>) {
     cycleType: "SERVICE",
     locationMode: "ALL_DEPARTMENT_UNITS",
     applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    departmentId: definition.departmentId,
     effectiveFrom: definition.effectiveFrom,
     effectiveTo: definition.effectiveTo,
     keyTimeGroups: definition.keyTimeGroups.map((group) => ({
@@ -156,6 +157,39 @@ test("at 12:08 only the governing required 2C Lunch can open milestone.overdue",
     assert.equal(second.transitions, 0, item.name);
     assert.equal(out.map((row) => `${row.payload.keyPointLabel} ${row.payload.expectedLocal}`).join(), item.want, item.name);
   }
+});
+
+test("two departments keep separate Lunches on one page", async () => {
+  const lunch = (departmentId: string, room: string, version: number) => {
+    const row = expectation(version, "12:00");
+    const id = `${departmentId}-v${version}`;
+    return {
+      ...row,
+      id: `${departmentId}-exp`,
+      departmentId,
+      spaceId: room,
+      space: { name: room },
+      cycleId: id,
+      cycleStableKey: "lunch",
+      keyTimeGroupId: `${id}-g`,
+      cycleLabel: `Lunch ${departmentId}`,
+      cycle: {
+        ...cycle(version),
+        id,
+        departmentId,
+        stableKey: "lunch",
+        keyTimeGroups: [{ id: `${id}-g`, spaceIds: [room] }],
+      },
+    };
+  };
+  const rows = [lunch("A", "2C", 1), lunch("B", "2D", 2)];
+  const { db, out } = evaluationDb({ rows, catalog: rows.map((row) => row.cycle) });
+  const run = await evaluateKeyPointOverdue({ db: db as never, now, facilityIds: ["f"] });
+  assert.equal(run.failures, 0);
+  assert.deepEqual(
+    out.map((row) => `${(row as { departmentId?: string }).departmentId} ${row.payload.expectedLocal}`).sort(),
+    ["A 12:00", "B 12:00"],
+  );
 });
 
 test("another department cannot clear 2C, and an earlier version in the same department can", async () => {
@@ -391,12 +425,15 @@ test("a delayed Key Point opening cannot undo a newer actual or a moved deadline
       const retry = await processNotificationOutboxRow(harness.db as never, { outboxId: opened! });
       const active = Boolean(harness.state.thread && !harness.state.thread.resolvedAt && !harness.state.thread.expiresAt);
       assert.equal(active, false, `${kind} reverse=${reverse}`);
+      const metadata = (harness.state.thread as { metadata?: { resolvedBy?: string; endedReason?: string } } | null)?.metadata;
       if (kind === "record") {
-        assert.ok(harness.state.thread?.resolvedAt);
+        assert.equal(harness.state.thread?.resolvedAt?.toISOString(), `${day}T17:08:00.000Z`);
         assert.equal(harness.state.thread?.expiresAt ?? null, null);
+        assert.equal(metadata?.resolvedBy, "milestone.recorded");
       } else {
-        assert.ok(harness.state.thread?.expiresAt);
+        assert.equal(harness.state.thread?.expiresAt?.toISOString(), `${day}T17:08:00.000Z`);
         assert.equal(harness.state.thread?.resolvedAt ?? null, null);
+        assert.equal(metadata?.endedReason, "deadline_moved");
       }
       assert.equal(retry.outcome, "already_processed");
       assert.equal(outcomes.some((outcome) => ["failed", "invalid_payload", "not_found", "unsupported"].includes(outcome)), false);

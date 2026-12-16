@@ -141,14 +141,12 @@ async function evaluateFacility(
     },
   });
   const scanned: KeyPointCandidate[] = [];
-  let lastId = afterId;
   let interrupted = false;
   for (const row of expectations) {
     if (deadline && Date.now() >= deadline.getTime()) {
       interrupted = true;
       break;
     }
-    lastId = row.id;
     scanned.push({
       id: row.id,
       facilityId: row.facilityId,
@@ -167,7 +165,7 @@ async function evaluateFacility(
   }
   const departmentIds = [...new Set(scanned.map((row) => row.departmentId))];
   const stableKeys = [...new Set(scanned.map((row) => row.cycleStableKey))];
-  const cycles = await loadAuthoritativeKeyPointCatalog(db, {
+  const catalogs = await loadAuthoritativeKeyPointCatalog(db, {
     facilityId,
     departmentIds,
     serviceDate,
@@ -206,7 +204,7 @@ async function evaluateFacility(
       })
     : [];
   const alerts = governingOverdueKeyPoints({
-    cycles,
+    catalogs,
     candidates: scanned,
     actuals,
     adjustments,
@@ -215,37 +213,48 @@ async function evaluateFacility(
     timeZone: timezone,
     nowLocalHhMm: nowLocal,
   });
+  const alertById = new Map(alerts.map((alert) => [alert.candidate.id, alert] as const));
 
   const outboxIds: string[] = [];
   let transitions = 0;
-  for (const alert of alerts) {
-    const created = await db.$transaction((tx) =>
-      enqueueKeyPointOverdue(
-        tx,
-        {
-          facilityId: alert.candidate.facilityId,
-          serviceDate: serviceDateKey,
-          departmentId: alert.candidate.departmentId,
-          spaceId: alert.candidate.spaceId,
-          cycleStableKey: alert.candidate.cycleStableKey,
-          expectedLocal: alert.expectedLocal,
-          locationLabel: alert.locationLabel,
-          keyPointLabel: alert.keyPointLabel,
-          expectationId: alert.candidate.id,
-        },
-        now,
-      ),
-    );
-    if (created) {
-      transitions += 1;
-      outboxIds.push(created);
+  let lastHandled = afterId;
+  let writeStopped = false;
+  for (const row of scanned) {
+    const alert = alertById.get(row.id);
+    if (alert) {
+      if (deadline && Date.now() >= deadline.getTime()) {
+        writeStopped = true;
+        break;
+      }
+      const created = await db.$transaction((tx) =>
+        enqueueKeyPointOverdue(
+          tx,
+          {
+            facilityId: alert.candidate.facilityId,
+            serviceDate: serviceDateKey,
+            departmentId: alert.candidate.departmentId,
+            spaceId: alert.candidate.spaceId,
+            cycleStableKey: alert.candidate.cycleStableKey,
+            expectedLocal: alert.expectedLocal,
+            locationLabel: alert.locationLabel,
+            keyPointLabel: alert.keyPointLabel,
+            expectationId: alert.candidate.id,
+          },
+          now,
+        ),
+      );
+      if (created) {
+        transitions += 1;
+        outboxIds.push(created);
+      }
     }
+    lastHandled = row.id;
   }
   return {
     candidates: alerts.length,
     transitions,
     outboxIds,
-    full: interrupted || expectations.length === EXPECTATION_BATCH,
-    lastId,
+    full: interrupted || writeStopped || expectations.length === EXPECTATION_BATCH,
+    lastId: lastHandled,
   };
 }

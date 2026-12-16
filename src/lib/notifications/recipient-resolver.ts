@@ -545,7 +545,10 @@ async function resolveWorkOrderAssignee(
     });
     if (!scope) return { ok: false, cause: RECIPIENT_UNRESOLVED_CAUSE.departmentNotInFacility };
   }
-  return resolveAssignee(db, input, scope, repair.assignedEmployeeId, "work_order");
+  // Overdue intake passes the confirmed current assignee. An assignment event
+  // passes the person named on that history row. The live repair assignee is
+  // not a substitute for either.
+  return resolveAssignee(db, input, scope, input.assigneeEmployeeId, "work_order");
 }
 
 async function resolveAssetOwner(

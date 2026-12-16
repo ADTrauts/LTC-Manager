@@ -38,10 +38,12 @@ import {
   workOrderOverduePresentation,
 } from "./presentation";
 import {
+  RECIPIENT_UNRESOLVED_CAUSE,
   resolveNotificationRecipients,
   type RecipientResolution,
   type UnresolvedRecipient,
 } from "./recipient-resolver";
+import { WORK_ORDER_OVERDUE_THREAD_KIND, workOrderOverdueThreadKey } from "./thread-key";
 
 const PRIORITY_RANK: Record<NotificationPriority, number> = {
   UPDATE: 0,
@@ -242,8 +244,16 @@ async function applyOutboxRow(
   }
   const suppressed = await suppressStaleTimelineOpening(tx, row, parsed.parsed);
   if (suppressed.action === "done") return suppressed.result;
-  return notifyThread(tx, row, parsed.parsed, policy, suppressed.assigneeEmployeeId);
+  return notifyThread(tx, row, parsed.parsed, policy, suppressed.context);
 }
+
+type OpeningContext = {
+  assigneeEmployeeId?: string | null;
+  departmentId?: string | null;
+  locationLabel?: string | null;
+  subjectLabel?: string | null;
+  keyPointLabel?: string | null;
+};
 
 type AttentionThreadSnapshot = {
   id: string;
@@ -286,6 +296,7 @@ async function settleKeyPointOpening(
   parsed: Extract<ParsedNotificationPayload, { kind: "key_point" }>,
   existing: AttentionThreadSnapshot | null,
   mode: "resolve" | "expire",
+  settlement: { at: Date; reason: string | null },
 ): Promise<NotificationProcessingResult> {
   if (existing?.resolvedAt) {
     return finish(tx, row.id, {
@@ -359,12 +370,24 @@ async function settleKeyPointOpening(
     }
   }
   if (notificationId) {
+    const current = await tx.notification.findUnique({
+      where: { id: notificationId },
+      select: { metadata: true },
+    });
+    const prior = metadataRecord(current?.metadata ?? null);
     await tx.notification.update({
       where: { id: notificationId },
       data:
         mode === "resolve"
-          ? { resolvedAt: row.occurredAt, expiresAt: null }
-          : { expiresAt: row.occurredAt },
+          ? {
+              resolvedAt: settlement.at,
+              expiresAt: null,
+              metadata: { ...prior, resolvedBy: settlement.reason },
+            }
+          : {
+              expiresAt: settlement.at,
+              metadata: { ...prior, endedReason: settlement.reason },
+            },
     });
   }
   return finish(tx, row.id, {
@@ -443,7 +466,7 @@ async function suppressStaleTimelineOpening(
   tx: Prisma.TransactionClient,
   row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date; payload: Prisma.JsonValue },
   parsed: ParsedNotificationPayload,
-): Promise<{ action: "continue"; assigneeEmployeeId?: string | null } | { action: "done"; result: NotificationProcessingResult }> {
+): Promise<{ action: "continue"; context?: OpeningContext } | { action: "done"; result: NotificationProcessingResult }> {
   if (parsed.kind === "key_point" && parsed.policyInput.eventType === "milestone.overdue") {
     const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
     const fact = await readKeyPointAttentionFact(tx, {
@@ -455,7 +478,10 @@ async function suppressStaleTimelineOpening(
       at: laterInstant(existing, row.occurredAt),
     });
     if (fact.outcome === "overdue" && fact.expectedLocal === parsed.expectedLocal) {
-      return { action: "continue" };
+      return {
+        action: "continue",
+        context: { keyPointLabel: fact.keyPointLabel, locationLabel: fact.locationLabel },
+      };
     }
     if (fact.outcome === "overdue" && newerLiveOpening(existing, row.occurredAt)) {
       return {
@@ -469,6 +495,12 @@ async function suppressStaleTimelineOpening(
         }),
       };
     }
+    const settlement =
+      fact.outcome === "recorded"
+        ? { at: fact.recordedAt, reason: "milestone.recorded" }
+        : fact.outcome === "inactive"
+          ? { at: fact.changedAt ?? row.occurredAt, reason: fact.endedReason ?? "deadline_moved" }
+          : { at: row.occurredAt, reason: "deadline_moved" };
     return {
       action: "done",
       result: await settleKeyPointOpening(
@@ -477,6 +509,7 @@ async function suppressStaleTimelineOpening(
         parsed,
         existing,
         fact.outcome === "recorded" ? "resolve" : "expire",
+        settlement,
       ),
     };
   }
@@ -487,8 +520,7 @@ async function suppressStaleTimelineOpening(
     at: laterInstant(existing, row.occurredAt),
   });
   if (confirmation.outcome === "overdue") {
-    const eventDue = payloadDueAt(row.payload);
-    if (eventDue && eventDue.getTime() !== confirmation.dueAt.getTime() && newerLiveOpening(existing, row.occurredAt)) {
+    if (confirmation.facilityId !== row.facilityId) {
       return {
         action: "done",
         result: await finish(tx, row.id, {
@@ -500,6 +532,7 @@ async function suppressStaleTimelineOpening(
         }),
       };
     }
+    const eventDue = payloadDueAt(row.payload);
     if (eventDue && eventDue.getTime() !== confirmation.dueAt.getTime()) {
       return {
         action: "done",
@@ -512,7 +545,27 @@ async function suppressStaleTimelineOpening(
         }),
       };
     }
-    return { action: "continue", assigneeEmployeeId: confirmation.assigneeEmployeeId };
+    return {
+      action: "continue",
+      context: {
+        assigneeEmployeeId: confirmation.assigneeEmployeeId,
+        departmentId: confirmation.departmentId,
+        locationLabel: confirmation.locationLabel,
+        subjectLabel: confirmation.subjectLabel,
+      },
+    };
+  }
+  if (existing && existing.occurredAt > row.occurredAt && !existing.resolvedAt && !existing.expiresAt) {
+    return {
+      action: "done",
+      result: await finish(tx, row.id, {
+        outcome: confirmation.outcome === "resolved" ? "resolve_noop" : "expire_noop",
+        notificationId: existing.id,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      }),
+    };
   }
   if (confirmation.outcome === "resolved" && existing && !existing.resolvedAt) {
     await tx.notification.update({
@@ -703,7 +756,7 @@ async function notifyThread(
   },
   parsed: ParsedNotificationPayload,
   policy: Extract<AttentionPolicyResult, { outcome: "notify" }>,
-  assigneeEmployeeId?: string | null,
+  context?: OpeningContext,
 ): Promise<NotificationProcessingResult> {
   if (
     parsed.kind !== "coverage" &&
@@ -744,24 +797,36 @@ async function notifyThread(
     });
   }
 
+  const keyPointLabel = context?.keyPointLabel || (parsed.kind === "key_point" ? parsed.keyPointLabel : "");
+  const keyPointLocation = context?.locationLabel || (parsed.kind === "key_point" ? parsed.locationLabel : "");
+  const workOrderLocation =
+    context?.locationLabel || (parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.locationLabel : "");
+  const workOrderSubject =
+    context?.subjectLabel || (parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.subjectLabel : "");
+  const ownerDepartmentId =
+    parsed.kind === "work_order_overdue" ? context?.departmentId ?? row.departmentId : row.departmentId;
   const presentation =
     parsed.kind === "coverage"
       ? coveragePresentation(parsed.display, parsed.thread.serviceDate)
       : parsed.kind === "assignment"
         ? assignmentPresentation(parsed.subjectLabel)
         : parsed.kind === "key_point"
-          ? keyPointPresentation(parsed)
+          ? keyPointPresentation({
+              locationLabel: keyPointLocation,
+              keyPointLabel,
+              expectedLocal: parsed.expectedLocal,
+            })
           : parsed.kind === "work_order"
             ? workOrderAssignmentPresentation({
                 repairId: parsed.thread.repairId,
-                locationLabel: parsed.locationLabel,
-                subjectLabel: parsed.subjectLabel,
+                locationLabel: workOrderLocation,
+                subjectLabel: workOrderSubject,
               })
               : parsed.kind === "work_order_overdue"
               ? workOrderOverduePresentation({
                   repairId: parsed.thread.repairId,
-                  locationLabel: parsed.locationLabel,
-                  subjectLabel: parsed.subjectLabel,
+                  locationLabel: workOrderLocation,
+                  subjectLabel: workOrderSubject,
                 })
               : parsed.kind === "work_order_intervention"
                 ? workOrderInterventionPresentation({
@@ -791,12 +856,12 @@ async function notifyThread(
 
   const resolution = await resolveNotificationRecipients(tx, {
     facilityId: row.facilityId,
-    departmentId: row.departmentId,
+    departmentId: ownerDepartmentId,
     audience: policy.audience,
     reasons: policy.recipientReasons,
     assigneeEmployeeId:
       parsed.kind === "work_order_overdue"
-        ? assigneeEmployeeId ?? null
+        ? context?.assigneeEmployeeId ?? null
         : parsed.kind === "assignment" || parsed.kind === "work_order"
           ? parsed.assigneeEmployeeId
           : null,
@@ -871,8 +936,8 @@ async function notifyThread(
           ? parsed.display
           : parsed.kind === "key_point"
             ? {
-                locationLabel: parsed.locationLabel,
-                keyPointLabel: parsed.keyPointLabel,
+                locationLabel: keyPointLocation,
+                keyPointLabel,
                 expectedLocal: parsed.expectedLocal,
               }
             : { subjectLabel: parsed.subjectLabel },
@@ -920,6 +985,9 @@ async function notifyThread(
     escalationEligible: policy.response.escalationEligible,
   };
 
+  const departmentMismatch =
+    parsed.kind === "work_order_overdue" &&
+    resolution.unresolved.some((item) => item.cause === RECIPIENT_UNRESOLVED_CAUSE.workOrderDepartmentMismatch);
   const existing = await tx.notification.findUnique({
     where: { facilityId_dedupeKey: { facilityId: row.facilityId, dedupeKey: parsed.threadKey } },
     select: { id: true, priority: true, occurredAt: true, resolvedAt: true, expiresAt: true },
@@ -947,7 +1015,7 @@ async function notifyThread(
         occurredAt: row.occurredAt,
       });
     }
-    if (parsed.kind === "work_order_overdue") {
+    if (parsed.kind === "work_order_overdue" && !departmentMismatch) {
       await replaceRecipients(tx, existing.id, resolution, policy.recipientReasons);
     }
     return finish(tx, row.id, {
@@ -959,9 +1027,18 @@ async function notifyThread(
     });
   }
 
+  const threadRow =
+    parsed.kind === "work_order_overdue" ? { ...row, departmentId: ownerDepartmentId } : row;
   const notificationId = existing
-    ? await updateOpenThread(tx, existing, row.occurredAt, write, reopenExpired)
-    : await createThread(tx, row, parsed.threadKey, write);
+    ? await updateOpenThread(
+        tx,
+        existing,
+        row.occurredAt,
+        write,
+        reopenExpired,
+        parsed.kind === "work_order_overdue" ? ownerDepartmentId : undefined,
+      )
+    : await createThread(tx, threadRow, parsed.threadKey, write);
   const opened = await tx.notification.findUnique({
     where: { id: notificationId },
     select: { resolvedAt: true },
@@ -976,8 +1053,9 @@ async function notifyThread(
     });
   }
 
-  const recipientCount =
-    parsed.kind === "work_order_overdue"
+  const recipientCount = departmentMismatch
+    ? 0
+    : parsed.kind === "work_order_overdue"
       ? await replaceRecipients(tx, notificationId, resolution, policy.recipientReasons)
       : await persistRecipients(tx, notificationId, resolution);
   if (parsed.kind === "assignment") {
@@ -1024,6 +1102,7 @@ async function endWorkOrderAssignmentAttention(
     occurredAt: Date;
     endedReason: "responsibility_ended";
     exceptNotificationId?: string | null;
+    assignmentEventId?: string | null;
   },
 ): Promise<number> {
   const rows = await tx.notification.findMany({
@@ -1034,13 +1113,18 @@ async function endWorkOrderAssignmentAttention(
       expiresAt: null,
       ...(input.exceptNotificationId ? { id: { not: input.exceptNotificationId } } : {}),
     },
-    select: { id: true, metadata: true, sourceType: true },
+    select: { id: true, metadata: true, sourceType: true, occurredAt: true },
   });
   let ended = 0;
   for (const row of rows) {
     if (row.sourceType !== "work_order_assignment") continue;
     const prior = metadataRecord(row.metadata);
     if (prior.repairId !== input.repairId) continue;
+    if (row.occurredAt > input.occurredAt) continue;
+    if (row.occurredAt.getTime() === input.occurredAt.getTime()) {
+      const older = await assignmentHistoryIsOlder(tx, input.repairId, prior.assignmentEventId, input.assignmentEventId);
+      if (!older) continue;
+    }
     await tx.notification.update({
       where: { id: row.id },
       data: {
@@ -1068,12 +1152,18 @@ async function settleWorkOrderAssignment(
     occurredAt: Date;
   },
 ): Promise<void> {
+  const currentMeta = await tx.notification.findUnique({
+    where: { id: input.notificationId },
+    select: { metadata: true },
+  });
+  const currentEventId = metadataRecord(currentMeta?.metadata ?? null).assignmentEventId;
   await endWorkOrderAssignmentAttention(tx, {
     facilityId: input.facilityId,
     repairId: input.repairId,
     occurredAt: input.occurredAt,
     endedReason: "responsibility_ended",
     exceptNotificationId: input.notificationId,
+    assignmentEventId: typeof currentEventId === "string" ? currentEventId : null,
   });
   const repair = await tx.repair.findFirst({
     where: { id: input.repairId, unit: { facilityId: input.facilityId } },
@@ -1142,12 +1232,32 @@ async function settleAssignmentEpisodes(
   }
 }
 
+async function assignmentHistoryIsOlder(
+  tx: Prisma.TransactionClient,
+  repairId: string,
+  siblingEventId: Prisma.JsonValue | undefined,
+  currentEventId: string | null | undefined,
+): Promise<boolean> {
+  if (typeof siblingEventId !== "string" || !currentEventId) return false;
+  const updates = (tx as { repairUpdate?: { findMany?: (args: unknown) => Promise<Array<{ id: string }>> } }).repairUpdate;
+  if (!updates?.findMany) return false;
+  const rows = await updates.findMany({
+    where: { repairId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  const sibling = rows.findIndex((row) => row.id === siblingEventId);
+  const current = rows.findIndex((row) => row.id === currentEventId);
+  return sibling >= 0 && current >= 0 && sibling < current;
+}
+
 async function updateOpenThread(
   tx: Prisma.TransactionClient,
   existing: { id: string; occurredAt: Date },
   occurredAt: Date,
   write: ThreadWrite,
   reopen = false,
+  departmentId?: string | null,
 ): Promise<string> {
   const current = await tx.notification.findUnique({
     where: { id: existing.id },
@@ -1174,6 +1284,7 @@ async function updateOpenThread(
       metadata: write.metadata,
       policyVersion: write.policyVersion,
       occurredAt: occurredAt > existing.occurredAt ? occurredAt : existing.occurredAt,
+      ...(departmentId !== undefined ? { departmentId } : {}),
       ...(timing ?? {}),
       ...(reopen ? { expiresAt: null } : {}),
     },
@@ -1318,6 +1429,66 @@ async function persistRecipients(
     count += 1;
   }
   return count;
+}
+
+/** Re-read the current overdue repair when a repeated handoff matches an earlier intake key. */
+export async function refreshLiveWorkOrderOverdue(
+  tx: Prisma.TransactionClient,
+  input: { repairId: string; at: Date },
+): Promise<void> {
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: input.repairId,
+    at: input.at,
+  });
+  if (confirmation.outcome !== "overdue") return;
+  const existing = await tx.notification.findUnique({
+    where: {
+      facilityId_dedupeKey: {
+        facilityId: confirmation.facilityId,
+        dedupeKey: workOrderOverdueThreadKey({
+          kind: WORK_ORDER_OVERDUE_THREAD_KIND,
+          facilityId: confirmation.facilityId,
+          repairId: confirmation.repairId,
+        }),
+      },
+    },
+    select: { id: true, resolvedAt: true, expiresAt: true, metadata: true },
+  });
+  if (!existing || existing.resolvedAt || existing.expiresAt) return;
+  const policy = evaluateAttentionPolicy({ eventType: "work_order.overdue" });
+  if (policy.outcome !== "notify") return;
+  const resolution = await resolveNotificationRecipients(tx, {
+    facilityId: confirmation.facilityId,
+    departmentId: confirmation.departmentId,
+    audience: policy.audience,
+    reasons: policy.recipientReasons,
+    assigneeEmployeeId: confirmation.assigneeEmployeeId,
+    repairId: confirmation.repairId,
+    onDuty: null,
+    onCall: null,
+  });
+  if (resolution.unresolved.some((item) => item.cause === RECIPIENT_UNRESOLVED_CAUSE.workOrderDepartmentMismatch)) {
+    return;
+  }
+  const presentation = workOrderOverduePresentation({
+    repairId: confirmation.repairId,
+    locationLabel: confirmation.locationLabel,
+    subjectLabel: confirmation.subjectLabel,
+  });
+  await tx.notification.update({
+    where: { id: existing.id },
+    data: {
+      departmentId: confirmation.departmentId,
+      title: presentation.title,
+      body: presentation.body,
+      actionPath: presentation.actionPath,
+      metadata: {
+        ...metadataRecord(existing.metadata),
+        display: { subjectLabel: confirmation.subjectLabel },
+      },
+    },
+  });
+  await replaceRecipients(tx, existing.id, resolution, policy.recipientReasons);
 }
 
 async function finish(

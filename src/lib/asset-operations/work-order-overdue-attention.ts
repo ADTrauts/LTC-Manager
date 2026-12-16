@@ -237,6 +237,10 @@ export async function syncWorkOrderDueAttention(
       intake: opened ? "deadline" : "assignee",
       historyEventId: input.historyEventId,
     });
+    if (published && !published.created) {
+      const { refreshLiveWorkOrderOverdue } = await import("@/lib/notifications/processing");
+      await refreshLiveWorkOrderOverdue(tx, { repairId: input.repairId, at: input.occurredAt });
+    }
     return published?.created ? [published.id] : [];
   }
 

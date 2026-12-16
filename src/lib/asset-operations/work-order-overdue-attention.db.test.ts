@@ -378,6 +378,179 @@ test("work order overdue follows the deadline and stays separate from assignment
   }
 });
 
+test("a transfer and a return keep one overdue delivery for the current technician", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = tag();
+  const previousFlag = process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED;
+  process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = "false";
+  const ids: { orgId?: string; facilityIds: string[]; userIds: string[] } = { facilityIds: [], userIds: [] };
+  const due = new Date("2026-07-20T16:00:00.000Z");
+  const beforeDue = new Date("2026-07-20T15:00:00.000Z");
+  const scan = new Date("2026-07-20T16:05:00.000Z");
+  const closedAt = new Date("2026-07-20T17:07:00.000Z");
+  try {
+    await db.role.upsert({
+      where: { key: RoleKey.SUPERVISOR },
+      create: { key: RoleKey.SUPERVISOR, name: "SUPERVISOR" },
+      update: { isActive: true },
+    });
+    const role = await db.role.findUniqueOrThrow({ where: { key: RoleKey.SUPERVISOR } });
+    const org = await db.organization.create({ data: { name: `WO Handoff ${suffix}` } });
+    ids.orgId = org.id;
+    const facility = await db.facility.create({
+      data: { organizationId: org.id, displayName: `Handoff ${suffix}`, timezone: "America/New_York" },
+    });
+    ids.facilityIds.push(facility.id);
+    const plant = await db.department.create({
+      data: { facilityId: facility.id, key: `PLANT_${suffix}`, name: "Plant", isActive: true },
+    });
+    const facilities = await db.department.create({
+      data: { facilityId: facility.id, key: `FAC_${suffix}`, name: "Facilities", isActive: true },
+    });
+    const unit = await db.unit.create({
+      data: { facilityId: facility.id, name: `Kitchen ${suffix}`, unitType: "KITCHEN" },
+    });
+    const space = await db.unitSpace.create({
+      data: { facilityId: facility.id, unitId: unit.id, name: `Cooler ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    async function person(label: string) {
+      const user = await db.user.create({
+        data: {
+          email: `handoff-${label}-${suffix}@example.test`,
+          displayName: label,
+          facilityId: facility.id,
+          roleId: role.id,
+          passwordHash: "hash",
+          emailVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+        },
+      });
+      ids.userIds.push(user.id);
+      const access = await db.userFacilityAccess.create({
+        data: { userId: user.id, facilityId: facility.id, isActive: true },
+      });
+      await db.userFacilityRolePeriod.create({
+        data: { userFacilityAccessId: access.id, roleKey: RoleKey.SUPERVISOR, startsAt: new Date("2026-01-01T00:00:00.000Z") },
+      });
+      const employee = await db.employee.create({
+        data: {
+          facilityId: facility.id,
+          userId: user.id,
+          firstName: "Tech",
+          lastName: label,
+          email: user.email,
+          roleType: RoleKey.STAFF,
+          primaryDepartmentId: plant.id,
+        },
+      });
+      return { user, employee };
+    }
+    const actor = await person("actor");
+    const techA = await person("a");
+    const techB = await person("b");
+    const session = supervisor(facility.id, actor.user.id, plant.id);
+    const repair = await createWorkOrderDirect(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      unitId: unit.id,
+      spaceId: space.id,
+      title: "Cooler check",
+      description: "Transfer the overdue repair",
+      responsibleDepartmentId: plant.id,
+      assignedEmployeeId: techA.employee.id,
+      dueAt: due,
+      client: db,
+      now: beforeDue,
+    });
+    const discovered = await evaluateWorkOrderOverdue({ db, now: scan, facilityIds: [facility.id] });
+    assert.equal(discovered.outboxIds.length, 1);
+    const raced = await Promise.all([
+      processNotificationOutboxRow(db, { outboxId: discovered.outboxIds[0]! }),
+      processNotificationOutboxRow(db, { outboxId: discovered.outboxIds[0]! }),
+    ]);
+    assert.equal(raced.filter((row) => row.outcome === "applied").length, 1);
+    assert.equal(raced.filter((row) => row.outcome === "already_processed").length, 1);
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techB.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+    });
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techA.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+    });
+    await assignResponsibleEmployee(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      assignedEmployeeId: techB.employee.id,
+      responsibleDepartmentId: facilities.id,
+      client: db,
+    });
+    const live = await db.notification.findFirstOrThrow({
+      where: { facilityId: facility.id, sourceType: "work_order_overdue", resolvedAt: null, expiresAt: null },
+      include: { recipients: { include: { deliveries: true } } },
+    });
+    assert.equal(live.departmentId, facilities.id);
+    assert.deepEqual(live.recipients.map((row) => row.userId), [techB.user.id]);
+    assert.equal(live.recipients[0]?.deliveries.filter((row) => row.channel === "IN_APP").length, 1);
+    const assignmentHistory = await db.notification.findMany({
+      where: { facilityId: facility.id, sourceType: "work_order_assignment" },
+      include: { recipients: true },
+    });
+    const historyUsers = assignmentHistory.flatMap((row) => row.recipients.map((recipient) => recipient.userId)).sort();
+    assert.ok(historyUsers.includes(techA.user.id));
+    assert.ok(historyUsers.includes(techB.user.id));
+    await updateWorkOrderStatus(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      toStatus: "IN_PROGRESS",
+      client: db,
+      now: closedAt,
+    });
+    await updateWorkOrderStatus(session, {
+      facilityId: facility.id,
+      departmentId: plant.id,
+      repairId: repair.id,
+      toStatus: "COMPLETED",
+      client: db,
+      now: closedAt,
+    });
+    const closed = await db.notification.findUniqueOrThrow({ where: { id: live.id } });
+    assert.equal(closed.resolvedAt?.toISOString(), closedAt.toISOString());
+    assert.equal(closed.expiresAt, null);
+    assert.equal(await db.notification.count({ where: { facilityId: facility.id, sourceType: "work_order_overdue" } }), 1);
+  } finally {
+    process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = previousFlag;
+    for (const facilityId of ids.facilityIds) {
+      await db.notificationDelivery.deleteMany({ where: { notificationRecipient: { notification: { facilityId } } } });
+      await db.notificationRecipient.deleteMany({ where: { notification: { facilityId } } });
+      await db.notification.deleteMany({ where: { facilityId } });
+      await db.notificationOutbox.deleteMany({ where: { facilityId } });
+      await db.repairLaborEntry.deleteMany({ where: { repair: { unit: { facilityId } } } });
+      await db.repair.deleteMany({ where: { unit: { facilityId } } });
+      await db.unitSpace.deleteMany({ where: { facilityId } });
+      await db.unit.deleteMany({ where: { facilityId } });
+      await db.employee.deleteMany({ where: { facilityId } });
+      await db.department.deleteMany({ where: { facilityId } });
+      await db.userFacilityRolePeriod.deleteMany({ where: { userFacilityAccess: { facilityId } } });
+      await db.userFacilityAccess.deleteMany({ where: { facilityId } });
+    }
+    if (ids.userIds.length) await db.user.deleteMany({ where: { id: { in: ids.userIds } } });
+    if (ids.facilityIds.length) await db.facility.deleteMany({ where: { id: { in: ids.facilityIds } } });
+    if (ids.orgId) await db.organization.deleteMany({ where: { id: ids.orgId } });
+    await db.$disconnect();
+  }
+});
+
 test("the same instant is overdue in New York and not in Chicago", { skip }, async () => {
   assert.ok(databaseUrl);
   const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });

@@ -412,6 +412,218 @@ test("moving the due time forward ends attention without calling the Key Point c
   }
 });
 
+test("two departments on one page each keep their own Lunch", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = tag();
+  const zone = "America/New_York";
+  const userIds: string[] = [];
+  try {
+    await db.role.upsert({ where: { key: RoleKey.STAFF }, create: { key: RoleKey.STAFF, name: "STAFF" }, update: { isActive: true } });
+    const staffRole = await db.role.findUniqueOrThrow({ where: { key: RoleKey.STAFF } });
+    const first = await buildPoint(db, {
+      suffix,
+      zone,
+      label: "lunch-a",
+      staffRoleId: staffRole.id,
+      withSupervisor: true,
+      stableKey: "lunch",
+      dueLocal: "12:00",
+    });
+    userIds.push(first.user.id);
+    const secondDepartment = await db.department.create({
+      data: { facilityId: first.facility.id, key: "MAINT", name: "Plant" },
+    });
+    const secondSpace = await db.unitSpace.create({
+      data: { facilityId: first.facility.id, unitId: first.space.unitId, name: `Cooler ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    const secondCycle = await db.departmentOperationalCycle.create({
+      data: {
+        facilityId: first.facility.id,
+        departmentId: secondDepartment.id,
+        stableKey: "lunch",
+        label: "Plant Lunch",
+        nodeKind: "KEY_TIME",
+        occurrenceTracking: "REQUIRED",
+        keyPointGrain: "LOCATION",
+        version: 2,
+        cycleType: "SERVICE",
+        applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        effectiveFrom: facilityLocalDateToServiceDate("2026-01-01"),
+        status: "PUBLISHED",
+      },
+    });
+    const secondGroup = await db.departmentOperationalCycleKeyTimeGroup.create({
+      data: { cycleId: secondCycle.id, dueLocal: "12:00" },
+    });
+    await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+      data: { keyTimeGroupId: secondGroup.id, cycleId: secondCycle.id, spaceId: secondSpace.id },
+    });
+    await db.operationalCycleKeyTimeDayExpectation.create({
+      data: {
+        facilityId: first.facility.id,
+        departmentId: secondDepartment.id,
+        serviceDate: first.serviceDate,
+        cycleId: secondCycle.id,
+        cycleStableKey: "lunch",
+        cycleVersion: 2,
+        cycleLabel: "Plant Lunch",
+        displayPath: "Plant Lunch",
+        keyTimeGroupId: secondGroup.id,
+        spaceId: secondSpace.id,
+        configuredDueLocal: "12:00",
+      },
+    });
+    const opened = await tick(db, [first.facility.id], at("12:08", zone));
+    assert.equal(opened.transitions, 2);
+    const notices = await db.notification.findMany({
+      where: { facilityId: first.facility.id, sourceType: "key_point_occurrence" },
+      orderBy: { departmentId: "asc" },
+    });
+    assert.deepEqual(notices.map((notice) => notice.departmentId).sort(), [first.department.id, secondDepartment.id].sort());
+    const supervised = notices.find((notice) => notice.departmentId === first.department.id);
+    assert.ok(supervised);
+    assert.equal(await db.notificationRecipient.count({ where: { notificationId: supervised.id, userId: first.user.id } }), 1);
+    assert.equal(
+      await db.notificationDelivery.count({
+        where: { notificationRecipient: { notificationId: supervised.id }, channel: "IN_APP" },
+      }),
+      1,
+    );
+    const replay = await tick(db, [first.facility.id], at("12:09", zone));
+    assert.equal(replay.transitions, 0);
+    assert.equal(await db.notification.count({ where: { facilityId: first.facility.id } }), 2);
+  } finally {
+    await cleanup(db, suffix, userIds);
+    await db.$disconnect();
+  }
+});
+
+test("a required Lunch on the next expectation page still alerts", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const suffix = tag();
+  const zone = "America/New_York";
+  const userIds: string[] = [];
+  try {
+    await db.role.upsert({ where: { key: RoleKey.STAFF }, create: { key: RoleKey.STAFF, name: "STAFF" }, update: { isActive: true } });
+    const staffRole = await db.role.findUniqueOrThrow({ where: { key: RoleKey.STAFF } });
+    const first = await buildPoint(db, {
+      suffix,
+      zone,
+      label: "page-a",
+      staffRoleId: staffRole.id,
+      withSupervisor: false,
+      stableKey: "lunch",
+      dueLocal: "12:00",
+    });
+    userIds.push(first.user.id);
+    const fillerDepartment = await db.department.create({
+      data: { facilityId: first.facility.id, key: "EVS", name: "Environmental Services" },
+    });
+    const fillerCycle = await db.departmentOperationalCycle.create({
+      data: {
+        facilityId: first.facility.id,
+        departmentId: fillerDepartment.id,
+        stableKey: "rounds",
+        label: "Rounds",
+        nodeKind: "KEY_TIME",
+        occurrenceTracking: "NONE",
+        keyPointGrain: "LOCATION",
+        version: 1,
+        cycleType: "SERVICE",
+        applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        effectiveFrom: facilityLocalDateToServiceDate("2026-01-01"),
+        status: "PUBLISHED",
+      },
+    });
+    const fillerGroup = await db.departmentOperationalCycleKeyTimeGroup.create({
+      data: { cycleId: fillerCycle.id, dueLocal: "12:00" },
+    });
+    for (let index = 0; index < 99; index += 1) {
+      const space = await db.unitSpace.create({
+        data: {
+          facilityId: first.facility.id,
+          unitId: first.space.unitId,
+          name: `Hall ${suffix} ${index}`,
+          spaceType: "SERVICE_AREA",
+        },
+      });
+      await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+        data: { keyTimeGroupId: fillerGroup.id, cycleId: fillerCycle.id, spaceId: space.id },
+      });
+      await db.operationalCycleKeyTimeDayExpectation.create({
+        data: {
+          facilityId: first.facility.id,
+          departmentId: fillerDepartment.id,
+          serviceDate: first.serviceDate,
+          cycleId: fillerCycle.id,
+          cycleStableKey: "rounds",
+          cycleVersion: 1,
+          cycleLabel: "Rounds",
+          displayPath: "Rounds",
+          keyTimeGroupId: fillerGroup.id,
+          spaceId: space.id,
+          configuredDueLocal: "12:00",
+        },
+      });
+    }
+    const secondDepartment = await db.department.create({
+      data: { facilityId: first.facility.id, key: "MAINT", name: "Plant" },
+    });
+    const secondSpace = await db.unitSpace.create({
+      data: { facilityId: first.facility.id, unitId: first.space.unitId, name: `Cooler ${suffix}`, spaceType: "SERVICE_AREA" },
+    });
+    const secondCycle = await db.departmentOperationalCycle.create({
+      data: {
+        facilityId: first.facility.id,
+        departmentId: secondDepartment.id,
+        stableKey: "lunch",
+        label: "Plant Lunch",
+        nodeKind: "KEY_TIME",
+        occurrenceTracking: "REQUIRED",
+        keyPointGrain: "LOCATION",
+        version: 2,
+        cycleType: "SERVICE",
+        applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        effectiveFrom: facilityLocalDateToServiceDate("2026-01-01"),
+        status: "PUBLISHED",
+      },
+    });
+    const secondGroup = await db.departmentOperationalCycleKeyTimeGroup.create({
+      data: { cycleId: secondCycle.id, dueLocal: "12:00" },
+    });
+    await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+      data: { keyTimeGroupId: secondGroup.id, cycleId: secondCycle.id, spaceId: secondSpace.id },
+    });
+    await db.operationalCycleKeyTimeDayExpectation.create({
+      data: {
+        facilityId: first.facility.id,
+        departmentId: secondDepartment.id,
+        serviceDate: first.serviceDate,
+        cycleId: secondCycle.id,
+        cycleStableKey: "lunch",
+        cycleVersion: 2,
+        cycleLabel: "Plant Lunch",
+        displayPath: "Plant Lunch",
+        keyTimeGroupId: secondGroup.id,
+        spaceId: secondSpace.id,
+        configuredDueLocal: "12:00",
+      },
+    });
+    const opened = await tick(db, [first.facility.id], at("12:08", zone));
+    assert.equal(opened.transitions, 2);
+    const notices = await db.notification.findMany({
+      where: { facilityId: first.facility.id, sourceType: "key_point_occurrence" },
+    });
+    assert.deepEqual(notices.map((notice) => notice.departmentId).sort(), [first.department.id, secondDepartment.id].sort());
+    assert.equal(await db.notification.count({ where: { facilityId: first.facility.id, departmentId: fillerDepartment.id } }), 0);
+  } finally {
+    await cleanup(db, suffix, userIds);
+    await db.$disconnect();
+  }
+});
+
 test("an overdue Key Point with no on-duty supervisor still keeps the source condition", { skip }, async () => {
   assert.ok(databaseUrl);
   const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
