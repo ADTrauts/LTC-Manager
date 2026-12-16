@@ -226,7 +226,8 @@ export function CanonicalRangeReview({
           </section>
 
           <section className="grid gap-4 lg:grid-cols-2">
-            {timingRows && timingRows.length > 0 ? null : (
+            {timingResult === "unavailable" || timingRows?.length ||
+            presentation.unavailableItems.some((item) => item.id === "service-unavailable-days") ? null : (
             <ReviewCard
               title="Service"
               subtitle="Service timing is evaluated per day from the cycle version effective that date."

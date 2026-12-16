@@ -103,6 +103,7 @@ export function CanonicalReview({
   definition = "",
   auditSlots = null,
   timingRows: timingResult = null,
+  liveLocationsUnavailable = false,
   departmentId = "",
   showLegacyReport = true,
 }: {
@@ -112,6 +113,7 @@ export function CanonicalReview({
   definition?: string;
   auditSlots?: readonly AuditRecordSlot[] | null;
   timingRows?: readonly TimingAuditRow[] | "unavailable" | null;
+  liveLocationsUnavailable?: boolean;
   departmentId?: string | null;
   showLegacyReport?: boolean;
 }) {
@@ -181,7 +183,10 @@ export function CanonicalReview({
       ) : (
         <section className="grid gap-4 lg:grid-cols-2">
           <ReviewCard title="Day summary" testId="review-day-summary">
-            {presentation.quiet && presentation.unavailableDomains.length === 0 ? (
+            {liveLocationsUnavailable ? (
+              <p role="status" className="text-sm text-amber-800">Live location status is unavailable.</p>
+            ) : null}
+            {presentation.quiet && !liveLocationsUnavailable && presentation.unavailableDomains.length === 0 ? (
               <ReviewMuted>No operational exceptions were identified for this service day.</ReviewMuted>
             ) : (
               <div className="space-y-3">
@@ -198,7 +203,7 @@ export function CanonicalReview({
           {presentation.isToday ? (
           <ReviewCard
             title="Locations"
-            subtitle="What is happening in each space today."
+            subtitle={liveLocationsUnavailable ? "Room details from this report." : "What is happening in each space today."}
             testId="review-locations"
           >
             {presentation.locations.length === 0 ? (
@@ -380,8 +385,8 @@ export function CanonicalReview({
         {presentation.service.unavailableMessage ? (
           <UnavailableBanner message={presentation.service.unavailableMessage} />
         ) : null}
-        {presentation.service.cycles.length === 0 &&
-        presentation.service.availability.status === "evaluated" ? (
+        {presentation.service.availability.status === "unavailable" ||
+        (timingResult === "unavailable" && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
           <ReviewMuted>No service cycles were effective for this date.</ReviewMuted>
         ) : serviceRows.length === 0 ? (
           <ReviewMuted>No milestones configured for this cycle.</ReviewMuted>

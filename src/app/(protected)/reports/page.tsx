@@ -20,7 +20,6 @@ import {
   presentOperationalReviewRange,
 } from "@/lib/operational-review";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
-import { parseFacilityLocalScheduledStart } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
 
@@ -178,16 +177,11 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     todayKey: facts.todayKey,
   });
   const departmentId = facts.departmentId ?? facts.departmentIds[0] ?? "";
-  const reviewNow =
-    facts.serviceDate === facts.todayKey
-      ? facts.now
-      : (parseFacilityLocalScheduledStart(
-          "12:00",
-          new Date(`${facts.serviceDate}T12:00:00.000Z`),
-          facts.timezone,
-        ) ?? facts.now);
+  // Today's optional live view rereads Key Point facts. Keep the scoped
+  // report if the batch was unavailable or this second read fails.
+  const wantsLiveLocations = facts.serviceDate === facts.todayKey && facts.spaces.length > 0;
   const runtime =
-    facts.serviceDate === facts.todayKey && facts.spaces.length > 0
+    wantsLiveLocations && facts.keyPointHistory !== "unavailable"
       ? await loadRuntimeLocationStates({
           facilityId,
           spaceRefs: facts.spaces.map((space) => ({
@@ -196,14 +190,15 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
             unitId: space.parentUnitId,
             displayName: space.displayLabel,
           })),
-          now: reviewNow,
+          now: facts.now,
           operationalDateKey: facts.serviceDate,
-        })
-      : { states: [] };
+        }).catch(() => null)
+      : null;
 
-  const replayStates = spaceId
-    ? runtime.states.filter((state) => state.identity.location.spaceId === spaceId)
-    : runtime.states;
+  const liveLocationsUnavailable = wantsLiveLocations && runtime === null;
+  const replayStates = runtime?.states.filter(
+    (state) => !spaceId || state.identity.location.spaceId === spaceId,
+  ) ?? [];
 
   const [auditSlots, timingRows] = await Promise.all([
     loadRecordAudit({
@@ -229,6 +224,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       auditSlots={auditSlots}
       timingRows={timingRows}
       departmentId={deptNav.activeDepartmentId}
+      liveLocationsUnavailable={liveLocationsUnavailable}
       presentation={{
         ...presentation,
         locations:
