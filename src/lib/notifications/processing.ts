@@ -232,6 +232,9 @@ async function applyOutboxRow(
       note: outboxEvaluationNote("unsupported", policy.reason),
     });
   }
+  if (parsed.parsed.kind === "key_point") {
+    await lockKeyPointOwner(tx, row.facilityId);
+  }
   // Different outbox rows can describe the same repair. Serialize the owner
   // read and thread write with that repair's edits, even before a thread exists.
   if (parsed.parsed.kind === "work_order_overdue" || parsed.parsed.kind === "work_order_overdue_end") {
@@ -287,6 +290,13 @@ function payloadDueAt(payload: Prisma.JsonValue): Date | null {
   if (typeof value !== "string") return null;
   const dueAt = new Date(value);
   return Number.isNaN(dueAt.getTime()) ? null : dueAt;
+}
+
+// Timing changes and recording take FOR UPDATE on this facility before editing
+// the cycle. A shared reader lock keeps the fact valid through the thread write,
+// including the first opening, when there is no notification row to lock.
+async function lockKeyPointOwner(tx: Prisma.TransactionClient, facilityId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Facility" WHERE "id" = ${facilityId} FOR KEY SHARE`);
 }
 
 async function loadAttentionThread(
@@ -495,7 +505,9 @@ async function suppressStaleTimelineOpening(
         context: { keyPointLabel: fact.keyPointLabel, locationLabel: fact.locationLabel },
       };
     }
-    if (fact.outcome === "overdue" && newerLiveOpening(existing, row.occurredAt)) {
+    // An older opening for a different minute cannot end a still-overdue point.
+    // The current minute's own intake or refresh supplies its display and timing.
+    if (fact.outcome === "overdue") {
       return {
         action: "done",
         result: await finish(tx, row.id, {
@@ -510,9 +522,7 @@ async function suppressStaleTimelineOpening(
     const settlement =
       fact.outcome === "recorded"
         ? { at: fact.recordedAt, reason: "milestone.recorded" }
-        : fact.outcome === "inactive"
-          ? { at: fact.changedAt ?? row.occurredAt, reason: fact.endedReason ?? "deadline_moved" }
-          : { at: row.occurredAt, reason: "deadline_moved" };
+        : { at: fact.changedAt ?? row.occurredAt, reason: fact.endedReason ?? "deadline_moved" };
     return {
       action: "done",
       result: await settleKeyPointOpening(
@@ -1443,11 +1453,23 @@ export async function refreshKeyPointAttention(
   if (!result.ok || result.parsed.kind !== "key_point") return;
   const parsed = result.parsed;
   const opening = prior.eventType === "milestone.overdue";
-  const existing = await loadAttentionThread(tx, facilityId, parsed.threadKey);
-  if (!existing || existing.resolvedAt || Boolean(existing.expiresAt) !== opening) return;
-  if ((existing.expiresAt ?? existing.occurredAt) > input.at) return;
-
+  const target = async () => {
+    const current = await tx.notification.findUnique({
+      where: { facilityId_dedupeKey: { facilityId, dedupeKey: parsed.threadKey } },
+      select: { id: true, occurredAt: true, resolvedAt: true, expiresAt: true, metadata: true },
+    });
+    if (!current || current.resolvedAt || (current.expiresAt ?? current.occurredAt) > input.at) return null;
+    if (!opening) return current.expiresAt ? null : current;
+    // An adjustment can move between two already-missed minutes. Keep the same
+    // live thread and only refresh if its displayed deadline actually changed.
+    const display = metadataRecord(metadataRecord(current.metadata).display ?? null);
+    return current.expiresAt || display.expectedLocal !== parsed.expectedLocal ? current : null;
+  };
+  const existing = await target();
+  if (!existing) return;
+  await lockKeyPointOwner(tx, facilityId);
   await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Notification" WHERE "id" = ${existing.id} FOR UPDATE`);
+  if (!(await target())) return;
   const fact = await readKeyPointAttentionFact(tx, { ...parsed.thread, at: input.at });
   const policy = evaluateAttentionPolicy(parsed.policyInput);
   const row = { ...prior, occurredAt: input.at };

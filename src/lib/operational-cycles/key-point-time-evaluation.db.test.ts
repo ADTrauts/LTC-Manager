@@ -10,11 +10,13 @@ import { PrismaClient, RoleKey, type Prisma } from "@prisma/client";
 
 import type { FacilitySession } from "@/lib/auth";
 import { acknowledgeNotification, markNotificationRead } from "@/lib/notifications/lifecycle";
+import { processNotificationOutboxRow } from "@/lib/notifications/processing";
 import { getActiveAttentionCountForUser, loadNotificationCenter } from "@/lib/notifications/queries";
 import { facilityLocalDateToServiceDate, parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import { processScheduledEvaluationOutbox, runScheduledEvaluations } from "@/lib/scheduled-evaluation/run";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 
+import { evaluateKeyPointOverdue } from "./key-point-time-evaluation";
 import { completeKeyTimeDayExpectation } from "./key-time-day-actions";
 import { recordOperationalTimingAdjustment } from "./record-timing-adjustment";
 
@@ -739,6 +741,134 @@ for (const { revised, delayed } of [
         assert.equal(closed.expiresAt, null);
         assert.equal(await db.operationalCycleKeyPointActual.count({ where: { facilityId } }), 1);
       }
+    } finally {
+      await cleanup(db, suffix, userIds);
+      await db.$disconnect();
+    }
+  });
+}
+
+for (const scenario of ["current", "delayed", "record", "postpone"] as const) {
+  test(`Lunch owner changes during attention processing · ${scenario}`, { skip }, async () => {
+    assert.ok(databaseUrl);
+    const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const suffix = tag();
+    const zone = "America/New_York";
+    const userIds: string[] = [];
+    try {
+      const staff = await db.role.upsert({
+        where: { key: RoleKey.STAFF }, create: { key: RoleKey.STAFF, name: "STAFF" }, update: { isActive: true },
+      });
+      const point = await buildPoint(db, { suffix, zone, label: "Lunch", withSupervisor: true, staffRoleId: staff.id });
+      userIds.push(point.user.id);
+      const facilityId = point.facility.id;
+      const notice = () => db.notification.findFirstOrThrow({ where: { facilityId, sourceType: "key_point_occurrence" } });
+      const count = () => getActiveAttentionCountForUser(db, { userId: point.user.id, facilityId });
+      const scan = (time: string) => tick(db, [facilityId], at(time, zone));
+      async function queue(time: string) {
+        const result = await evaluateKeyPointOverdue({ db, facilityIds: [facilityId], now: at(time, zone) });
+        assert.equal(result.outboxIds.length, 1);
+        return result.outboxIds[0]!;
+      }
+      async function move(clock: string, to: string) {
+        const result = await recordOperationalTimingAdjustment({
+          session: session(point.user.id, facilityId, "SUPERVISOR"), cycleId: point.cycle.id,
+          serviceDate: point.serviceDate, adjustedDueLocal: to, reason: "Service timing changed", now: at(clock, zone),
+        }, db);
+        assert.equal(result.ok, true);
+      }
+      async function record(time: string) {
+        const result = await completeKeyTimeDayExpectation({
+          session: session(point.user.id, facilityId, "STAFF"), expectationId: point.expectation.id, now: at(time, zone),
+        }, db);
+        assert.equal(result.ok, true);
+      }
+      if (scenario === "current" || scenario === "delayed") {
+        await scan("12:05");
+        const initial = await notice();
+        await move("12:06", "12:05"); // Both minutes have passed.
+        const interim = await queue("12:10");
+        const drain = async () => assert.equal(await processScheduledEvaluationOutbox(db, [interim]), 0);
+        if (scenario === "current") {
+          await drain();
+          assert.equal(((await notice()).metadata as { display: { expectedLocal: string } }).display.expectedLocal, "12:05");
+        }
+        await move("12:11", "12:00");
+        await scan("12:15");
+        await drain();
+        const restored = await notice();
+        assert.equal(await count(), 1, "the interim opening must not expire the current overdue notice");
+        assert.equal((restored.metadata as { display: { expectedLocal: string } }).display.expectedLocal, "12:00");
+        assert.equal(restored.id, initial.id);
+        assert.equal(restored.expiresAt, null);
+        assert.equal(restored.resolvedAt, null);
+        await scan("12:20");
+        assert.deepEqual((await notice()).occurredAt, restored.occurredAt);
+        assert.equal(await count(), 1);
+        assert.equal(await db.notificationOutbox.count({ where: { facilityId } }), 2);
+        assert.equal(await db.notificationDelivery.count({
+          where: { notificationRecipient: { notificationId: initial.id }, channel: "IN_APP" },
+        }), 1);
+        await record("12:21");
+        assert.deepEqual((await notice()).resolvedAt, at("12:21", zone));
+      } else {
+        // Pause the first opening after its fact read, while there is no thread to lock.
+        const outboxId = await queue("12:05");
+        const single = new URL(databaseUrl);
+        single.searchParams.set("connection_limit", "1");
+        const reader = new PrismaClient({ datasources: { db: { url: single.href } } });
+        const observer = new PrismaClient({ datasources: { db: { url: single.href } } });
+        let signal!: () => void;
+        const read = new Promise<void>(done => { signal = done; });
+        let resume!: () => void;
+        const released = new Promise<void>(done => { resume = done; });
+        try {
+          const [worker] = await reader.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+          const paused = reader.$extends({
+            query: { notification: { async findUnique({ args, query }) {
+              if (args.select?.priority && args.where.facilityId_dedupeKey) {
+                signal();
+                await released;
+              }
+              return query(args);
+            } } },
+          });
+          const opening = processNotificationOutboxRow(paused as unknown as PrismaClient, { outboxId });
+          try {
+            await Promise.race([read, opening.then(r => { throw new Error("Opening finished early: " + r.outcome); })]);
+            let done = false;
+            const action = scenario === "record" ? record("12:06") : move("12:06", "12:30");
+            const edit = action.finally(() => { done = true; });
+            try {
+              const until = Date.now() + 4000;
+              while (!done) {
+                const [wait] = await observer.$queryRaw<Array<{ blocked: boolean }>>`
+                  SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND ${worker!.pid}::int = ANY(pg_blocking_pids(pid))
+                  ) AS blocked`;
+                if (wait?.blocked) break;
+                assert.ok(Date.now() < until, "owner change did not finish or wait on the worker");
+              }
+            } finally {
+              resume();
+              await edit;
+            }
+          } finally {
+            resume();
+            assert.notEqual((await opening).outcome, "failed");
+          }
+        } finally {
+          await Promise.all([reader.$disconnect(), observer.$disconnect()]);
+        }
+        assert.equal((await processNotificationOutboxRow(db, { outboxId })).outcome, "already_processed");
+        await scan("12:10");
+        const last = await notice();
+        assert.deepEqual(last.resolvedAt, scenario === "record" ? at("12:06", zone) : null);
+        assert.deepEqual(last.expiresAt, scenario === "postpone" ? at("12:06", zone) : null);
+      }
+      assert.equal(await count(), 0);
+      assert.equal(await db.notification.count({ where: { facilityId } }), 1);
     } finally {
       await cleanup(db, suffix, userIds);
       await db.$disconnect();
