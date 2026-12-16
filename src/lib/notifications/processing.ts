@@ -441,7 +441,10 @@ async function ignoreStaleTimelineEnd(
       });
     }
     if (parsed.policyInput.eventType === "milestone.deadline_moved" && fact.outcome === "recorded" && existing && !existing.resolvedAt) {
-      return settleKeyPointOpening(tx, row, parsed, existing, "resolve");
+      return settleKeyPointOpening(tx, row, parsed, existing, "resolve", {
+        at: fact.recordedAt,
+        reason: "milestone.recorded",
+      });
     }
     return null;
   }
