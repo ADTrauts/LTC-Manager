@@ -6,6 +6,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
+import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
 import { catalogPurposeForResolve } from "@/lib/operational-review/review-fact-maps";
 import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
@@ -100,7 +101,7 @@ export async function loadOperationalReviewDayFacts(input: {
 
   const [
     attachments,
-    evidence,
+    evidenceRead,
     templates,
     plans,
     assignments,
@@ -119,7 +120,7 @@ export async function loadOperationalReviewDayFacts(input: {
       },
       include: ATTACHMENT_INCLUDE,
     }),
-    input.client.operationalEvidenceRecord.findMany({
+    readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
       where: {
         facilityId: input.facilityId,
         operationalDate: serviceDate,
@@ -142,18 +143,26 @@ export async function loadOperationalReviewDayFacts(input: {
         recordedAt: true,
         outOfStandard: true,
         templateSnapshotJson: true,
+        followsRecordId: true,
+        correctiveActionText: true,
+        recordedByLabel: true,
+        placeLabelSnapshot: true,
+        corrections: true,
         values: {
           select: {
             fieldKey: true,
+            fieldType: true,
             valueNumber: true,
             valueText: true,
             valueBoolean: true,
             valueSelections: true,
+            groupKey: true,
+            outOfStandard: true,
           },
           orderBy: { fieldKey: "asc" },
         },
       },
-    }),
+    })),
     departmentIds.length === 0
       ? Promise.resolve([])
       : input.client.operationalAssignmentTemplate.findMany({
@@ -399,6 +408,7 @@ export async function loadOperationalReviewDayFacts(input: {
     createdAt: row.createdAt,
   }));
 
+  const evidence = evidenceRead.rows;
   const evidenceRecords: ReviewEvidenceRecordFact[] = evidence.map((row) => {
     const numeric = row.values.find((value) => value.valueNumber != null);
     return {
@@ -618,6 +628,7 @@ export async function loadOperationalReviewDayFacts(input: {
         operationalImpact: row.operationalImpact,
         observedAt: row.observedAt,
       })),
+    recordsSourceUnavailable: evidenceRead.unavailable,
     legacySubmissionPresent: legacyCount > 0,
     menuDepartmentIds: menuFacts.menuDepartmentIds,
     menuCandidates: menuFacts.menuCandidates,

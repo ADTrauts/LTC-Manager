@@ -9,6 +9,7 @@ import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { loadReviewMenuFacts } from "@/lib/menu-runtime-db";
+import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
 import {
   facilityLocalDateToServiceDate,
   getFacilityServiceDate,
@@ -117,7 +118,7 @@ export async function loadOperationalReviewRangeFacts(input: {
     parentUnitLabel: space.unit?.name ?? null,
   }));
 
-  const [attachments, evidence, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
+  const [attachments, evidenceRead, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
     await Promise.all([
       input.client.logAttachment.findMany({
         where: {
@@ -126,7 +127,7 @@ export async function loadOperationalReviewRangeFacts(input: {
         },
         include: REVIEW_ATTACHMENT_INCLUDE,
       }),
-      input.client.operationalEvidenceRecord.findMany({
+      readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
         where: {
           facilityId: input.facilityId,
           operationalDate: { gte: startDate, lt: endExclusive },
@@ -148,12 +149,27 @@ export async function loadOperationalReviewRangeFacts(input: {
           occurredAt: true,
           recordedAt: true,
           outOfStandard: true,
+          templateSnapshotJson: true,
+          followsRecordId: true,
+          correctiveActionText: true,
+          recordedByLabel: true,
+          placeLabelSnapshot: true,
+          corrections: true,
           values: {
-            select: { valueNumber: true, fieldKey: true },
+            select: {
+              fieldKey: true,
+              fieldType: true,
+              valueNumber: true,
+              valueText: true,
+              valueBoolean: true,
+              valueSelections: true,
+              groupKey: true,
+              outOfStandard: true,
+            },
             orderBy: { fieldKey: "asc" },
           },
         },
-      }),
+      })),
       departmentIds.length === 0
         ? Promise.resolve([])
         : input.client.operationalAssignmentTemplate.findMany({
@@ -334,7 +350,7 @@ export async function loadOperationalReviewRangeFacts(input: {
 
   const attachmentSegments = mapReviewAttachmentSegments(attachments);
   const coverageTemplates = mapReviewCoverageTemplates(templates);
-  const evidenceByDate = groupByDateKey(mapReviewEvidenceRecords(evidence), (row) => row.operationalDateKey);
+  const evidenceByDate = groupByDateKey(mapReviewEvidenceRecords(evidenceRead.rows), (row) => row.operationalDateKey);
   const waiverRows = await input.client.operationalRecordWaiver.findMany({
     where: {
       facilityId: input.facilityId,
@@ -419,6 +435,7 @@ export async function loadOperationalReviewRangeFacts(input: {
       spaces: spaceFacts,
       attachmentSegments,
       evidenceRecords: evidenceByDate.get(serviceDate) ?? [],
+      recordsSourceUnavailable: evidenceRead.unavailable,
       waivers: waiversByDate.get(serviceDate) ?? [],
       coverageTemplates,
       assignments: mapReviewAssignments(dayAssignments, changedAssignmentIds),

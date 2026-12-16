@@ -180,6 +180,8 @@ export function unavailableExplanation(reason: ReviewUnavailableReason | null): 
   switch (reason) {
     case "key_point_history_unavailable":
       return "Key Point history is unavailable. Service totals are incomplete.";
+    case "records_source_unavailable":
+      return "Record evidence is unavailable.";
     case "legacy_only_date":
       return "Historical expectation unavailable for this date.";
     case "unsupported_work_history":
@@ -418,8 +420,7 @@ export function presentOperationalReviewDay(
     ? model.locations.filter((row) => row.spaceId === spaceId)
     : [...model.locations].sort((a, b) => compareLabel(a.displayLabel, b.displayLabel));
 
-  const locationIds = new Set(locations.map((row) => row.spaceId));
-  const matchesSpace = (id: string | null) => !spaceId || (id != null && locationIds.has(id));
+  const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
 
   const evidenceRows = model.evidence.occurrences
     .filter((row) => matchesSpace(row.spaceId))

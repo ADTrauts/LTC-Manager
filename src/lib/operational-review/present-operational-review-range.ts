@@ -104,11 +104,20 @@ function filterDayToSpace(
   };
 }
 
+function reviewDayHref(date: string, spaceId: string | null, definition: string | null): string {
+  const params = new URLSearchParams();
+  params.set("date", date);
+  if (spaceId) params.set("spaceId", spaceId);
+  if (definition) params.set("definition", definition);
+  return `/reports?${params.toString()}`;
+}
+
 export function presentOperationalReviewRange(
   model: OperationalReviewRangeViewModel,
-  options?: { spaceId?: string | null },
+  options?: { spaceId?: string | null; definition?: string | null },
 ): OperationalReviewRangePresentation {
   const spaceId = options?.spaceId?.trim() || null;
+  const definition = options?.definition?.trim() || null;
   const scopedDays = spaceId ? model.days.map((day) => filterDayToSpace(day, spaceId)) : model.days;
   const scoped = composeOperationalReviewRange({
     days: scopedDays,
@@ -125,7 +134,7 @@ export function presentOperationalReviewRange(
   const dayRows: PresentedRangeDayRow[] = presentedDays.map((day) => ({
     serviceDate: day.serviceDate,
     serviceDateLabel: day.serviceDateLabel,
-    href: spaceId ? `/reports?date=${day.serviceDate}&spaceId=${spaceId}` : `/reports?date=${day.serviceDate}`,
+    href: reviewDayHref(day.serviceDate, spaceId, definition),
     quiet: day.quiet,
     empty: day.empty,
     exceptionLabels: day.summaryItems.map((item) => item.label),
@@ -137,7 +146,14 @@ export function presentOperationalReviewRange(
     if (day.evidence.availability.status === "unavailable") continue;
     for (const row of day.evidence.occurrences) {
       if (row.state !== "not_complete") continue;
-      const key = `${row.spaceId ?? "none"}:${row.catalogStableKey}:${row.slotLabel}`;
+      const key = [
+        row.departmentId ?? "none",
+        row.attachmentStableKey,
+        row.spaceId ?? "none",
+        row.cycleStableKey ?? "",
+        row.windowStartLocal ?? "",
+        row.windowEndLocal ?? "",
+      ].join("\u0000");
       const current = missedByRequirement.get(key) ?? {
         label: `${row.slotLabel || row.catalogStableKey}${row.spaceId ? "" : ""}`,
         days: new Set<string>(),
@@ -156,7 +172,7 @@ export function presentOperationalReviewRange(
       id,
       label: `${row.label} missed on ${row.days.size} service days`,
       missedDays: row.days.size,
-      href: `/reports?date=${[...row.days].sort()[0]}${spaceId ? `&spaceId=${spaceId}` : ""}`,
+      href: reviewDayHref([...row.days].sort()[0] ?? model.startServiceDate, spaceId, definition),
     }));
 
   const summaryItems: ReviewSummaryItem[] = [];
@@ -344,6 +360,20 @@ export function presentOperationalReviewRange(
         locationOptions.set(location.spaceId, location.displayLabel);
       }
     }
+  }
+
+  const partialEvidence = scopedDays.some(
+    (day) =>
+      day.evidence.availability.status === "evaluated" &&
+      day.evidence.occurrences.some((row) => row.state === "unavailable"),
+  );
+  if (partialEvidence) {
+    unavailableItems.push({
+      id: "evidence-partial",
+      name: "Record history incomplete",
+      count: 1,
+      label: "Saved record evidence is shown where the schedule is unavailable.",
+    });
   }
 
   const hasAnyItem =

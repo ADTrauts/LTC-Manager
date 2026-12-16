@@ -25,7 +25,8 @@ export type ReviewUnavailableReason =
   | "historical_catalog_unresolvable"
   | "no_historical_cycle_version"
   | "key_point_history_unavailable"
-  | "unsupported_menu_history";
+  | "unsupported_menu_history"
+  | "records_source_unavailable";
 
 export type ReviewDomainAvailability = {
   status: ReviewDomainStatus;
@@ -59,6 +60,7 @@ export type ReviewLocationEntry = {
 export type ReviewEvidenceOccurrence = {
   spaceId: string | null;
   parentUnitId: string | null;
+  departmentId?: string | null;
   requirementKey: string;
   attachmentId: string;
   attachmentStableKey: string;
@@ -397,6 +399,8 @@ export type OperationalReviewDayFacts = {
   spaces: ReviewSpaceFact[];
   attachmentSegments: ReviewAttachmentSegmentFact[];
   evidenceRecords: ReviewEvidenceRecordFact[];
+  /** The evidence query failed. Do not invent misses from an empty result. */
+  recordsSourceUnavailable?: boolean;
   /** Sparse administrative excuses. Evidence on the same requirement wins. */
   waivers?: ReviewWaiverFact[];
   coverageTemplates: ReviewCoverageTemplateFact[];

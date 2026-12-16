@@ -100,7 +100,9 @@ export function composeOperationalReviewDay(
   let anyUnreliableEvidence = false;
   const anyHarborSegment = facts.attachmentSegments.length > 0;
 
+  const seenRequirementKeys = new Set<string>();
   for (const lineageSegments of lineages.values()) {
+    if (facts.recordsSourceUnavailable) break;
     const reliability = attachmentHistoryReliability({
       segments: lineageSegments,
       lineageSegments,
@@ -114,6 +116,7 @@ export function composeOperationalReviewDay(
       occurrences.push({
         spaceId: covering.spaceId,
         parentUnitId: covering.unitId,
+        departmentId: covering.departmentId,
         requirementKey: `${covering.stableKey}:unavailable`,
         attachmentId: covering.id,
         attachmentStableKey: covering.stableKey,
@@ -172,10 +175,13 @@ export function composeOperationalReviewDay(
       });
       if (!day) continue;
       for (const slot of day.slots) {
+        if (seenRequirementKeys.has(slot.requirementKey)) continue;
+        seenRequirementKeys.add(slot.requirementKey);
         const record = facts.evidenceRecords.find((row) => row.id === slot.recordId) ?? null;
         occurrences.push({
           spaceId,
           parentUnitId: historical.unitId,
+          departmentId: historical.departmentId,
           requirementKey: slot.requirementKey,
           attachmentId: slot.attachmentId,
           attachmentStableKey: slot.attachmentStableKey,
@@ -198,7 +204,9 @@ export function composeOperationalReviewDay(
   }
 
   let evidenceAvailability: ReviewDomainAvailability = evaluated();
-  if (!anyHarborSegment && facts.legacySubmissionPresent) {
+  if (facts.recordsSourceUnavailable) {
+    evidenceAvailability = unavailable("records_source_unavailable");
+  } else if (!anyHarborSegment && facts.legacySubmissionPresent) {
     evidenceAvailability = unavailable("legacy_only_date");
   } else if (!anyReliableEvidence && anyUnreliableEvidence) {
     evidenceAvailability = unavailable("attachment_history_not_reliable");

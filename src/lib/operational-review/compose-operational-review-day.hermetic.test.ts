@@ -767,3 +767,44 @@ test("milestone expected stays distinct from actual", () => {
   assert.equal(ready?.actualOccurredAt, "2026-09-01T11:10:00.000Z");
   assert.equal(ready?.actualRecordedAt, "2026-09-01T11:12:00.000Z");
 });
+
+test("a failed evidence source does not invent misses", () => {
+  const model = composeOperationalReviewDay(
+    facts({
+      recordsSourceUnavailable: true,
+      attachmentSegments: [coolerAttachment()],
+    }),
+  );
+  assert.equal(model.evidence.availability.status, "unavailable");
+  assert.equal(model.evidence.availability.reason, "records_source_unavailable");
+  assert.equal(model.evidence.occurrences.length, 0);
+});
+
+test("duplicate display windows count one occurrence", () => {
+  const attachment = coolerAttachment({
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 },
+      { label: "Duplicate", startLocal: "11:00", endLocal: "12:00", displaySequence: 2 },
+    ],
+  });
+  const open = composeOperationalReviewDay(facts({ attachmentSegments: [attachment] }));
+  assert.equal(open.evidence.occurrences.length, 1);
+});
+
+test("a selected inactive room still counts its historical miss", () => {
+  const attachment = coolerAttachment({
+    spaceId: "space-retired",
+    dailyWindows: [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 }],
+  });
+  const model = composeOperationalReviewDay(
+    facts({
+      attachmentSegments: [attachment],
+      spaces: [],
+    }),
+  );
+  const presented = presentOperationalReviewDay(
+    { ...model, locations: [] },
+    { spaceId: "space-retired", todayKey: "2026-09-15" },
+  );
+  assert.equal(presented.summaryItems.find((item) => item.id === "evidence-missed")?.count, 1);
+});

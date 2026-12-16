@@ -20,6 +20,7 @@ import {
   presentOperationalReviewDay,
   presentOperationalReviewRange,
 } from "@/lib/operational-review";
+import { runWithSharedEvidenceSnapshot } from "@/lib/operational-review/evidence-snapshot";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
@@ -111,66 +112,106 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const definition = params.definition?.trim() || "";
 
   if (rangeMode) {
-    const loaded = await loadOperationalReviewRange({
-      client: prisma,
+    return runWithSharedEvidenceSnapshot(() => renderRangeReport({
       facilityId,
-      startServiceDate: params.start,
-      endServiceDate: params.end,
       departmentId: deptNav.activeDepartmentId,
+      spaceId,
+      definition,
+      start: params.start,
+      end: params.end,
       now,
-    });
-    if (!loaded.ok) {
-      const fallback = params.start?.trim() || loaded.todayKey;
-      return (
-        <CanonicalRangeReview
-          presentation={null}
-          spaceId={spaceId}
-          start={fallback}
-          end={params.end?.trim() || loaded.todayKey}
-          todayKey={loaded.todayKey}
-          validationMessage={loaded.validation.message}
-          showLegacyReport={false}
-        />
-      );
-    }
-    const [auditSlots, timingRows] = await Promise.all([
-      loadRecordAudit({
-        facilityId,
-        departmentId: deptNav.activeDepartmentId,
-        fromDateKey: loaded.model.startServiceDate,
-        toDateKey: loaded.model.endServiceDate,
-        catalogStableKey: definition,
-      }),
-      loadTimingAudit({
-        facilityId,
-        departmentId: deptNav.activeDepartmentId,
-        fromDateKey: loaded.model.startServiceDate,
-        toDateKey: loaded.model.endServiceDate,
-        locationId: spaceId,
-        now,
-      }),
-    ]);
+    }));
+  }
+
+  return runWithSharedEvidenceSnapshot(() => renderDayReport({
+    facilityId,
+    departmentId: deptNav.activeDepartmentId,
+    spaceId,
+    definition,
+    serviceDate: params.date || start || end || undefined,
+    now,
+  }));
+}
+
+async function renderRangeReport(input: {
+  facilityId: string;
+  departmentId: string | null;
+  spaceId: string | null;
+  definition: string;
+  start: string | undefined;
+  end: string | undefined;
+  now: Date;
+}) {
+  const { facilityId, departmentId, spaceId, definition, now } = input;
+  const loaded = await loadOperationalReviewRange({
+    client: prisma,
+    facilityId,
+    startServiceDate: input.start,
+    endServiceDate: input.end,
+    departmentId,
+    now,
+  });
+  if (!loaded.ok) {
+    const fallback = input.start?.trim() || loaded.todayKey;
     return (
       <CanonicalRangeReview
-        presentation={presentOperationalReviewRange(loaded.model, { spaceId })}
+        presentation={null}
         spaceId={spaceId}
-        start={loaded.model.startServiceDate}
-        end={loaded.model.endServiceDate}
-        todayKey={loaded.model.todayKey}
-        definition={definition}
-        auditSlots={auditSlots ? scopeAuditSlots(auditSlots, spaceId) : null}
-        timingRows={timingRows}
-        departmentId={deptNav.activeDepartmentId}
+        start={fallback}
+        end={input.end?.trim() || loaded.todayKey}
+        todayKey={loaded.todayKey}
+        validationMessage={loaded.validation.message}
         showLegacyReport={false}
       />
     );
   }
+  const [auditSlots, timingRows] = await Promise.all([
+    loadRecordAudit({
+      facilityId,
+      departmentId,
+      fromDateKey: loaded.model.startServiceDate,
+      toDateKey: loaded.model.endServiceDate,
+      catalogStableKey: definition,
+    }),
+    loadTimingAudit({
+      facilityId,
+      departmentId,
+      fromDateKey: loaded.model.startServiceDate,
+      toDateKey: loaded.model.endServiceDate,
+      locationId: spaceId,
+      now,
+    }),
+  ]);
+  return (
+    <CanonicalRangeReview
+      presentation={presentOperationalReviewRange(loaded.model, { spaceId, definition })}
+      spaceId={spaceId}
+      start={loaded.model.startServiceDate}
+      end={loaded.model.endServiceDate}
+      todayKey={loaded.model.todayKey}
+      definition={definition}
+      auditSlots={auditSlots ? scopeAuditSlots(auditSlots, spaceId) : null}
+      timingRows={timingRows}
+      departmentId={departmentId}
+      showLegacyReport={false}
+    />
+  );
+}
 
+async function renderDayReport(input: {
+  facilityId: string;
+  departmentId: string | null;
+  spaceId: string | null;
+  definition: string;
+  serviceDate: string | undefined;
+  now: Date;
+}) {
+  const { facilityId, departmentId: requestedDepartmentId, spaceId, definition, now } = input;
   const { facts, model } = await loadOperationalReviewDay({
     client: prisma,
     facilityId,
-    serviceDate: params.date || start || end || undefined,
-    departmentId: deptNav.activeDepartmentId,
+    serviceDate: input.serviceDate,
+    departmentId: requestedDepartmentId,
     now,
   });
   const presentation = presentOperationalReviewDay(model, {
@@ -204,14 +245,14 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const [auditSlots, timingRows] = await Promise.all([
     loadRecordAudit({
       facilityId,
-      departmentId: deptNav.activeDepartmentId,
+      departmentId: requestedDepartmentId,
       fromDateKey: facts.serviceDate,
       toDateKey: facts.serviceDate,
       catalogStableKey: definition,
     }),
     loadTimingAudit({
       facilityId,
-      departmentId: deptNav.activeDepartmentId,
+      departmentId: requestedDepartmentId,
       fromDateKey: facts.serviceDate,
       toDateKey: facts.serviceDate,
       locationId: spaceId,
@@ -224,7 +265,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       definition={definition}
       auditSlots={auditSlots ? scopeAuditSlots(auditSlots, spaceId) : null}
       timingRows={timingRows}
-      departmentId={deptNav.activeDepartmentId}
+      departmentId={requestedDepartmentId}
       liveLocationsUnavailable={liveLocationsUnavailable}
       presentation={{
         ...presentation,

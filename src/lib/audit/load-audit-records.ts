@@ -11,6 +11,7 @@ import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-sco
 import { loadPublishedCyclesForLogsDateRange } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
 import { parseRepeatingGroups, evaluateCalculations, parseCalculations, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
+import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
 import { mapReviewAttachmentSegments } from "@/lib/operational-review/review-fact-maps";
 import {
   facilityLocalDateToServiceDate,
@@ -44,7 +45,7 @@ export async function loadAuditOperationalRecords(
   const startDate = facilityLocalDateToServiceDate(input.fromDateKey);
   const endExclusive = facilityLocalDateToServiceDate(shiftDate(input.toDateKey, 1));
 
-  const [attachments, records, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
+  const [attachments, evidenceRead, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
     client.logAttachment.findMany({
       where: { facilityId: input.facilityId, departmentId: input.departmentId },
       include: {
@@ -53,7 +54,7 @@ export async function loadAuditOperationalRecords(
         catalogDefinition: { include: { fields: { orderBy: { displaySequence: "asc" } } } },
       },
     }),
-    client.operationalEvidenceRecord.findMany({
+    readOperationalEvidence(() => client.operationalEvidenceRecord.findMany({
       where: {
         facilityId: input.facilityId,
         departmentId: input.departmentId,
@@ -63,7 +64,7 @@ export async function loadAuditOperationalRecords(
         values: true,
         corrections: { orderBy: { createdAt: "asc" } },
       },
-    }),
+    })),
     client.operationalRecordWaiver.findMany({
       where: {
         facilityId: input.facilityId,
@@ -96,6 +97,10 @@ export async function loadAuditOperationalRecords(
     effectiveFromKey: toServiceDateKey(row.effectiveFrom),
   }));
 
+  if (evidenceRead.unavailable) {
+    return { fromDateKey: input.fromDateKey, toDateKey: input.toDateKey, slots: [], legacyDates: [] };
+  }
+  const records = evidenceRead.rows;
   const recordFacts: AuditRecordFact[] = records.map((row) => {
     const scalar = row.values.find((value) => !value.groupKey);
     const csvValue = scalar
@@ -127,7 +132,7 @@ export async function loadAuditOperationalRecords(
       recordedByLabel: row.recordedByLabel,
       placeLabelSnapshot: row.placeLabelSnapshot,
       status: row.status,
-      corrections: row.corrections.map((correction) => ({
+      corrections: (row.corrections ?? []).map((correction) => ({
         previousValue: previousValueLabel(correction.previousValuesJson),
         reason: correction.reason,
         actorLabel: correction.correctedByLabel,

@@ -358,6 +358,71 @@ test("overnight windows and facility clock changes keep the owner's local window
   assert.equal(fallMid.slots[0]?.slotState, "NOT_COMPLETE");
 });
 
+test("duplicate display windows count one dated requirement", () => {
+  const row = segment({
+    id: "att-2C",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 },
+      { label: "Duplicate", startLocal: "11:00", endLocal: "12:00", displaySequence: 2 },
+    ],
+  });
+  const open = audit({ segments: [row] });
+  assert.equal(open.slots.length, 1);
+  assert.equal(open.slots[0]?.slotState, "NOT_COMPLETE");
+  const saved = audit({ segments: [row], records: [record(open.slots[0]!.requirementKey)] });
+  assert.deepEqual(saved.slots.map((slotRow) => slotRow.record?.id), ["rec-2C"]);
+
+  const distinct = segment({
+    id: "att-2C",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 },
+      { label: "Lunch", startLocal: "13:00", endLocal: "14:00", displaySequence: 2 },
+    ],
+  });
+  assert.equal(audit({ segments: [distinct] }).slots.length, 2);
+});
+
+test("a retained note does not override a completed owner status", () => {
+  const key = audit().slots[0]!.requirementKey;
+  const saved = audit({
+    records: [record(key, { status: "COMPLETED", correctiveActionText: "Door closed", outOfStandard: false })],
+  });
+  assert.equal(saved.slots[0]?.slotState, "COMPLETE");
+  assert.equal(saved.slots[0]?.record?.correctiveActionText, "Door closed");
+});
+
+test("uncertain schedule keeps the saved reading and does not invent a miss", () => {
+  const edited = segment({
+    id: "att-2C",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-09-16T17:00:00.000Z"),
+  });
+  const healthy = segment({
+    id: "att-2D",
+    stableKey: "cooler-2D",
+    spaceId: "2D",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+  });
+  const healthyKey = audit({ segments: [healthy] }).slots[0]!.requirementKey;
+  const editedKey = audit().slots[0]!.requirementKey;
+  const result = audit({
+    segments: [edited, healthy],
+    records: [
+      record(editedKey, { id: "rec-2C", valueNumber: 37 }),
+      record(healthyKey, { id: "rec-2D", spaceId: "2D", valueNumber: 39 }),
+    ],
+  });
+  const uncertain = result.slots.filter((row) => row.spaceId === "2C");
+  const sibling = result.slots.filter((row) => row.spaceId === "2D");
+  assert.deepEqual(uncertain.map((row) => row.slotState), ["UNAVAILABLE"]);
+  assert.equal(uncertain[0]?.record?.valueNumber, 37);
+  assert.equal(uncertain[0]?.waiverAllowed, false);
+  assert.equal(uncertain.some((row) => row.slotState === "NOT_COMPLETE"), false);
+  assert.deepEqual(sibling.map((row) => [row.slotState, row.record?.id]), [["COMPLETE", "rec-2D"]]);
+});
+
 function slot(room: string, serviceDate: string): AuditRecordSlot {
   return {
     serviceDate,

@@ -20,6 +20,8 @@ export function ReviewDateForm({
   testId: string;
   definition?: string;
 }) {
+  const unmatchedSpace =
+    spaceId && !locationOptions.some((location) => location.spaceId === spaceId) ? spaceId : null;
   return (
     <form className="grid min-w-0 gap-3" method="get" action="/reports" data-testid={testId}>
       <div className="grid min-w-0 grid-cols-2 items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
@@ -35,6 +37,7 @@ export function ReviewDateForm({
         {locationOptions.length > 0 ? (
           <Select label="Location" name="spaceId" defaultValue={spaceId ?? ""}>
             <option value="">All locations</option>
+            {unmatchedSpace ? <option value={unmatchedSpace}>Selected location</option> : null}
             {locationOptions.map((location) => (
               <option key={location.spaceId} value={location.spaceId}>
                 {location.displayLabel}

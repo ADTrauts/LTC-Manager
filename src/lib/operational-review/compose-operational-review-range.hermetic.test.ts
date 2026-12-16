@@ -601,4 +601,144 @@ test("current-day inclusion still uses the historical day model", () => {
   assert.equal(range.totals.evidenceOverdue, 1);
   const presented = presentOperationalReviewRange(range);
   assert.equal(presented.days[0]?.href, "/reports?date=2026-09-15");
+  const linked = presentOperationalReviewRange(range, {
+    spaceId: "space-1",
+    definition: "cooler_temperature",
+  });
+  assert.equal(
+    linked.days[0]?.href,
+    "/reports?date=2026-09-15&spaceId=space-1&definition=cooler_temperature",
+  );
+});
+
+test("a repeated miss follows the requirement, not the display label", () => {
+  const lunch = [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 }];
+  const dietary = coolerAttachment({
+    id: "att-dietary",
+    stableKey: "cooler-dietary",
+    departmentId: "dietary",
+    dailyWindows: lunch,
+  });
+  const evs = coolerAttachment({
+    id: "att-evs",
+    stableKey: "cooler-evs",
+    departmentId: "evs",
+    dailyWindows: lunch,
+  });
+  const bothWindows = coolerAttachment({
+    id: "att-both",
+    stableKey: "cooler-both",
+    departmentId: "dietary",
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 },
+      { label: "Lunch", startLocal: "13:00", endLocal: "14:00", displaySequence: 2 },
+    ],
+  });
+  const first = composeOperationalReviewDay(
+    facts({ serviceDate: "2026-09-01", attachmentSegments: [dietary, evs] }),
+  );
+  const second = composeOperationalReviewDay(
+    facts({ serviceDate: "2026-09-02", attachmentSegments: [dietary, evs] }),
+  );
+  const evsKey = first.evidence.occurrences.find((row) => row.departmentId === "evs")?.requirementKey;
+  const dietaryKey = second.evidence.occurrences.find((row) => row.departmentId === "dietary")?.requirementKey;
+  assert.ok(dietaryKey && evsKey);
+  const saved = (id: string, key: string, date: string): ReviewEvidenceRecordFact => ({
+    id,
+    requirementKey: key,
+    logRequirementKey: key,
+    status: "COMPLETED",
+    operationalDateKey: date,
+    catalogVersion: 1,
+    logAttachmentId: id,
+    attachmentStableKey: id,
+    catalogStableKey: "cooler_temperature_log",
+    spaceId: "space-1",
+    unitId: "unit-1",
+    occurredAt: new Date(`${date}T16:00:00.000Z`),
+    recordedAt: new Date(`${date}T16:05:00.000Z`),
+    outOfStandard: false,
+  });
+  const range = composeOperationalReviewRange({
+    days: [
+      composeOperationalReviewDay(
+        facts({
+          serviceDate: "2026-09-01",
+          attachmentSegments: [dietary, evs],
+          evidenceRecords: [saved("evs-day", evsKey, "2026-09-01")],
+        }),
+      ),
+      composeOperationalReviewDay(
+        facts({
+          serviceDate: "2026-09-02",
+          attachmentSegments: [dietary, evs],
+          evidenceRecords: [saved("dietary-day", dietaryKey, "2026-09-02")],
+        }),
+      ),
+    ],
+    startServiceDate: "2026-09-01",
+    endServiceDate: "2026-09-02",
+    todayKey: "2026-09-15",
+  });
+  const presented = presentOperationalReviewRange(range, { spaceId: "space-1" });
+  assert.equal(presented.summaryItems.find((item) => item.id === "evidence-missed")?.count, 2);
+  assert.equal(presented.repeatedEvidence.length, 0);
+
+  const same = composeOperationalReviewRange({
+    days: ["2026-09-01", "2026-09-02"].map((serviceDate) =>
+      composeOperationalReviewDay(facts({ serviceDate, attachmentSegments: [dietary] })),
+    ),
+    startServiceDate: "2026-09-01",
+    endServiceDate: "2026-09-02",
+    todayKey: "2026-09-15",
+  });
+  assert.deepEqual(
+    presentOperationalReviewRange(same, { spaceId: "space-1" }).repeatedEvidence.map((row) => row.missedDays),
+    [2],
+  );
+
+  const windows = composeOperationalReviewRange({
+    days: ["2026-09-01", "2026-09-02"].map((serviceDate) =>
+      composeOperationalReviewDay(
+        facts({ serviceDate, attachmentSegments: [bothWindows] }),
+      ),
+    ),
+    startServiceDate: "2026-09-01",
+    endServiceDate: "2026-09-02",
+    todayKey: "2026-09-15",
+  });
+  const split = presentOperationalReviewRange(windows, { spaceId: "space-1" });
+  assert.equal(split.summaryItems.find((item) => item.id === "evidence-missed")?.count, 4);
+  assert.equal(split.repeatedEvidence.length, 2);
+});
+
+test("an unavailable schedule warns after the room filter", () => {
+  const uncertain = coolerAttachment({
+    id: "att-2c",
+    stableKey: "cooler-2c",
+    spaceId: "space-2c",
+    updatedAt: new Date("2026-09-10T16:00:00.000Z"),
+  });
+  const healthy = coolerAttachment({
+    id: "att-2d",
+    stableKey: "cooler-2d",
+    spaceId: "space-2d",
+    dailyWindows: [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 }],
+  });
+  const range = composeOperationalReviewRange({
+    days: [
+      composeOperationalReviewDay(
+        facts({ serviceDate: "2026-09-01", attachmentSegments: [uncertain, healthy] }),
+      ),
+    ],
+    startServiceDate: "2026-09-01",
+    endServiceDate: "2026-09-01",
+    todayKey: "2026-09-15",
+  });
+  const selected = presentOperationalReviewRange(range, { spaceId: "space-2c" });
+  assert.equal(selected.quiet, false);
+  assert.match(selected.unavailableItems.map((item) => item.label).join(" "), /unavailable/i);
+  assert.equal(selected.summaryItems.find((item) => item.id === "evidence-missed")?.count ?? 0, 0);
+  const sibling = presentOperationalReviewRange(range, { spaceId: "space-2d" });
+  assert.equal(sibling.unavailableItems.some((item) => item.id === "evidence-partial"), false);
 });
