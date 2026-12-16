@@ -21,10 +21,12 @@ import type { ScheduledEvaluationResult } from "@/lib/scheduled-evaluation/types
 
 import { enqueueKeyPointOverdue } from "./key-point-attention";
 import {
-  effectiveKeyPointDueLocal,
-  isRequiredKeyPointOverdue,
-  localHhMmFromInstant,
-} from "./key-time-day-expectation";
+  governingOverdueKeyPoints,
+  loadAuthoritativeKeyPointCatalog,
+  type KeyPointActualFact,
+  type KeyPointCandidate,
+} from "./key-point-attention-fact";
+import { localHhMmFromInstant } from "./key-time-day-expectation";
 
 const EXPECTATION_BATCH = 100;
 
@@ -126,96 +128,110 @@ async function evaluateFacility(
       id: true,
       facilityId: true,
       departmentId: true,
-      serviceDate: true,
       cycleId: true,
       cycleStableKey: true,
+      cycleVersion: true,
+      cycleLabel: true,
+      keyTimeGroupId: true,
       configuredDueLocal: true,
       adjustedDueLocal: true,
       adjustedAt: true,
       spaceId: true,
-      cycleLabel: true,
       space: { select: { name: true } },
-      cycle: {
-        select: { occurrenceTracking: true, keyPointGrain: true, nodeKind: true },
-      },
     },
   });
-  const cycleIds = [...new Set(expectations.map((row) => row.cycleId))];
-  const adjustments = cycleIds.length
-    ? await db.operationalCycleTimingAdjustment.findMany({
-    where: {
-      facilityId,
-      serviceDate,
-      adjustedDueLocal: { not: null },
-      cycleId: { in: cycleIds },
-    },
-    orderBy: { recordedAt: "desc" },
-    select: { cycleId: true, adjustedDueLocal: true, recordedAt: true },
-  })
-    : [];
-  const latestAdjustment = new Map<string, { dueLocal: string; at: Date }>();
-  for (const row of adjustments) {
-    if (!row.adjustedDueLocal || latestAdjustment.has(row.cycleId)) continue;
-    latestAdjustment.set(row.cycleId, { dueLocal: row.adjustedDueLocal, at: row.recordedAt });
-  }
-  const actuals = await db.operationalCycleKeyPointActual.findMany({
-    where: {
-      facilityId,
-      serviceDate,
-      spaceId: { not: null },
-      cycleStableKey: { in: [...new Set(expectations.map((row) => row.cycleStableKey))] },
-    },
-    select: { cycleStableKey: true, spaceId: true },
-  });
-  const occurred = new Set(
-    actuals.map((row) => `${row.cycleStableKey}:${row.spaceId}`),
-  );
-
-  const outboxIds: string[] = [];
-  let candidates = 0;
-  let transitions = 0;
+  const scanned: KeyPointCandidate[] = [];
   let lastId = afterId;
   let interrupted = false;
   for (const row of expectations) {
-    if (deadline && Date.now() >= deadline.getTime()) { interrupted = true; break; }
-    lastId = row.id;
-    if (row.cycle.nodeKind !== "KEY_TIME") continue;
-    if (row.cycle.keyPointGrain !== "LOCATION") continue;
-    if (row.cycle.occurrenceTracking !== "REQUIRED") continue;
-    candidates += 1;
-    const adjustment = latestAdjustment.get(row.cycleId);
-    const expectedLocal = effectiveKeyPointDueLocal({
-      configuredDueLocal: row.configuredDueLocal,
-      expectationAdjustedDueLocal: row.adjustedDueLocal,
-      expectationAdjustedAt: row.adjustedAt,
-      latestAdjustmentDueLocal: adjustment?.dueLocal,
-      latestAdjustmentAt: adjustment?.at,
-    });
-    if (!expectedLocal) continue;
-    const hasActual = occurred.has(`${row.cycleStableKey}:${row.spaceId}`);
-    if (
-      !isRequiredKeyPointOverdue({
-        occurrenceTracking: "REQUIRED",
-        configuredDueLocal: expectedLocal,
-        adjustedDueLocal: null,
-        hasActual,
-        nowLocalHhMm: nowLocal,
-      })
-    ) {
-      continue;
+    if (deadline && Date.now() >= deadline.getTime()) {
+      interrupted = true;
+      break;
     }
+    lastId = row.id;
+    scanned.push({
+      id: row.id,
+      facilityId: row.facilityId,
+      departmentId: row.departmentId,
+      cycleId: row.cycleId,
+      cycleStableKey: row.cycleStableKey,
+      cycleVersion: row.cycleVersion,
+      cycleLabel: row.cycleLabel,
+      keyTimeGroupId: row.keyTimeGroupId,
+      spaceId: row.spaceId,
+      spaceName: row.space.name,
+      configuredDueLocal: row.configuredDueLocal,
+      adjustedDueLocal: row.adjustedDueLocal,
+      adjustedAt: row.adjustedAt,
+    });
+  }
+  const departmentIds = [...new Set(scanned.map((row) => row.departmentId))];
+  const stableKeys = [...new Set(scanned.map((row) => row.cycleStableKey))];
+  const cycles = await loadAuthoritativeKeyPointCatalog(db, {
+    facilityId,
+    departmentIds,
+    serviceDate,
+    serviceDateKey,
+    timeZone: timezone,
+  });
+  const actuals: KeyPointActualFact[] = departmentIds.length
+    ? await db.operationalCycleKeyPointActual.findMany({
+        where: {
+          facilityId,
+          serviceDate,
+          departmentId: { in: departmentIds },
+          spaceId: { not: null },
+          cycleStableKey: { in: stableKeys },
+        },
+        select: {
+          departmentId: true,
+          cycleStableKey: true,
+          spaceId: true,
+          actualLocal: true,
+          recordedAt: true,
+        },
+      })
+    : [];
+  const cycleIds = [...new Set(scanned.map((row) => row.cycleId))];
+  const adjustments = cycleIds.length
+    ? await db.operationalCycleTimingAdjustment.findMany({
+        where: {
+          facilityId,
+          serviceDate,
+          adjustedDueLocal: { not: null },
+          cycleId: { in: cycleIds },
+        },
+        orderBy: { recordedAt: "desc" },
+        select: { cycleId: true, adjustedDueLocal: true, recordedAt: true },
+      })
+    : [];
+  const alerts = governingOverdueKeyPoints({
+    cycles,
+    candidates: scanned,
+    actuals,
+    adjustments,
+    serviceDate: serviceDateKey,
+    todayKey: serviceDateKey,
+    timeZone: timezone,
+    nowLocalHhMm: nowLocal,
+  });
+
+  const outboxIds: string[] = [];
+  let transitions = 0;
+  for (const alert of alerts) {
     const created = await db.$transaction((tx) =>
       enqueueKeyPointOverdue(
         tx,
         {
-          facilityId: row.facilityId,
+          facilityId: alert.candidate.facilityId,
           serviceDate: serviceDateKey,
-          departmentId: row.departmentId,
-          spaceId: row.spaceId,
-          cycleStableKey: row.cycleStableKey,
-          expectedLocal,
-          locationLabel: row.space.name,
-          keyPointLabel: row.cycleLabel,
+          departmentId: alert.candidate.departmentId,
+          spaceId: alert.candidate.spaceId,
+          cycleStableKey: alert.candidate.cycleStableKey,
+          expectedLocal: alert.expectedLocal,
+          locationLabel: alert.locationLabel,
+          keyPointLabel: alert.keyPointLabel,
+          expectationId: alert.candidate.id,
         },
         now,
       ),
@@ -226,7 +242,7 @@ async function evaluateFacility(
     }
   }
   return {
-    candidates,
+    candidates: alerts.length,
     transitions,
     outboxIds,
     full: interrupted || expectations.length === EXPECTATION_BATCH,

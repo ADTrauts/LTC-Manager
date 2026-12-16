@@ -98,6 +98,9 @@ async function buildPoint(
   const group = await db.departmentOperationalCycleKeyTimeGroup.create({
     data: { cycleId: cycle.id, dueLocal: input.dueLocal ?? "12:00" },
   });
+  await db.departmentOperationalCycleKeyTimeGroupRoom.create({
+    data: { keyTimeGroupId: group.id, cycleId: cycle.id, spaceId: space.id },
+  });
   const expectation = await db.operationalCycleKeyTimeDayExpectation.create({
     data: {
       facilityId: facility.id,

@@ -545,14 +545,7 @@ async function resolveWorkOrderAssignee(
     });
     if (!scope) return { ok: false, cause: RECIPIENT_UNRESOLVED_CAUSE.departmentNotInFacility };
   }
-  const namedByEvent = input.assigneeEmployeeId?.trim() || null;
-  return resolveAssignee(
-    db,
-    input,
-    scope,
-    namedByEvent ?? repair.assignedEmployeeId,
-    "work_order",
-  );
+  return resolveAssignee(db, input, scope, repair.assignedEmployeeId, "work_order");
 }
 
 async function resolveAssetOwner(

@@ -13,11 +13,14 @@ import {
   keyPointRecordedIntakeDedupeKey,
   type KeyPointAttentionThread,
 } from "@/lib/notifications/thread-key";
+import { establishedKeyPointOccurrenceKey } from "@/lib/timeline";
 
 export type KeyPointAttentionGrain = Omit<KeyPointAttentionThread, "kind"> & {
   expectedLocal: string;
   locationLabel: string;
   keyPointLabel: string;
+  /** Stored expectation id. Older events omit it; the thread key does not use it. */
+  expectationId?: string | null;
 };
 
 function payload(grain: KeyPointAttentionGrain): Prisma.InputJsonValue {
@@ -29,6 +32,14 @@ function payload(grain: KeyPointAttentionGrain): Prisma.InputJsonValue {
     expectedLocal: grain.expectedLocal,
     locationLabel: grain.locationLabel,
     keyPointLabel: grain.keyPointLabel,
+    ...(grain.expectationId
+      ? {
+          occurrenceKey: establishedKeyPointOccurrenceKey({
+            serviceDate: grain.serviceDate,
+            expectationId: grain.expectationId,
+          }),
+        }
+      : {}),
   };
 }
 

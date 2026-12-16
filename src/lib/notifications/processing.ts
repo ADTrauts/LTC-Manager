@@ -15,6 +15,9 @@ import {
   type PrismaClient,
 } from "@prisma/client";
 
+import { confirmWorkOrderOverdueOpening } from "@/lib/asset-operations/work-order-overdue-attention";
+import { readKeyPointAttentionFact, type KeyPointAttentionFact } from "@/lib/operational-cycles/key-point-attention-fact";
+
 import { isNotificationEventType } from "./event-types";
 import { parseNotificationPayload, type ParsedNotificationPayload } from "./payload";
 import { initialEscalationTiming } from "./escalation";
@@ -227,13 +230,332 @@ async function applyOutboxRow(
       note: outboxEvaluationNote("unsupported", policy.reason),
     });
   }
+  if (policy.outcome === "resolve" || policy.outcome === "expire") {
+    const staleEnd = await ignoreStaleTimelineEnd(tx, row, parsed.parsed);
+    if (staleEnd) return staleEnd;
+  }
   if (policy.outcome === "resolve") {
     return resolveThread(tx, row, parsed.parsed, policy);
   }
   if (policy.outcome === "expire") {
     return expireThread(tx, row, parsed.parsed, policy);
   }
-  return notifyThread(tx, row, parsed.parsed, policy);
+  const suppressed = await suppressStaleTimelineOpening(tx, row, parsed.parsed);
+  if (suppressed.action === "done") return suppressed.result;
+  return notifyThread(tx, row, parsed.parsed, policy, suppressed.assigneeEmployeeId);
+}
+
+type AttentionThreadSnapshot = {
+  id: string;
+  occurredAt: Date;
+  resolvedAt: Date | null;
+  expiresAt: Date | null;
+};
+
+function laterInstant(existing: AttentionThreadSnapshot | null, occurredAt: Date): Date {
+  if (existing && existing.occurredAt > occurredAt) return existing.occurredAt;
+  return occurredAt;
+}
+
+function newerLiveOpening(existing: AttentionThreadSnapshot | null, occurredAt: Date): boolean {
+  return Boolean(existing && existing.occurredAt > occurredAt && !existing.resolvedAt && !existing.expiresAt);
+}
+
+function payloadDueAt(payload: Prisma.JsonValue): Date | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const value = (payload as { dueAt?: unknown }).dueAt;
+  if (typeof value !== "string") return null;
+  const dueAt = new Date(value);
+  return Number.isNaN(dueAt.getTime()) ? null : dueAt;
+}
+
+async function loadAttentionThread(
+  tx: Prisma.TransactionClient,
+  facilityId: string,
+  threadKey: string,
+): Promise<AttentionThreadSnapshot | null> {
+  return tx.notification.findUnique({
+    where: { facilityId_dedupeKey: { facilityId, dedupeKey: threadKey } },
+    select: { id: true, occurredAt: true, resolvedAt: true, expiresAt: true },
+  });
+}
+
+async function settleKeyPointOpening(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date },
+  parsed: Extract<ParsedNotificationPayload, { kind: "key_point" }>,
+  existing: AttentionThreadSnapshot | null,
+  mode: "resolve" | "expire",
+): Promise<NotificationProcessingResult> {
+  if (existing?.resolvedAt) {
+    return finish(tx, row.id, {
+      outcome: mode === "resolve" ? "resolved" : "expire_noop",
+      notificationId: existing.id,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    });
+  }
+  if (mode === "expire" && existing?.expiresAt) {
+    return finish(tx, row.id, {
+      outcome: "expired",
+      notificationId: existing.id,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    });
+  }
+  const policy = evaluateAttentionPolicy({ eventType: "milestone.overdue" });
+  if (policy.outcome !== "notify") {
+    return finish(tx, row.id, {
+      outcome: "unsupported",
+      notificationId: existing?.id ?? null,
+      recipientCount: 0,
+      unresolved: [],
+      note: outboxEvaluationNote("unsupported", "key_point_settlement"),
+    });
+  }
+  const presentation = keyPointPresentation(parsed);
+  let notificationId = existing?.id ?? null;
+  if (!existing) {
+    await tx.$executeRawUnsafe("SAVEPOINT notification_thread");
+    try {
+      const created = await tx.notification.create({
+        data: {
+          facilityId: row.facilityId,
+          departmentId: row.departmentId,
+          kind: policy.kind,
+          category: policy.category,
+          priority: policy.priority,
+          sourceType: "key_point_occurrence",
+          sourceId: parsed.threadKey,
+          title: presentation.title,
+          body: presentation.body,
+          actionPath: presentation.actionPath,
+          groupKey: null,
+          dedupeKey: parsed.threadKey,
+          requiresAcknowledgement: false,
+          occurredAt: row.occurredAt,
+          policyVersion: policy.policyVersion,
+          metadata: {
+            explanationFacts: policy.explanationFacts,
+            protected: policy.protected,
+            display: {
+              locationLabel: parsed.locationLabel,
+              keyPointLabel: parsed.keyPointLabel,
+              expectedLocal: parsed.expectedLocal,
+            },
+          },
+        },
+        select: { id: true },
+      });
+      notificationId = created.id;
+      await tx.$executeRawUnsafe("RELEASE SAVEPOINT notification_thread");
+    } catch (error) {
+      await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT notification_thread");
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+      const winner = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+      notificationId = winner?.id ?? null;
+    }
+  }
+  if (notificationId) {
+    await tx.notification.update({
+      where: { id: notificationId },
+      data:
+        mode === "resolve"
+          ? { resolvedAt: row.occurredAt, expiresAt: null }
+          : { expiresAt: row.occurredAt },
+    });
+  }
+  return finish(tx, row.id, {
+    outcome: mode === "resolve" ? "resolved" : "expired",
+    notificationId,
+    recipientCount: 0,
+    unresolved: [],
+    note: null,
+  });
+}
+
+async function ignoreStaleTimelineEnd(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date },
+  parsed: ParsedNotificationPayload,
+): Promise<NotificationProcessingResult | null> {
+  if (
+    parsed.kind === "key_point" &&
+    (parsed.policyInput.eventType === "milestone.recorded" ||
+      parsed.policyInput.eventType === "milestone.deadline_moved")
+  ) {
+    const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+    const fact: KeyPointAttentionFact = await readKeyPointAttentionFact(tx, {
+      facilityId: parsed.thread.facilityId,
+      departmentId: parsed.thread.departmentId,
+      serviceDate: parsed.thread.serviceDate,
+      spaceId: parsed.thread.spaceId,
+      cycleStableKey: parsed.thread.cycleStableKey,
+      at: laterInstant(existing, row.occurredAt),
+    });
+    if (parsed.policyInput.eventType === "milestone.recorded" && fact.outcome !== "recorded") {
+      return finish(tx, row.id, {
+        outcome: "resolve_noop",
+        notificationId: existing?.id ?? null,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
+    if (
+      parsed.policyInput.eventType === "milestone.deadline_moved" &&
+      fact.outcome === "overdue" &&
+      newerLiveOpening(existing, row.occurredAt)
+    ) {
+      return finish(tx, row.id, {
+        outcome: "expire_noop",
+        notificationId: existing?.id ?? null,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
+    if (parsed.policyInput.eventType === "milestone.deadline_moved" && fact.outcome === "recorded" && existing && !existing.resolvedAt) {
+      return settleKeyPointOpening(tx, row, parsed, existing, "resolve");
+    }
+    return null;
+  }
+  if (parsed.kind !== "work_order_overdue_end") return null;
+  const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+  if (!newerLiveOpening(existing, row.occurredAt) || !existing) return null;
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: parsed.thread.repairId,
+    at: existing.occurredAt,
+  });
+  if (confirmation.outcome !== "overdue") return null;
+  return finish(tx, row.id, {
+    outcome: parsed.policyInput.eventType === "work_order.overdue_resolved" ? "resolve_noop" : "expire_noop",
+    notificationId: existing.id,
+    recipientCount: 0,
+    unresolved: [],
+    note: null,
+  });
+}
+
+async function suppressStaleTimelineOpening(
+  tx: Prisma.TransactionClient,
+  row: { id: string; facilityId: string; departmentId: string | null; occurredAt: Date; payload: Prisma.JsonValue },
+  parsed: ParsedNotificationPayload,
+): Promise<{ action: "continue"; assigneeEmployeeId?: string | null } | { action: "done"; result: NotificationProcessingResult }> {
+  if (parsed.kind === "key_point" && parsed.policyInput.eventType === "milestone.overdue") {
+    const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+    const fact = await readKeyPointAttentionFact(tx, {
+      facilityId: parsed.thread.facilityId,
+      departmentId: parsed.thread.departmentId,
+      serviceDate: parsed.thread.serviceDate,
+      spaceId: parsed.thread.spaceId,
+      cycleStableKey: parsed.thread.cycleStableKey,
+      at: laterInstant(existing, row.occurredAt),
+    });
+    if (fact.outcome === "overdue" && fact.expectedLocal === parsed.expectedLocal) {
+      return { action: "continue" };
+    }
+    if (fact.outcome === "overdue" && newerLiveOpening(existing, row.occurredAt)) {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    return {
+      action: "done",
+      result: await settleKeyPointOpening(
+        tx,
+        row,
+        parsed,
+        existing,
+        fact.outcome === "recorded" ? "resolve" : "expire",
+      ),
+    };
+  }
+  if (parsed.kind !== "work_order_overdue") return { action: "continue" };
+  const existing = await loadAttentionThread(tx, row.facilityId, parsed.threadKey);
+  const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+    repairId: parsed.thread.repairId,
+    at: laterInstant(existing, row.occurredAt),
+  });
+  if (confirmation.outcome === "overdue") {
+    const eventDue = payloadDueAt(row.payload);
+    if (eventDue && eventDue.getTime() !== confirmation.dueAt.getTime() && newerLiveOpening(existing, row.occurredAt)) {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    if (eventDue && eventDue.getTime() !== confirmation.dueAt.getTime()) {
+      return {
+        action: "done",
+        result: await finish(tx, row.id, {
+          outcome: "expire_noop",
+          notificationId: existing?.id ?? null,
+          recipientCount: 0,
+          unresolved: [],
+          note: null,
+        }),
+      };
+    }
+    return { action: "continue", assigneeEmployeeId: confirmation.assigneeEmployeeId };
+  }
+  if (confirmation.outcome === "resolved" && existing && !existing.resolvedAt) {
+    await tx.notification.update({
+      where: { id: existing.id },
+      data: { resolvedAt: row.occurredAt, expiresAt: null },
+    });
+    return {
+      action: "done",
+      result: await finish(tx, row.id, {
+        outcome: "resolved",
+        notificationId: existing.id,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      }),
+    };
+  }
+  if (confirmation.outcome === "ended" && existing && !existing.resolvedAt && !existing.expiresAt) {
+    await tx.notification.update({
+      where: { id: existing.id },
+      data: { expiresAt: row.occurredAt },
+    });
+    return {
+      action: "done",
+      result: await finish(tx, row.id, {
+        outcome: "expired",
+        notificationId: existing.id,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      }),
+    };
+  }
+  return {
+    action: "done",
+    result: await finish(tx, row.id, {
+      outcome: confirmation.outcome === "resolved" ? "resolve_noop" : "expire_noop",
+      notificationId: existing?.id ?? null,
+      recipientCount: 0,
+      unresolved: [],
+      note: null,
+    }),
+  };
 }
 
 async function expireThread(
@@ -381,6 +703,7 @@ async function notifyThread(
   },
   parsed: ParsedNotificationPayload,
   policy: Extract<AttentionPolicyResult, { outcome: "notify" }>,
+  assigneeEmployeeId?: string | null,
 ): Promise<NotificationProcessingResult> {
   if (
     parsed.kind !== "coverage" &&
@@ -472,9 +795,11 @@ async function notifyThread(
     audience: policy.audience,
     reasons: policy.recipientReasons,
     assigneeEmployeeId:
-      parsed.kind === "assignment" || parsed.kind === "work_order" || parsed.kind === "work_order_overdue"
-        ? parsed.assigneeEmployeeId
-        : null,
+      parsed.kind === "work_order_overdue"
+        ? assigneeEmployeeId ?? null
+        : parsed.kind === "assignment" || parsed.kind === "work_order"
+          ? parsed.assigneeEmployeeId
+          : null,
     repairId:
       parsed.kind === "work_order" || parsed.kind === "work_order_overdue" ? parsed.thread.repairId : null,
     onDuty:

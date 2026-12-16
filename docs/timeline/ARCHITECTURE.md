@@ -106,4 +106,12 @@ Dashboard shows a nonzero Due soon count at small and medium sizes and names a c
 
 Hold and vendor wait still block skip and another generated repair, and they are not Employee Next. An optional Procedure may be absent. Retirement stops future generation and keeps history. Skip requires a reason and is not a completion. Late completion does not move the next scheduled date. Generation and the existing cron stay with the Preventive Maintenance owner.
 
-Notifications and Audit reconstruction still apply their own status rules.
+## Notifications
+
+Notifications still owns the thread, the recipients, the policy, and delivery. The Timeline does not store attention and does not send it.
+
+Key Point overdue intake and the later outbox decision both re-read the governing Key Point. The occurrence key is `key-point:{serviceDate}:{expectationId}`. The thread key stays the department, service date, stable key, and room. A same-department actual, including one stored on an earlier version, resolves that thread. Another department's actual does not. A deadline that moves out of the past ends the thread without completion. A later miss of the revised time can reopen it. An older queued event cannot undo the newer owner fact.
+
+Work Order overdue intake confirms the current repair through `projectWorkOrder` before it publishes. The occurrence key stays `work-order:{Repair.id}`. Completion resolves the overdue thread. Cancellation, postponement, and a cleared deadline end it. The current assignee is the recipient. The Preventive Maintenance obligation remains `pm:{occurrenceId}` and is not a second technician action.
+
+Coverage, assignment publication, evidence, intervention, and asset outage notices still follow their owner transitions. The Notification Center order and the staff assignment destination remain a later review. Audit still reconstructs expected versus actual from owner history.
