@@ -21,6 +21,7 @@ import {
   loadFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
+import { operationalReviewSpaceWhere } from "@/lib/operational-review/review-space-scope";
 import { enumerateServiceDateKeys } from "@/lib/operational-review/service-date-range";
 import { reconstructKeyPointHistory } from "@/lib/timeline/reconstruct-key-points";
 
@@ -134,7 +135,9 @@ export async function loadOperationalTimingAudit(
     }),
     Promise.resolve([] as never[]),
     client.unitSpace.findMany({
-      where: { unit: { facilityId: input.facilityId } },
+      where: input.locationId?.trim()
+        ? { ...operationalReviewSpaceWhere(input.facilityId, input.departmentId), id: input.locationId.trim() }
+        : { unit: { facilityId: input.facilityId } },
       select: { id: true, name: true },
     }),
     client.unit.findMany({
@@ -156,6 +159,11 @@ export async function loadOperationalTimingAudit(
 
   const cycles = cycleRows.map((row) => mapCycleRow(row));
   const spaceLabels = new Map(spaces.map((space) => [space.id, space.name]));
+  if (input.locationId?.trim() && !spaceLabels.has(input.locationId.trim())) return [];
+  const visibleSpaceIds = new Set((input.locationId?.trim() ? spaces : await client.unitSpace.findMany({
+    where: operationalReviewSpaceWhere(input.facilityId, input.departmentId),
+    select: { id: true },
+  })).map((space) => space.id));
   const unitLabels = new Map(units.map((unit) => [unit.id, unit.name]));
   const placeHistory: PlaceNameChangeFact[] = nameChanges.flatMap((row) => {
     if (row.placeKind !== "SPACE" && row.placeKind !== "UNIT") return [];
@@ -216,6 +224,7 @@ export async function loadOperationalTimingAudit(
       todayKey,
       nowLocalHhMm,
       serviceDateKeyOf: toServiceDateKey,
+      visibleSpaceIds,
     });
     for (const row of history) {
       if (legacyKeys.has(row.cycleStableKey)) continue;
@@ -225,6 +234,13 @@ export async function loadOperationalTimingAudit(
         keyPointStableKey: row.cycleStableKey,
         keyPointLabel: row.cycleLabel,
         cycleVersion: row.governingVersion,
+        actualVersion: row.actualVersion,
+        occurrenceKey: row.occurrenceKey,
+        evidenceLabel: row.deadlineUncertain ? "Deadline unavailable"
+          : row.actualLocal ? "Key Point actual"
+          : row.evidenceKind === "plan_only" ? "Plan only"
+          : row.pending ? "Pending"
+          : row.required ? "Not recorded" : "Not required",
         plannedLocal: row.plannedLocal,
         adjustedLocal: row.adjustedLocal,
         locationId: row.spaceId,
@@ -258,9 +274,14 @@ export async function loadOperationalTimingAudit(
     : days;
   return composeOperationalTimingAudit(scoped).map((row) => {
     const entered = row.recordedAt ? localHhMmFromInstant(new Date(row.recordedAt), timezone) : null;
+    const enteredDate = row.recordedAt
+      ? toServiceDateKey(getFacilityServiceDate(timezone, new Date(row.recordedAt)))
+      : null;
     return {
       ...row,
-      enteredLocal: entered && entered !== row.actual ? entered : null,
+      enteredLocal: entered && enteredDate && enteredDate !== row.serviceDate
+        ? enteredDate + " " + entered
+        : entered && entered !== row.actual ? entered : null,
     };
   });
 }

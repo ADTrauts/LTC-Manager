@@ -13,6 +13,8 @@ import { milestoneVarianceLabel } from "@/lib/operational-review/milestone-varia
 import { composeOperationalReviewDay } from "@/lib/operational-review/compose-operational-review-day";
 import { loadOperationalReviewDayFacts } from "@/lib/operational-review/load-operational-review-day-facts";
 import { loadOperationalReviewRange } from "@/lib/operational-review/load-operational-review-range";
+import { presentOperationalReviewRange } from "@/lib/operational-review/present-operational-review-range";
+import { planKeyTimeDayExpectations } from "@/lib/operational-cycles/plan-key-time-day-expectations";
 import { presentOperationalReviewDay } from "@/lib/operational-review/present-operational-review-day";
 import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
 import { reconstructKeyPointHistory } from "@/lib/timeline/reconstruct-key-points";
@@ -81,7 +83,7 @@ function read(rows: Row[]) {
   return { findMany, findFirst: first, findUnique: first };
 }
 
-function cycle(version = 4, departmentId = "d", stableKey = lunch, occurrenceTracking = "REQUIRED", grain: "LOCATION" | "DEPARTMENT" = "LOCATION") {
+function cycle(version = 4, departmentId = "d", stableKey = lunch, occurrenceTracking: "NONE" | "OPTIONAL" | "REQUIRED" = "REQUIRED", grain: "LOCATION" | "DEPARTMENT" = "LOCATION") {
   const old = version === 3;
   const key = `${departmentId}${version}${stableKey}`;
   const title = stableKey === lunch ? "Lunch" : stableKey === "department_ready" ? "Department ready" : "Second side";
@@ -93,15 +95,15 @@ function cycle(version = 4, departmentId = "d", stableKey = lunch, occurrenceTra
     version,
     label: `${title} v${version}`,
     description: null,
-    nodeKind: "KEY_TIME",
+    nodeKind: "KEY_TIME" as const,
     parentStableKey: null,
-    status: old ? "RETIRED" : "PUBLISHED",
+    status: old ? "RETIRED" as const : "PUBLISHED" as const,
     effectiveFrom: new Date(old ? "2026-12-01" : day),
     effectiveTo: old ? new Date(day) : null,
     displaySequence: version,
-    locationMode: "ALL_DEPARTMENT_UNITS",
+    locationMode: "ALL_DEPARTMENT_UNITS" as const,
     applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-    cycleType: "SERVICE",
+    cycleType: "SERVICE" as const,
     mealType: null,
     startLocal: null,
     endLocal: null,
@@ -209,13 +211,13 @@ function clientFor(cycles: Row[], expectations: Row[], actuals: Row[] = [], chan
   return client as unknown as PrismaClient;
 }
 
-async function review(client: PrismaClient, departmentId: string | null = "d") {
+async function review(client: PrismaClient, departmentId: string | null = "d", at = now, date = day, from = prior) {
   const facts = await loadOperationalReviewDayFacts({
     client,
     facilityId: "f",
     departmentId,
-    serviceDate: day,
-    now,
+    serviceDate: date,
+    now: at,
   });
   const model = composeOperationalReviewDay(facts);
   const view = presentOperationalReviewDay(model, { todayKey: facts.todayKey });
@@ -223,14 +225,16 @@ async function review(client: PrismaClient, departmentId: string | null = "d") {
     client,
     facilityId: "f",
     departmentId,
-    startServiceDate: prior,
-    endServiceDate: day,
-    now,
+    startServiceDate: from,
+    endServiceDate: date,
+    now: at,
   });
   assert.equal(range.ok, true);
   if (!range.ok) throw new Error("range");
   const count = (id: string) => view.summaryItems.find((item) => item.id === id)?.count ?? 0;
   return {
+    model,
+    range: range.model,
     items: model.milestones.items,
     shown: view.service.cycles.flatMap((cycle) => cycle.milestones),
     missing: count("service-missing"),
@@ -397,5 +401,197 @@ test("both 2026 New York clock changes keep a three-minute local variance", () =
       }),
       "3 min late",
     );
+  }
+});
+
+async function timing(client: PrismaClient, locationId: string | null = null, at = now) {
+  return loadOperationalTimingAudit(client, {
+    facilityId: "f", departmentId: "d", fromDateKey: day, toDateKey: day, locationId, now: at,
+  });
+}
+
+test("room Range excludes null-space misses and late actuals just like Day and timing", async () => {
+  const room = cycle();
+  const dept = cycle(4, "d", "department_ready", "REQUIRED", "DEPARTMENT");
+  for (const done of [false, true]) {
+    const client = clientFor([room, dept], [expectation(room), expectation(dept)], [
+      actual(room, "12:00"), ...(done ? [actual(dept, "12:03", "17:06", null, null)] : []),
+    ]);
+    const result = await review(client);
+    const id = done ? "service-late" : "service-missing";
+    assert.equal(presentOperationalReviewRange(result.range).summaryItems.find(item => item.id === id)?.count, 1);
+    assert.equal(presentOperationalReviewDay(result.model, { spaceId: "2C" }).summaryItems.some(item => item.id === id), false);
+    assert.deepEqual((await timing(client, "2C")).map(row => row.locationId), ["2C"]);
+    assert.equal(presentOperationalReviewRange(result.range, { spaceId: "2C" }).summaryItems.some(item => item.id === id), false);
+  }
+});
+
+test("room filters cannot recover a room excluded from the authorized space list", async () => {
+  const room = cycle();
+  const client = clientFor([room], [expectation(room)], [actual(room)]);
+  const rooms = read([{ id: "2C", name: "Renamed 2C", unitId: "u", isActive: true }]);
+  Object.assign(client.unitSpace, { findMany: (q: { where: Row }) =>
+    q.where.responsibilities ? Promise.resolve([]) : rooms.findMany(q) });
+  const result = await review(client);
+  const opts = { spaceId: "2C" };
+  const late = (view: {summaryItems: {id: string}[]}) => view.summaryItems.some(item => item.id === "service-late");
+  assert.deepEqual([late(presentOperationalReviewDay(result.model, opts)),
+    late(presentOperationalReviewRange(result.range, opts)), (await timing(client, "2C")).length], [false, false, 0]);
+});
+
+test("one canonical Lunch start replaces only its matching legacy milestone", async () => {
+  const point = cycle();
+  const period = { ...cycle(4, "d", "lunch"), nodeKind: "PERIOD", mealType: "LUNCH",
+    label: "Lunch", keyTimeGroups: [], expectedMilestones: ["READY", "SERVICE_STARTED"], startLocal: "11:30", endLocal: "13:00" };
+  const client = clientFor([period, point], [expectation(point)], [actual(point, "12:00")]);
+  const result = await review(client);
+  assert.equal((await timing(client)).length, 2);
+  assert.deepEqual([result.missing, result.totals.serviceExpected, result.totals.serviceNotRecorded], [1, 2, 1]);
+  assert.deepEqual(result.items.map(row => row.kind).sort(), ["KEY_TIME", "SERVERY_READY"]);
+  const sibling = { ...period, id: "other-lunch", departmentId: "e" };
+  const facility = await review(clientFor([sibling, point], [expectation(point)], [actual(point, "12:00")]), null);
+  assert.equal(facility.totals.serviceExpected, 3);
+});
+
+test("department-wide timing with a real actual needs no artificial room expectation", async () => {
+  const point = cycle(4, "d", "department_ready", "REQUIRED", "DEPARTMENT");
+  const definition = mapCycleRow(point);
+  assert.deepEqual(planKeyTimeDayExpectations({ cycles: [definition] }), []);
+  const client = clientFor([point], [], [actual(point, "12:03", "17:06", null, null)]);
+  const result = await review(client);
+  assert.equal(result.items[0]?.occurrenceKey, null);
+  assert.deepEqual(await timing(client, "2C"), []);
+  const [row] = await timing(client);
+  assert.deepEqual([row?.plannedLocal, row?.actual, result.shown[0]?.varianceLabel,
+    result.totals.serviceRecorded, result.totals.serviceLate], ["12:00", "12:03", "3 min late", 1, 1]);
+});
+
+test("a second stored room anchor cannot count a department actual twice", async () => {
+  const point = cycle(4, "d", "department_ready", "REQUIRED", "DEPARTMENT");
+  const anchor = expectation(point);
+  const client = clientFor([point], [anchor, { ...anchor, id: "two", spaceId: "2D" }],
+    [actual(point, "12:03", "17:06", null, null)]);
+  const result = await review(client);
+  assert.deepEqual([(await timing(client)).length, result.shown.length, result.totals.serviceRecorded], [1, 1, 1]);
+});
+
+test("an explicit correction wins tied timestamps whichever row was read first", async () => {
+  const point = cycle();
+  const original = actual(point);
+  const correction = { ...actual(point, "12:00", "17:06", original.id), id: "correction" };
+  for (const rows of [[original, correction], [correction, original]]) {
+    const client = clientFor([point], [expectation(point)], rows);
+    const result = await review(client);
+    assert.deepEqual([(await timing(client))[0]?.actual, result.late, result.totals.serviceLate], ["12:00", 0, 0]);
+  }
+});
+
+test("next-day entry retains its date even when the local hour and minute match", async () => {
+  const point = cycle();
+  const client = clientFor([point], [expectation(point)], [{ ...actual(point), recordedAt: stamp("17:03", "2026-12-15") }]);
+  const result = await review(client);
+  assert.equal(result.shown[0]?.varianceLabel, "3 min late");
+  assert.match(result.shown[0]?.enteredTimeLabel ?? "", /15/);
+  assert.match((await timing(client))[0]?.enteredLocal ?? "", /15/);
+  const control = clientFor([point], [expectation(point)], [actual(point, "12:03", "17:03")]);
+  assert.equal((await timing(control))[0]?.enteredLocal, null);
+});
+
+for (const [date, from, timezone, due, minute, recorded, label] of [
+  [day, prior, "Pacific/Auckland", "12:00", "12:03", "2026-12-13T23:06Z", "3 min late"],
+  ["2026-03-08", "2026-03-07", zone, "02:30", "03:02", "2026-03-08T07:06Z", "32 min late"],
+  ["2026-11-01", "2026-10-31", zone, "01:59", "02:02", "2026-11-01T07:06Z", "3 min late"],
+] as const) {
+  test("Day and Range use the owner's facility minutes for " + timezone + " " + date, async () => {
+    const point = { ...cycle(), effectiveFrom: new Date(date) };
+    point.keyTimeGroups[0]!.dueLocal = due;
+    const client = clientFor([point], [expectation(point, null, date)], [
+      { ...actual(point, minute), serviceDate: new Date(date), recordedAt: new Date(recorded) },
+    ]);
+    Object.assign(client.facility, read([{ id: "f", displayName: "Fixture", timezone }]));
+    const result = await review(client, "d", now, date, from);
+    assert.deepEqual([result.shown[0]?.varianceLabel, result.late, result.totals.serviceLate], [label, 1, 1]);
+  });
+}
+
+test("today's plan-only row carries the adjustment without manufacturing a miss", async () => {
+  const point = cycle();
+  const at = stamp("17:08");
+  const client = clientFor([point], [], [], [
+    { ...identity(point), recordedAt: stamp("16:00"), adjustedDueLocal: "14:30" },
+  ]);
+  const result = await review(client, "d", at);
+  const [row] = await timing(client, null, at);
+  assert.deepEqual([row?.adjustedLocal, result.items[0]?.occurrenceKey, result.items[0]?.expectedTimeLocal,
+    result.missing, result.totals.serviceNotRecorded], ["14:30", null, "14:30", 0, 0]);
+});
+
+test("the due minute is still available, the following minute is overdue", async () => {
+  const point = cycle();
+  const client = clientFor([point], [expectation(point)]);
+  const results = [];
+  for (const clock of ["16:59", "17:00", "17:01"]) {
+    const result = await review(client, "d", stamp(clock));
+    results.push([result.missing, result.totals.serviceNotRecorded]);
+  }
+  assert.deepEqual(results, [[0, 0], [0, 0], [1, 1]]);
+});
+
+for (const source of [
+  "operationalCycleTimingAdjustment", "operationalCycleKeyPointActual", "operationalCycleKeyTimeDayExpectation",
+] as const) {
+  test("an unavailable " + source + " keeps unrelated domains and cannot create a miss", async () => {
+    const point = cycle();
+    const client = clientFor([point], [expectation(point)], [actual(point)]);
+    Object.assign(client[source], { findMany: async () => { throw new Error("fixture read failed"); } });
+    const result = await review(client);
+    assert.equal(result.model.milestones.availability.status, "unavailable");
+    assert.equal(result.model.coverage.availability.status, "evaluated");
+    assert.equal(result.totals.serviceUnavailableDays, 2);
+    assert.equal(result.totals.serviceNotRecorded, 0);
+    assert.equal(result.totals.serviceLate, 0);
+    assert.equal(result.missing, 0);
+  });
+}
+
+test("a superseded room keeps authorized evidence without completing its successor's room", async () => {
+  const earlier = cycle(3);
+  const current = cycle();
+  current.keyTimeGroups[0]!.rooms = [{ spaceId: "2D" }];
+  const client = clientFor([earlier, current], [
+    expectation(earlier), { ...expectation(current), spaceId: "2D" },
+  ], [actual(earlier)]);
+  Object.assign(client.unitSpace, read([
+    { id: "2C", name: "Renamed 2C", unitId: "u", isActive: true },
+    { id: "2D", name: "Other", unitId: "u", isActive: true },
+  ]));
+  const result = await review(client);
+  assert.equal(result.missing, 1);
+  assert.deepEqual(result.items.filter(row => row.required).map(row => row.spaceId), ["2D"]);
+  const old = result.items.find(row => row.spaceId === "2C");
+  assert.equal(old?.actualOccurredAt, stamp("17:03").toISOString());
+  assert.equal(old?.occurrenceKey, null);
+  assert.deepEqual((await timing(client, "2C")).map(row => [row.plannedLocal, row.actual]), [[null, "12:03"]]);
+});
+
+test("conflicting latest adjustments preserve the actual without guessing the variance", async () => {
+  const point = cycle();
+  const move = { ...identity(point), id: "move", adjustedDueLocal: "12:30", recordedAt: stamp("16:45") };
+  const restore = { ...move, id: "restore", adjustedDueLocal: "12:00" };
+  for (const rows of [[move, restore], [restore, move]]) {
+    const client = clientFor([point], [expectation(point, "12:00")], [actual(point)], rows);
+    const result = await review(client);
+    const [row] = await timing(client);
+    assert.deepEqual([result.shown[0]?.actualTimeLabel, result.shown[0]?.varianceLabel, row?.actual,
+      result.totals.serviceRecorded, result.totals.serviceLate], ["12:03 PM", null, "12:03", 1, 0]);
+    const dayView = presentOperationalReviewDay(result.model);
+    const rangeView = presentOperationalReviewRange(result.range);
+    assert.ok(dayView.unavailableDomains.some(item => /deadline/i.test(item.label)));
+    assert.ok(rangeView.unavailableItems.some(item => /deadline/i.test(item.label)));
+    const newer = { ...restore, id: "new", recordedAt: stamp("16:46") };
+    const clear = await review(clientFor([point], [expectation(point)], [actual(point)], [...rows, newer]));
+    assert.equal(clear.shown[0]?.varianceLabel, "3 min late");
+    const latest = { ...expectation(point, "12:30"), adjustedAt: stamp("16:47") };
+    assert.equal((await review(clientFor([point], [latest], [actual(point)], rows))).shown[0]?.varianceLabel, "27 min early");
   }
 });

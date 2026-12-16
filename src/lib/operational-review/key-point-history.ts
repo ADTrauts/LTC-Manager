@@ -32,6 +32,7 @@ export function reconstructReviewKeyPoints(input: {
   timeZone: string;
   todayKey: string;
   now: Date;
+  visibleSpaceIds?: ReadonlySet<string>;
 }): ReviewKeyTimeActual[] {
   return reconstructKeyPointHistory({
     cycles: input.cycles,
@@ -44,6 +45,7 @@ export function reconstructReviewKeyPoints(input: {
     todayKey: input.todayKey,
     nowLocalHhMm: localHhMmFromInstant(input.now, input.timeZone),
     serviceDateKeyOf: toServiceDateKey,
+    visibleSpaceIds: input.visibleSpaceIds,
   }).map((row) => ({
     spaceId: row.spaceId,
     cycleId: row.cycleId,
@@ -55,6 +57,9 @@ export function reconstructReviewKeyPoints(input: {
     adjustedDueLocal: row.adjustedLocal,
     completedAt: row.recordedAt,
     occurredAt: row.occurredAt,
+    actualLocal: row.actualLocal,
+    pending: row.pending,
+    deadlineUncertain: row.deadlineUncertain,
     recordedAt: row.recordedAt,
     required: row.required,
     occurrenceKey: row.occurrenceKey,

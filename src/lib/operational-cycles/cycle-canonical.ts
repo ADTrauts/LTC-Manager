@@ -323,11 +323,19 @@ export type KeyPointOccurrenceSource = {
 };
 
 /** Latest append in one grain. Corrections stay in the lineage; they do not replace it. */
-export function currentKeyPointActual<T extends { recordedAt: Date }>(
+export function currentKeyPointActual<T extends { recordedAt: Date; id?: string; correctsActualId?: string | null }>(
   rows: readonly T[],
 ): T | null {
   if (rows.length === 0) return null;
-  return [...rows].sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime()).at(-1) ?? null;
+  const latest = rows.reduce((at, row) => Math.max(at, row.recordedAt.getTime()), -Infinity);
+  const tied = rows.filter((row) => row.recordedAt.getTime() === latest);
+  if (tied.length === 1) return tied[0]!;
+  // A correction and its predecessor can have the same database timestamp.
+  // Only the terminal append is current, regardless of input order.
+  const superseded = new Set(tied.flatMap((row) => row.correctsActualId ? [row.correctsActualId] : []));
+  const terminal = tied.filter((row) => !row.id || !superseded.has(row.id));
+  return (terminal.length ? terminal : tied)
+    .sort((a, b) => (a.id ?? "").localeCompare(b.id ?? "")).at(-1) ?? null;
 }
 
 /**

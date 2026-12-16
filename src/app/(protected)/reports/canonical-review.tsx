@@ -102,7 +102,7 @@ export function CanonicalReview({
   todayKey,
   definition = "",
   auditSlots = null,
-  timingRows = null,
+  timingRows: timingResult = null,
   departmentId = "",
   showLegacyReport = true,
 }: {
@@ -111,17 +111,18 @@ export function CanonicalReview({
   todayKey: string;
   definition?: string;
   auditSlots?: readonly AuditRecordSlot[] | null;
-  timingRows?: readonly TimingAuditRow[] | null;
+  timingRows?: readonly TimingAuditRow[] | "unavailable" | null;
   departmentId?: string | null;
   showLegacyReport?: boolean;
 }) {
+  const timingRows = timingResult === "unavailable" ? null : timingResult;
   const subtitle = presentation.isToday
     ? `${presentation.serviceDateLabel}. This is Audit / Reports for the current service day — live work continues in Run.`
     : `${presentation.serviceDateLabel}. What was supposed to happen, what actually happened, and where the operation differed.`;
 
   const serviceRows = presentation.service.cycles.flatMap((cycle) =>
     cycle.milestones.map((milestone, index) => ({
-      key: `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
+      key: milestone.occurrenceKey ?? `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
       cycleLabel: cycle.periodLabel ? `${cycle.label} (${cycle.periodLabel})` : cycle.label,
       milestone,
     })),
@@ -365,6 +366,9 @@ export function CanonicalReview({
         </ReviewCard>
       </section>
 
+      {timingResult === "unavailable" ? (
+        <p role="status" className="text-sm text-amber-800">Operational timing details are unavailable.</p>
+      ) : null}
       {timingRows && timingRows.length > 0 ? (
         <TimingAuditPanel rows={timingRows} />
       ) : (
@@ -408,7 +412,11 @@ export function CanonicalReview({
                     }
                   >
                     {row.milestone.varianceLabel ??
-                      (row.milestone.actualTimeLabel
+                      (row.milestone.planOnly
+                        ? "Plan only"
+                        : row.milestone.pending
+                        ? "Pending"
+                        : row.milestone.actualTimeLabel
                         ? "Recorded"
                         : row.milestone.required
                           ? "Not recorded"

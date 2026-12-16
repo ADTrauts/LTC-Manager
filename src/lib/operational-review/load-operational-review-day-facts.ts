@@ -89,6 +89,14 @@ export async function loadOperationalReviewDayFacts(input: {
   }
 
   const departmentIds = departments.map((row) => row.id);
+  const visibleSpaceIds = new Set(spaces.map((row) => row.id));
+  // Failure of any required source invalidates the timing batch. Never infer
+  // missed service from the other two reads. Preserve unrelated report domains.
+  let timingUnavailable = false;
+  function timingReadFailed(): never[] {
+    timingUnavailable = true;
+    return [];
+  }
 
   const [
     attachments,
@@ -248,7 +256,7 @@ export async function loadOperationalReviewDayFacts(input: {
             adjustedDueLocal: true,
             adjustedAt: true,
           },
-        }),
+        }).catch(timingReadFailed),
     departmentIds.length === 0
       ? Promise.resolve([])
       : input.client.operationalCycleKeyPointActual.findMany({
@@ -270,7 +278,7 @@ export async function loadOperationalReviewDayFacts(input: {
             correctsActualId: true,
           },
           orderBy: { recordedAt: "asc" },
-        }),
+        }).catch(timingReadFailed),
     departmentIds.length === 0
       ? Promise.resolve([])
       : input.client.operationalCycleTimingAdjustment.findMany({
@@ -286,7 +294,7 @@ export async function loadOperationalReviewDayFacts(input: {
             adjustedDueLocal: true,
             recordedAt: true,
           },
-        }),
+        }).catch(timingReadFailed),
     input.client.assetIssue.findMany({
       where: {
         facilityId: input.facilityId,
@@ -561,9 +569,10 @@ export async function loadOperationalReviewDayFacts(input: {
     ),
     publishedCyclesForLogs,
     serveryMilestoneActuals,
-    keyPointHistory: "reconstructed",
-    keyTimeActuals: departmentIds.flatMap((departmentId) =>
+    keyPointHistory: timingUnavailable ? "unavailable" : "reconstructed",
+    keyTimeActuals: timingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
       reconstructReviewKeyPoints({
+        visibleSpaceIds,
         cycles: cycleRows.filter((cycle) => cycle.departmentId === departmentId),
         expectations: keyTimes,
         actuals: keyPointActuals,

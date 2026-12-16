@@ -67,6 +67,13 @@ function toMinutes(localHhMm: string): number | null {
   return Number(h) * 60 + Number(m);
 }
 
+/** Key Point variance is measured on the owner's facility clock. */
+export function keyPointVarianceMinutes(expected: string, actual: string): number | null {
+  const due = toMinutes(expected);
+  const occurred = toMinutes(actual);
+  return due == null || occurred == null ? null : occurred - due;
+}
+
 export function localHhMmFromInstant(date: Date, timeZone: string): string {
   const parts = getFacilityLocalParts(date, timeZone);
   return `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
@@ -141,13 +148,11 @@ export function describeKeyTimeStatus(input: {
   const adjustedClock = input.adjustedDueLocal ? formatClock12(input.adjustedDueLocal) : null;
 
   if (input.actualDueLocal) {
-    const expectedMin = toMinutes(expected);
-    const actualMin = toMinutes(input.actualDueLocal);
+    const delta = keyPointVarianceMinutes(expected, input.actualDueLocal);
     const actualClock = formatClock12(input.actualDueLocal);
-    if (expectedMin == null || actualMin == null || !actualClock) {
+    if (delta == null || !actualClock) {
       return { key: "completed_on_time", label: `Completed ${actualClock ?? ""}`.trim() };
     }
-    const delta = actualMin - expectedMin;
     if (delta > 0) {
       return {
         key: "completed_late",

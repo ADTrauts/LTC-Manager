@@ -71,18 +71,16 @@ async function loadTimingAudit(input: {
   departmentId: string | null;
   fromDateKey: string;
   toDateKey: string;
-    locationId: string | null;
-    now: Date;
-  }): Promise<TimingAuditRow[] | null> {
+  locationId: string | null;
+  now: Date;
+}): Promise<TimingAuditRow[] | "unavailable" | null> {
   if (!input.departmentId) return null;
   const departmentId = input.departmentId;
   try {
     return await loadOperationalTimingAudit(prisma, { ...input, departmentId });
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2021") {
-      return null;
-    }
-    throw error;
+  } catch {
+    // The authorized detail lookup failed. Keep independently verified summaries.
+    return "unavailable";
   }
 }
 

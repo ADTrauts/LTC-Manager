@@ -80,7 +80,10 @@ export type ReconstructedKeyPoint = {
   recordedAt: Date | null;
   occurredAt: Date | null;
   evidenceKind: KeyPointEvidenceKind;
-  /** A required miss. Informational markers and actual-only evidence are not. */
+  /** An established point may still be upcoming or due this minute. */
+  pending?: boolean;
+  deadlineUncertain?: boolean;
+  /** Count a required obligation separately from its missing/late status. */
   required: boolean;
 };
 
@@ -112,7 +115,7 @@ function trackingOf(cycle: OperationalCycleDefinition, explicit?: KeyPointTracki
 }
 
 function requiredObligation(tracking: KeyPointTracking, evidenceKind: KeyPointEvidenceKind): boolean {
-  return evidenceKind !== "actual_only" && tracking === "REQUIRED";
+  return evidenceKind === "obligation" && tracking === "REQUIRED";
 }
 
 /**
@@ -123,8 +126,12 @@ function winningDue(
   configuredDueLocal: string,
   expectationAdjustedDueLocal: string | null,
   expectationAdjustedAt: Date | null,
-  adjustment: { dueLocal: string; at: Date } | undefined,
-): { dueLocal: string; adjustedDueLocal: string | null; adjustedAt: Date | null } {
+  adjustment: DueAdjustment | undefined,
+): { dueLocal: string; adjustedDueLocal: string | null; adjustedAt: Date | null; uncertain: boolean } {
+  const uncertain = Boolean(adjustment?.conflict && (
+    !expectationAdjustedDueLocal || !expectationAdjustedAt ||
+    adjustment.at.getTime() >= expectationAdjustedAt.getTime()
+  ));
   const effective = effectiveKeyPointDueLocal({
     configuredDueLocal,
     expectationAdjustedDueLocal,
@@ -138,18 +145,30 @@ function winningDue(
   const dueLocal = effective ?? configuredDueLocal;
   return {
     dueLocal,
-    adjustedDueLocal: dueLocal !== configuredDueLocal ? dueLocal : null,
+    uncertain,
+    adjustedDueLocal: !uncertain && dueLocal !== configuredDueLocal ? dueLocal : null,
     adjustedAt: cycleWins ? (adjustment?.at ?? null) : expectationAdjustedAt,
   };
 }
 
+type DueAdjustment = { dueLocal: string; at: Date; conflict?: boolean };
+
 function latestAdjustments(
   adjustments: readonly KeyPointHistoryAdjustment[],
-): Map<string, { dueLocal: string; at: Date }> {
-  const latest = new Map<string, { dueLocal: string; at: Date }>();
+): Map<string, DueAdjustment> {
+  const latest = new Map<string, DueAdjustment>();
   const ordered = [...adjustments].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime());
   for (const row of ordered) {
-    if (!row.adjustedDueLocal || latest.has(row.cycleId)) continue;
+    if (!row.adjustedDueLocal) continue;
+    const winner = latest.get(row.cycleId);
+    if (winner) {
+      // No append sequence is stored. Equal instants with different minutes
+      // cannot establish a deadline by database order.
+      if (winner.at.getTime() === row.recordedAt.getTime() && winner.dueLocal !== row.adjustedDueLocal) {
+        winner.conflict = true;
+      }
+      continue;
+    }
     latest.set(row.cycleId, { dueLocal: row.adjustedDueLocal, at: row.recordedAt });
   }
   return latest;
@@ -180,6 +199,8 @@ export function reconstructKeyPointHistory(input: {
   todayKey: string;
   nowLocalHhMm: string;
   serviceDateKeyOf?: (value: Date) => string;
+  /** Verified report rooms for evidence from an earlier effective version. */
+  visibleSpaceIds?: ReadonlySet<string>;
 }): ReconstructedKeyPoint[] {
   const dateKeyOf = input.serviceDateKeyOf ?? ((value: Date) => value.toISOString().slice(0, 10));
   const sameDate = (value: Date | undefined) => onServiceDate(value, input.serviceDate, dateKeyOf);
@@ -209,6 +230,7 @@ export function reconstructKeyPointHistory(input: {
   }
 
   const timings: KeyTimeDayTiming[] = [];
+  const uncertainIds = new Set<string>();
   for (const expectation of expectations) {
     const cycle = cycleById.get(expectation.cycleId);
     if (!cycle) continue;
@@ -219,6 +241,7 @@ export function reconstructKeyPointHistory(input: {
       adjustments.get(expectation.cycleId),
     );
     const grain = grainOf(cycle);
+    if (due.uncertain) uncertainIds.add(expectation.id);
     const placeId = grain === "DEPARTMENT" ? null : expectation.spaceId;
     const actual = currentKeyPointActual(
       actualsByGrain.get(historyGrain(input.departmentId, expectation.cycleStableKey, grain, placeId)) ?? [],
@@ -250,11 +273,18 @@ export function reconstructKeyPointHistory(input: {
     serviceDate: input.serviceDate,
     catalog: "authoritative",
   });
-  for (const timing of timings) {
+  // Old fixtures may have anchored a department checkpoint to one or more rooms.
+  // Only one such anchor can represent the department's single due group.
+  const anchored = new Set<string>();
+  for (const timing of [...timings].sort((a, b) =>
+    (b.adjustedAt?.getTime() ?? 0) - (a.adjustedAt?.getTime() ?? 0) ||
+    a.expectationId.localeCompare(b.expectationId)
+  )) {
     const cycle = cycleById.get(timing.cycleId);
     if (!cycle || grainOf(cycle) !== "DEPARTMENT") continue;
     const group = cycle.keyTimeGroups.find((item) => item.id === timing.keyTimeGroupId);
-    if (!group) continue;
+    if (!group || anchored.has(cycle.id)) continue;
+    anchored.add(cycle.id);
     selected.push(timing);
   }
 
@@ -278,7 +308,8 @@ export function reconstructKeyPointHistory(input: {
       departmentId: input.departmentId,
       cycleStatus: cycle.status,
     });
-    const effectiveLocal = entry?.timing.effectiveLocal ?? timing.expectedToday;
+    const deadlineUncertain = uncertainIds.has(timing.expectationId);
+    const effectiveLocal = deadlineUncertain ? null : entry?.timing.effectiveLocal ?? timing.expectedToday;
     const actualLocal = actual?.actualLocal ?? null;
     rows.push({
       expectationId: timing.expectationId,
@@ -308,6 +339,9 @@ export function reconstructKeyPointHistory(input: {
         : null,
       evidenceKind: "obligation",
       required: requiredObligation(tracking, "obligation"),
+      deadlineUncertain,
+      pending: tracking === "REQUIRED" && !actual &&
+        (deadlineUncertain ? input.serviceDate >= input.todayKey : entry?.ownerStatus !== "overdue"),
     });
   }
 
@@ -319,14 +353,27 @@ export function reconstructKeyPointHistory(input: {
     if (!cycle) continue;
     const grain = grainOf(cycle);
     const placeId = grain === "DEPARTMENT" ? null : actual.spaceId;
-    if (grain === "LOCATION" && (!placeId || !cycle.keyTimeGroups.some((item) => item.spaceIds.includes(placeId)))) {
-      continue;
+    if (grain === "LOCATION" && !cycle.keyTimeGroups.some((item) => placeId && item.spaceIds.includes(placeId))) {
+      // A superseded room can retain its evidence, never a new obligation.
+      if (!placeId || !input.visibleSpaceIds?.has(placeId)) continue;
+      const source = input.cycles.find((item) =>
+        item.id === actual.cycleId && item.stableKey === actual.cycleStableKey &&
+        item.version === actual.cycleVersion && grainOf(item) === "LOCATION"
+      );
+      if (!source?.keyTimeGroups.some((item) => item.spaceIds.includes(placeId))) continue;
     }
     if (grain === "DEPARTMENT" && actual.spaceId) continue;
     const evidenceKey = historyGrain(input.departmentId, cycle.stableKey, grain, placeId);
     if (covered.has(evidenceKey)) continue;
     covered.add(evidenceKey);
     const tracking = trackingOf(cycle);
+    // Department points have one dated definition and a null-space actual.
+    // The room expectation planner produces no row for this grain.
+    const departmentGroup = grain === "DEPARTMENT" && cycle.keyTimeGroups.length === 1
+      ? cycle.keyTimeGroups[0] : null;
+    const due = departmentGroup
+      ? winningDue(departmentGroup.dueLocal, null, null, adjustments.get(cycle.id))
+      : null;
     rows.push({
       expectationId: null,
       occurrenceKey: null,
@@ -338,18 +385,19 @@ export function reconstructKeyPointHistory(input: {
       actualVersion: actual.cycleVersion,
       cycleLabel: cycle.label,
       cycleStatus: cycle.status,
-      keyTimeGroupId: null,
+      keyTimeGroupId: departmentGroup?.id ?? null,
       spaceId: placeId,
       keyPointGrain: grain,
       occurrenceTracking: tracking,
-      plannedLocal: null,
-      adjustedLocal: null,
-      effectiveLocal: null,
+      plannedLocal: departmentGroup?.dueLocal ?? null,
+      adjustedLocal: due?.adjustedDueLocal ?? null,
+      deadlineUncertain: due?.uncertain,
+      effectiveLocal: due?.uncertain ? null : due?.dueLocal ?? null,
       actualLocal: actual.actualLocal,
       recordedAt: actual.recordedAt,
       occurredAt: parseFacilityLocalScheduledStartOnDate(actual.actualLocal, input.serviceDate, input.timeZone),
-      evidenceKind: "actual_only",
-      required: false,
+      evidenceKind: due ? "obligation" : "actual_only",
+      required: Boolean(due) && tracking === "REQUIRED",
     });
   }
 
@@ -373,6 +421,7 @@ export function reconstructKeyPointHistory(input: {
           spaceId: null,
           groupId: group.id ?? null,
           dueLocal: group.dueLocal,
+          adjustment: adjustments.get(cycle.id),
         }),
       );
       continue;
@@ -391,6 +440,7 @@ export function reconstructKeyPointHistory(input: {
             spaceId,
             groupId: group.id ?? null,
             dueLocal: group.dueLocal,
+            adjustment: adjustments.get(cycle.id),
           }),
         );
       }
@@ -408,7 +458,9 @@ function planOnly(input: {
   spaceId: string | null;
   groupId: string | null;
   dueLocal: string;
+  adjustment?: DueAdjustment;
 }): ReconstructedKeyPoint {
+  const due = winningDue(input.dueLocal, null, null, input.adjustment);
   return {
     expectationId: null,
     occurrenceKey: null,
@@ -425,8 +477,9 @@ function planOnly(input: {
     keyPointGrain: input.grain,
     occurrenceTracking: input.tracking,
     plannedLocal: input.dueLocal,
-    adjustedLocal: null,
-    effectiveLocal: input.dueLocal,
+    adjustedLocal: due.adjustedDueLocal,
+    deadlineUncertain: due.uncertain,
+    effectiveLocal: due.uncertain ? null : due.dueLocal,
     actualLocal: null,
     recordedAt: null,
     occurredAt: null,

@@ -12,9 +12,12 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
 import { loadOperationalTimingAudit } from "@/lib/audit/load-timing-audit";
+import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
+import { planKeyTimeDayExpectations } from "@/lib/operational-cycles/plan-key-time-day-expectations";
 import { loadOperationalReviewDay } from "@/lib/operational-review/load-operational-review-day";
 import { loadOperationalReviewRange } from "@/lib/operational-review/load-operational-review-range";
 import { presentOperationalReviewDay } from "@/lib/operational-review/present-operational-review-day";
+import { presentOperationalReviewRange } from "@/lib/operational-review/present-operational-review-range";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 
 const DAY = "2026-12-14";
@@ -654,6 +657,285 @@ test(
       }
     } finally {
       for (const facilityId of facilityIds) await removeFacility(facilityId);
+      await db.$disconnect();
+    }
+  },
+);
+
+test(
+  "a department point, a moved room, a tied correction, and legacy Ready stay one result each",
+  { skip },
+  async () => {
+    sameDisposableTarget();
+    const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const suffix = randomBytes(4).toString("hex");
+    const date = (key: string) => new Date(`${key}T00:00:00.000Z`);
+    let facilityId = "";
+    let organizationId = "";
+    try {
+      const organization = await db.organization.create({
+        data: { name: `TL-02F Scope ${suffix}`, organizationType: "LONG_TERM_CARE" },
+        select: { id: true },
+      });
+      organizationId = organization.id;
+      const facility = await db.facility.create({
+        data: { organizationId, displayName: `TL-02F Scope ${suffix}`, timezone: "America/New_York", onboardingCompletedAt: NOW },
+        select: { id: true },
+      });
+      facilityId = facility.id;
+      const department = await db.department.create({
+        data: { facilityId, key: "DIETARY", name: "Food and Nutrition", isActive: true },
+        select: { id: true },
+      });
+      const unit = await db.unit.create({
+        data: { facilityId, name: "Neighborhood", unitType: "RESIDENT_AREA" },
+        select: { id: true },
+      });
+      const roomC = await db.unitSpace.create({
+        data: { facilityId, unitId: unit.id, name: "2C", spaceType: "PATIENT_ROOM" },
+        select: { id: true },
+      });
+      const roomD = await db.unitSpace.create({
+        data: { facilityId, unitId: unit.id, name: "2D", spaceType: "PATIENT_ROOM" },
+        select: { id: true },
+      });
+      await db.unitSpaceResponsibility.createMany({
+        data: [roomC, roomD].map((room) => ({ spaceId: room.id, departmentId: department.id })),
+      });
+
+      async function cycle(input: {
+        stableKey: string;
+        label: string;
+        version: number;
+        status: "PUBLISHED" | "RETIRED";
+        grain: "DEPARTMENT" | "LOCATION";
+        nodeKind?: "KEY_TIME" | "PERIOD";
+        dueLocal?: string;
+        spaceIds?: string[];
+        milestones?: Array<"READY" | "SERVICE_STARTED">;
+        mealType?: "LUNCH";
+      }) {
+        const row = await db.departmentOperationalCycle.create({
+          data: {
+            facilityId,
+            departmentId: department.id,
+            stableKey: input.stableKey,
+            version: input.version,
+            label: input.label,
+            cycleType: "SERVICE",
+            nodeKind: input.nodeKind ?? "KEY_TIME",
+            occurrenceTracking: "REQUIRED",
+            keyPointGrain: input.grain,
+            mealType: input.mealType ?? null,
+            startLocal: input.nodeKind === "PERIOD" ? "11:30" : null,
+            endLocal: input.nodeKind === "PERIOD" ? "13:00" : null,
+            applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+            effectiveFrom: date("2026-12-01"),
+            effectiveTo: input.status === "RETIRED" ? date(DAY) : null,
+            status: input.status,
+            publishedAt: NOW,
+            retiredAt: input.status === "RETIRED" ? NOW : null,
+            locationMode: "ALL_DEPARTMENT_UNITS",
+            expectedMilestones: input.milestones ?? [],
+          },
+          select: { id: true },
+        });
+        if (input.dueLocal) {
+          await db.departmentOperationalCycleKeyTimeGroup.create({
+            data: {
+              cycleId: row.id,
+              dueLocal: input.dueLocal,
+              ...(input.spaceIds && input.spaceIds.length > 0
+                ? { rooms: { create: input.spaceIds.map((spaceId) => ({ cycleId: row.id, spaceId })) } }
+                : {}),
+            },
+          });
+        }
+        return row.id;
+      }
+
+      const departmentPoint = await cycle({
+        stableKey: "department_ready",
+        label: "Department ready",
+        version: 1,
+        status: "PUBLISHED",
+        grain: "DEPARTMENT",
+        dueLocal: "12:00",
+      });
+      const published = await loadPublishedCyclesForDate(facilityId, department.id, DAY, db, { includeKeyTimes: true });
+      assert.deepEqual(planKeyTimeDayExpectations({ cycles: published.filter((row) => row.id === departmentPoint) }), []);
+      await db.operationalCycleKeyPointActual.create({
+        data: {
+          facilityId,
+          departmentId: department.id,
+          serviceDate: date(DAY),
+          cycleId: departmentPoint,
+          cycleStableKey: "department_ready",
+          cycleVersion: 1,
+          spaceId: null,
+          actualLocal: "12:03",
+          recordedAt: new Date("2026-12-14T17:06:00.000Z"),
+        },
+      });
+
+      const earlier = await cycle({
+        stableKey: "lunch_service_started",
+        label: "Lunch",
+        version: 3,
+        status: "RETIRED",
+        grain: "LOCATION",
+        dueLocal: "12:00",
+        spaceIds: [roomC.id],
+      });
+      const moved = await cycle({
+        stableKey: "lunch_service_started",
+        label: "Lunch",
+        version: 4,
+        status: "PUBLISHED",
+        grain: "LOCATION",
+        dueLocal: "12:00",
+        spaceIds: [roomD.id],
+      });
+      const movedGroup = await db.departmentOperationalCycleKeyTimeGroup.findFirstOrThrow({
+        where: { cycleId: moved },
+        select: { id: true },
+      });
+      const earlierGroup = await db.departmentOperationalCycleKeyTimeGroup.findFirstOrThrow({
+        where: { cycleId: earlier },
+        select: { id: true },
+      });
+      await db.operationalCycleKeyTimeDayExpectation.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: earlier,
+          cycleStableKey: "lunch_service_started", cycleVersion: 3, cycleLabel: "Lunch", displayPath: "Lunch",
+          keyTimeGroupId: earlierGroup.id, spaceId: roomC.id, configuredDueLocal: "12:00",
+        },
+      });
+      await db.operationalCycleKeyTimeDayExpectation.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: moved,
+          cycleStableKey: "lunch_service_started", cycleVersion: 4, cycleLabel: "Lunch", displayPath: "Lunch",
+          keyTimeGroupId: movedGroup.id, spaceId: roomD.id, configuredDueLocal: "12:00",
+        },
+      });
+      await db.operationalCycleKeyPointActual.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: earlier,
+          cycleStableKey: "lunch_service_started", cycleVersion: 3, spaceId: roomC.id,
+          actualLocal: "12:03", recordedAt: new Date("2026-12-14T17:03:00.000Z"),
+        },
+      });
+
+      const side = await cycle({
+        stableKey: "second_side",
+        label: "Second side",
+        version: 1,
+        status: "PUBLISHED",
+        grain: "LOCATION",
+        dueLocal: "12:00",
+        spaceIds: [roomC.id],
+      });
+      const sideGroup = await db.departmentOperationalCycleKeyTimeGroup.findFirstOrThrow({
+        where: { cycleId: side },
+        select: { id: true },
+      });
+      await db.operationalCycleKeyTimeDayExpectation.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: side,
+          cycleStableKey: "second_side", cycleVersion: 1, cycleLabel: "Second side", displayPath: "Second side",
+          keyTimeGroupId: sideGroup.id, spaceId: roomC.id, configuredDueLocal: "12:00",
+        },
+      });
+      const tiedAt = new Date("2026-12-14T17:06:00.000Z");
+      const original = await db.operationalCycleKeyPointActual.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: side,
+          cycleStableKey: "second_side", cycleVersion: 1, spaceId: roomC.id,
+          actualLocal: "12:10", recordedAt: tiedAt,
+        },
+        select: { id: true },
+      });
+      await db.operationalCycleKeyPointActual.create({
+        data: {
+          facilityId, departmentId: department.id, serviceDate: date(DAY), cycleId: side,
+          cycleStableKey: "second_side", cycleVersion: 1, spaceId: roomC.id,
+          actualLocal: "12:00", recordedAt: tiedAt, correctsActualId: original.id,
+          correctionReason: "The service minute was noon",
+        },
+      });
+
+      await cycle({
+        stableKey: "lunch",
+        label: "Lunch",
+        version: 1,
+        status: "PUBLISHED",
+        grain: "LOCATION",
+        nodeKind: "PERIOD",
+        mealType: "LUNCH",
+        milestones: ["READY", "SERVICE_STARTED"],
+      });
+
+      async function ownerCounts() {
+        const [expectations, actuals, cycles] = await Promise.all([
+          db.operationalCycleKeyTimeDayExpectation.count({ where: { facilityId } }),
+          db.operationalCycleKeyPointActual.count({ where: { facilityId } }),
+          db.departmentOperationalCycle.count({ where: { facilityId } }),
+        ]);
+        return { expectations, actuals, cycles };
+      }
+      const before = await ownerCounts();
+      const loaded = await loadOperationalReviewDay({
+        client: db, facilityId, serviceDate: DAY, departmentId: department.id, now: NOW,
+      });
+      const ranged = await loadOperationalReviewRange({
+        client: db, facilityId, startServiceDate: PRIOR, endServiceDate: DAY, departmentId: department.id, now: NOW,
+      });
+      assert.equal(ranged.ok, true);
+      if (!ranged.ok) return;
+      const day = presentOperationalReviewDay(loaded.model, { todayKey: "2026-12-16" });
+      const roomDay = presentOperationalReviewDay(loaded.model, { spaceId: roomC.id, todayKey: "2026-12-16" });
+      const roomRange = presentOperationalReviewRange(ranged.model, { spaceId: roomC.id });
+      const labels = loaded.model.milestones.items.map((row) => `${row.kind}:${row.cycleStableKey}:${row.spaceId ?? ""}`);
+      assert.equal(labels.filter((label) => label.startsWith("KEY_TIME:department_ready:")).length, 1);
+      assert.equal(labels.includes("SERVERY_READY:lunch:"), true);
+      assert.equal(labels.some((label) => label.startsWith("MEAL_SERVICE_STARTED:")), false);
+      const departmentRow = loaded.model.milestones.items.find((row) => row.cycleStableKey === "department_ready");
+      assert.equal(departmentRow?.expectedTimeLocal, "12:00");
+      assert.equal(departmentRow?.occurrenceKey ?? null, null);
+      assert.equal(
+        day.service.cycles.find((item) => item.stableKey === "department_ready")?.milestones[0]?.varianceLabel,
+        "3 min late",
+      );
+      const kept = loaded.model.milestones.items.find((row) => row.spaceId === roomC.id && row.cycleStableKey === "lunch_service_started");
+      const successor = loaded.model.milestones.items.find((row) => row.spaceId === roomD.id);
+      assert.equal(kept?.occurrenceKey ?? null, null);
+      assert.equal(Boolean(kept?.actualOccurredAt), true);
+      assert.equal(successor?.actualOccurredAt ?? null, null);
+      assert.equal(successor?.required, true);
+      const sideRow = day.service.cycles.flatMap((item) => item.milestones).find((row) => row.spaceId === roomC.id && row.occurrenceKey);
+      assert.equal(sideRow?.actualTimeLabel, "12:00 PM");
+      assert.equal(sideRow?.varianceLabel, "On time");
+      const roomLate = (view: { summaryItems: Array<{ id: string }> }) => view.summaryItems.some((item) => item.id === "service-late");
+      assert.equal(roomLate(roomDay), false);
+      assert.equal(roomLate(roomRange), false);
+      assert.deepEqual(await ownerCounts(), before);
+      const again = await loadOperationalReviewDay({
+        client: db, facilityId, serviceDate: DAY, departmentId: department.id, now: NOW,
+      });
+      assert.equal(again.model.milestones.items.length, loaded.model.milestones.items.length);
+      assert.deepEqual(await ownerCounts(), before);
+    } finally {
+      if (facilityId) {
+        await db.operationalCycleKeyPointActual.deleteMany({ where: { facilityId } });
+        await db.operationalCycleTimingAdjustment.deleteMany({ where: { facilityId } });
+        await db.operationalCycleKeyTimeDayExpectation.deleteMany({ where: { facilityId } });
+        await db.departmentOperationalCycle.deleteMany({ where: { facilityId } });
+        await db.unitSpace.deleteMany({ where: { facilityId } });
+        await db.unit.deleteMany({ where: { facilityId } });
+        await db.department.deleteMany({ where: { facilityId } });
+        await db.facility.delete({ where: { id: facilityId } });
+      }
+      if (organizationId) await db.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await db.$disconnect();
     }
   },

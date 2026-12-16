@@ -3,6 +3,7 @@
  * No Prisma. No scores. No readiness.
  */
 
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { milestoneVarianceLabel } from "@/lib/operational-review/milestone-variance";
 
 import {
@@ -66,6 +67,8 @@ export type PresentedMilestoneRow = {
   enteredTimeLabel: string | null;
   varianceLabel: string | null;
   missing: boolean;
+  pending: boolean;
+  planOnly: boolean;
   required: boolean;
   spaceId: string | null;
   occurrenceKey: string | null;
@@ -174,6 +177,8 @@ export function isReviewServiceDateKey(value: string | null | undefined): value 
 
 export function unavailableExplanation(reason: ReviewUnavailableReason | null): string {
   switch (reason) {
+    case "key_point_history_unavailable":
+      return "Key Point history is unavailable. Service totals are incomplete.";
     case "legacy_only_date":
       return "Historical expectation unavailable for this date.";
     case "unsupported_work_history":
@@ -397,6 +402,12 @@ function compareLabel(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+/** Called only when a room filter is active. Preserve the legacy unit rule. */
+export function milestoneInRoom(row: ReviewMilestoneItem, locations: readonly ReviewLocationEntry[]): boolean {
+  if (row.spaceId == null) return row.kind !== "KEY_TIME";
+  return locations.some((location) => location.spaceId === row.spaceId);
+}
+
 export function presentOperationalReviewDay(
   model: OperationalReviewDayViewModel,
   options?: { spaceId?: string | null; todayKey?: string | null },
@@ -444,25 +455,26 @@ export function presentOperationalReviewDay(
     return row.coveredSpaceIds.includes(spaceId) || locations.some((loc) => loc.parentUnitId === row.unitId);
   });
 
-  const milestoneItems = model.milestones.items.filter((row) => {
-    if (!spaceId) return true;
-    if (row.kind === "KEY_TIME" && row.spaceId == null) return false;
-    return matchesSpace(row.spaceId) || !row.spaceId;
-  });
+  const milestoneItems = model.milestones.items.filter((row) => !spaceId || milestoneInRoom(row, locations));
   const cycles = [...model.cycles.versions]
     .filter((cycle) => !spaceId || cycle.spaceIds.length === 0 || cycle.spaceIds.includes(spaceId))
     .sort((a, b) => compareLabel(a.startLocal ?? "", b.startLocal ?? "") || compareLabel(a.label, b.label))
     .map((cycle): PresentedServiceCycle => {
       const items = milestoneItems
         .filter((row) => {
-          if (row.kind === "KEY_TIME" && row.cycleId) return row.cycleId === cycle.id;
+          if (row.cycleId) return row.cycleId === cycle.id;
           if (row.kind === "KEY_TIME") {
             return row.cycleStableKey === cycle.stableKey && row.cycleVersion === cycle.version;
           }
           return row.cycleStableKey === cycle.stableKey;
         })
         .map((row): PresentedMilestoneRow => {
-          const actualTimeLabel = formatInstant(row.actualOccurredAt, model.timezone);
+          const actualTimeLabel = row.actualLocal
+            ? formatClock(row.actualLocal)
+            : formatInstant(row.actualOccurredAt, model.timezone);
+          const enteredDate = row.actualRecordedAt && row.kind === "KEY_TIME"
+            ? toServiceDateKey(getFacilityServiceDate(model.timezone, new Date(row.actualRecordedAt)))
+            : null;
           const enteredTimeLabel = formatInstant(row.actualRecordedAt, model.timezone);
           const required = row.required !== false;
           return {
@@ -470,14 +482,19 @@ export function presentOperationalReviewDay(
             expectedTimeLabel: formatClock(row.expectedTimeLocal),
             actualTimeLabel,
             enteredTimeLabel:
-              actualTimeLabel && enteredTimeLabel && actualTimeLabel !== enteredTimeLabel ? enteredTimeLabel : null,
+              enteredDate && enteredDate !== model.serviceDate && enteredTimeLabel
+                ? enteredDate + " " + enteredTimeLabel
+                : actualTimeLabel && enteredTimeLabel && actualTimeLabel !== enteredTimeLabel ? enteredTimeLabel : null,
             varianceLabel: milestoneVarianceLabel({
               serviceDate: model.serviceDate,
               timezone: model.timezone,
               expectedTimeLocal: row.expectedTimeLocal,
               actualOccurredAt: row.actualOccurredAt,
+              keyPointActualLocal: row.actualLocal,
             }),
-            missing: required && !row.actualOccurredAt,
+            missing: required && !row.pending && !actualTimeLabel,
+            pending: Boolean(row.pending),
+            planOnly: Boolean(row.planOnly),
             required,
             spaceId: row.spaceId,
             occurrenceKey: row.occurrenceKey ?? null,
@@ -600,6 +617,15 @@ export function presentOperationalReviewDay(
   }
 
   const unavailableDomains: ReviewSummaryItem[] = [];
+  const conflicts = milestoneItems.filter((row) => row.deadlineUncertain).length;
+  if (conflicts) {
+    unavailableDomains.push({
+      id: "service-deadline",
+      name: "Service timing incomplete",
+      count: conflicts,
+      label: "Conflicting adjustments prevent a reliable deadline. Verified actuals are shown.",
+    });
+  }
   const pushUnavailable = (id: string, domain: string, availability: ReviewDomainAvailability) => {
     if (availability.status !== "unavailable") return;
     unavailableDomains.push({
