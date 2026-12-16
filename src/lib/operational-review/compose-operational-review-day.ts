@@ -8,6 +8,7 @@ import {
   projectLogExpectationHistory,
   type LogExpectationHistorySlot,
 } from "@/lib/canonical-logs/expectation-history";
+import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
 import {
   evaluateCoverageSlots,
@@ -298,8 +299,19 @@ export function composeOperationalReviewDay(
 
   const milestoneItems: ReviewMilestoneItem[] = [];
   for (const cycle of facts.cycles) {
+    if (facts.keyPointHistory === "unavailable") break;
     if (cycle.nodeKind === "PERIOD") {
       for (const milestone of cycle.expectedMilestones) {
+        const mealType = cycle.mealType ?? (cycle.parentStableKey ?? cycle.stableKey).toUpperCase();
+        if (
+          facts.keyPointHistory === "reconstructed" &&
+          (milestone === "READY" || milestone === "SERVICE_STARTED") &&
+          canonicalTimingOwnsMoment({
+            cycles: facts.cycles.filter((candidate) => candidate.departmentId === cycle.departmentId),
+            mealType,
+            milestone,
+          })
+        ) continue;
         const kind = milestone === "SERVICE_STARTED" ? "MEAL_SERVICE_STARTED" : "SERVERY_READY";
         const configured = cycle.milestoneTimes.find((row) => row.milestone === milestone);
         const actual = facts.serveryMilestoneActuals.find(
@@ -310,6 +322,7 @@ export function composeOperationalReviewDay(
         );
         milestoneItems.push({
           kind,
+          cycleId: cycle.id,
           cycleStableKey: cycle.stableKey,
           cycleVersion: cycle.version,
           cycleLabel: cycle.label,
@@ -322,13 +335,46 @@ export function composeOperationalReviewDay(
       }
     }
     if (cycle.nodeKind === "KEY_TIME") {
-      for (const group of cycle.keyTimeGroups) {
-        for (const spaceId of group.spaceIds) {
-          const actual = facts.keyTimeActuals.find(
-            (row) => row.spaceId === spaceId && row.cycleStableKey === cycle.stableKey,
-          );
+      if (facts.keyPointHistory === "reconstructed") {
+        for (const actual of facts.keyTimeActuals) {
+          if (actual.cycleId !== cycle.id) continue;
+          const recordedAt = actual.recordedAt ?? actual.completedAt;
           milestoneItems.push({
             kind: "KEY_TIME",
+            cycleId: cycle.id,
+            cycleStableKey: cycle.stableKey,
+            cycleVersion: actual.cycleVersion || cycle.version,
+            cycleLabel: actual.cycleLabel || cycle.label,
+            expectedTimeLocal:
+              actual.deadlineUncertain ? null : actual.adjustedDueLocal?.trim() || actual.configuredDueLocal?.trim() || null,
+            spaceId: actual.spaceId,
+            unitId: null,
+            actualOccurredAt: actual.occurredAt?.toISOString() ?? null,
+            actualRecordedAt: recordedAt?.toISOString() ?? null,
+            actualLocal: actual.actualLocal,
+            pending: actual.pending,
+            deadlineUncertain: actual.deadlineUncertain,
+            planOnly: actual.evidenceKind === "plan_only",
+            required: actual.required !== false && actual.evidenceKind !== "actual_only",
+            occurrenceKey: actual.occurrenceKey ?? null,
+          });
+        }
+        continue;
+      }
+      for (const group of cycle.keyTimeGroups) {
+        for (const spaceId of group.spaceIds) {
+          const actual = facts.keyTimeActuals.find((row) => {
+            if (row.departmentId && cycle.departmentId && row.departmentId !== cycle.departmentId) return false;
+            if (row.cycleId) return row.cycleId === cycle.id && row.spaceId === spaceId;
+            return (
+              row.spaceId === spaceId &&
+              row.cycleStableKey === cycle.stableKey &&
+              row.cycleVersion === cycle.version
+            );
+          });
+          milestoneItems.push({
+            kind: "KEY_TIME",
+            cycleId: cycle.id,
             cycleStableKey: cycle.stableKey,
             cycleVersion: cycle.version,
             cycleLabel: cycle.label,
@@ -368,7 +414,7 @@ export function composeOperationalReviewDay(
       versions: cycleVersions,
     },
     milestones: {
-      availability: evaluated(),
+      availability: facts.keyPointHistory === "unavailable" ? unavailable("key_point_history_unavailable") : evaluated(),
       items: milestoneItems,
     },
     presence: {

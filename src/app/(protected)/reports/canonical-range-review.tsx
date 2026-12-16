@@ -28,7 +28,7 @@ export function CanonicalRangeReview({
   validationMessage,
   definition = "",
   auditSlots = null,
-  timingRows = null,
+  timingRows: timingResult = null,
   departmentId = "",
   showLegacyReport = true,
 }: {
@@ -40,10 +40,11 @@ export function CanonicalRangeReview({
   validationMessage?: string | null;
   definition?: string;
   auditSlots?: readonly AuditRecordSlot[] | null;
-  timingRows?: readonly TimingAuditRow[] | null;
+  timingRows?: readonly TimingAuditRow[] | "unavailable" | null;
   departmentId?: string | null;
   showLegacyReport?: boolean;
 }) {
+  const timingRows = timingResult === "unavailable" ? null : timingResult;
   const locationOptions = presentation?.locationOptions ?? [];
   return (
     <section className="space-y-6" data-testid="canonical-range-review">
@@ -93,6 +94,9 @@ export function CanonicalRangeReview({
         />
       ) : null}
 
+      {timingResult === "unavailable" ? (
+        <p role="status" className="text-sm text-amber-800">Operational timing details are unavailable.</p>
+      ) : null}
       {timingRows && timingRows.length > 0 ? <TimingAuditPanel rows={timingRows} /> : null}
 
       {validationMessage ? (
@@ -222,7 +226,8 @@ export function CanonicalRangeReview({
           </section>
 
           <section className="grid gap-4 lg:grid-cols-2">
-            {timingRows && timingRows.length > 0 ? null : (
+            {timingResult === "unavailable" || timingRows?.length ||
+            presentation.unavailableItems.some((item) => item.id === "service-unavailable-days") ? null : (
             <ReviewCard
               title="Service"
               subtitle="Service timing is evaluated per day from the cycle version effective that date."

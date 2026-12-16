@@ -7,9 +7,9 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { catalogPurposeForResolve } from "@/lib/operational-review/review-fact-maps";
-import { projectReviewKeyTimeOccurrences } from "@/lib/operational-cycles/cycle-canonical";
 import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
+import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import { loadReviewMenuFacts } from "@/lib/menu-runtime-db";
 import {
@@ -20,6 +20,7 @@ import {
   toServiceDateKey,
 } from "@/lib/operational-time";
 
+import { reconstructReviewKeyPoints, reviewCyclesForServiceDate } from "./key-point-history";
 import { operationalReviewSpaceWhere } from "./review-space-scope";
 import type {
   OperationalReviewDayFacts,
@@ -88,6 +89,14 @@ export async function loadOperationalReviewDayFacts(input: {
   }
 
   const departmentIds = departments.map((row) => row.id);
+  const visibleSpaceIds = new Set(spaces.map((row) => row.id));
+  // Failure of any required source invalidates the timing batch. Never infer
+  // missed service from the other two reads. Preserve unrelated report domains.
+  let timingUnavailable = false;
+  function timingReadFailed(): never[] {
+    timingUnavailable = true;
+    return [];
+  }
 
   const [
     attachments,
@@ -99,6 +108,7 @@ export async function loadOperationalReviewDayFacts(input: {
     serveryEvents,
     keyTimes,
     keyPointActuals,
+    timingAdjustments,
     assetIssues,
     legacyCount,
   ] = await Promise.all([
@@ -231,14 +241,22 @@ export async function loadOperationalReviewDayFacts(input: {
             serviceDate,
           },
           select: {
-            spaceId: true,
+            id: true,
+            departmentId: true,
+            serviceDate: true,
+            cycleId: true,
             cycleStableKey: true,
             cycleVersion: true,
             cycleLabel: true,
+            parentCycleLabel: true,
+            displayPath: true,
+            keyTimeGroupId: true,
+            spaceId: true,
             configuredDueLocal: true,
             adjustedDueLocal: true,
+            adjustedAt: true,
           },
-        }),
+        }).catch(timingReadFailed),
     departmentIds.length === 0
       ? Promise.resolve([])
       : input.client.operationalCycleKeyPointActual.findMany({
@@ -248,13 +266,35 @@ export async function loadOperationalReviewDayFacts(input: {
             serviceDate,
           },
           select: {
+            id: true,
+            departmentId: true,
+            serviceDate: true,
+            cycleId: true,
             spaceId: true,
             cycleStableKey: true,
             cycleVersion: true,
+            actualLocal: true,
             recordedAt: true,
+            correctsActualId: true,
           },
           orderBy: { recordedAt: "asc" },
-        }),
+        }).catch(timingReadFailed),
+    departmentIds.length === 0
+      ? Promise.resolve([])
+      : input.client.operationalCycleTimingAdjustment.findMany({
+          where: {
+            facilityId: input.facilityId,
+            departmentId: { in: departmentIds },
+            serviceDate,
+          },
+          select: {
+            departmentId: true,
+            serviceDate: true,
+            cycleId: true,
+            adjustedDueLocal: true,
+            recordedAt: true,
+          },
+        }).catch(timingReadFailed),
     input.client.assetIssue.findMany({
       where: {
         facilityId: input.facilityId,
@@ -408,7 +448,7 @@ export async function loadOperationalReviewDayFacts(input: {
     locationChangedDuringEdits: changedAssignmentIds.has(row.id),
   }));
 
-  const cycleRows = [];
+  const cycleRows: Array<OperationalCycleDefinition & { departmentId: string }> = [];
   const publishedCyclesForLogs = [];
   for (const departmentId of departmentIds) {
     cycleRows.push(
@@ -521,10 +561,29 @@ export async function loadOperationalReviewDayFacts(input: {
     })),
     assignments: assignmentFacts,
     plans: plans.map((row) => ({ departmentId: row.departmentId, status: row.status })),
-    cycles: cycleRows,
+    cycles: departmentIds.flatMap((departmentId) =>
+      reviewCyclesForServiceDate(
+        cycleRows.filter((cycle) => cycle.departmentId === departmentId),
+        input.serviceDate,
+      ),
+    ),
     publishedCyclesForLogs,
     serveryMilestoneActuals,
-    keyTimeActuals: projectReviewKeyTimeOccurrences(keyTimes, keyPointActuals),
+    keyPointHistory: timingUnavailable ? "unavailable" : "reconstructed",
+    keyTimeActuals: timingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+      reconstructReviewKeyPoints({
+        visibleSpaceIds,
+        cycles: cycleRows.filter((cycle) => cycle.departmentId === departmentId),
+        expectations: keyTimes,
+        actuals: keyPointActuals,
+        adjustments: timingAdjustments,
+        serviceDate: input.serviceDate,
+        departmentId,
+        timeZone: timezone,
+        todayKey,
+        now,
+      }),
+    ),
     scheduledPresence: scheduleEntries.map((row) => ({
       id: row.id,
       employeeId: row.employeeId,

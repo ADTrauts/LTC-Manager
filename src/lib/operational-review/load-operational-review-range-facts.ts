@@ -5,7 +5,6 @@
 
 import type { Prisma, PrismaClient } from "@prisma/client";
 
-import { projectReviewKeyTimeOccurrences } from "@/lib/operational-cycles/cycle-canonical";
 import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
@@ -28,6 +27,7 @@ import {
   mapReviewEvidenceRecords,
   mapReviewServeryEvents,
 } from "./review-fact-maps";
+import { reconstructReviewKeyPoints, reviewCyclesForServiceDate } from "./key-point-history";
 import { operationalReviewSpaceWhere } from "./review-space-scope";
 import { addServiceDateKey } from "./service-date-range";
 import type { OperationalReviewDayFacts } from "./types";
@@ -102,6 +102,14 @@ export async function loadOperationalReviewRangeFacts(input: {
   }
 
   const departmentIds = departments.map((row) => row.id);
+  const visibleSpaceIds = new Set(spaces.map((row) => row.id));
+  // Failure of any required source invalidates the timing batch. Never infer
+  // missed service from the other two reads. Preserve unrelated report domains.
+  let timingUnavailable = false;
+  function timingReadFailed(): never[] {
+    timingUnavailable = true;
+    return [];
+  }
   const spaceFacts = spaces.map((space) => ({
     spaceId: space.id,
     displayLabel: space.name,
@@ -109,7 +117,7 @@ export async function loadOperationalReviewRangeFacts(input: {
     parentUnitLabel: space.unit?.name ?? null,
   }));
 
-  const [attachments, evidence, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, assetIssues, legacyRows] =
+  const [attachments, evidence, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
     await Promise.all([
       input.client.logAttachment.findMany({
         where: {
@@ -236,15 +244,22 @@ export async function loadOperationalReviewRangeFacts(input: {
               serviceDate: { gte: startDate, lt: endExclusive },
             },
             select: {
+              id: true,
+              departmentId: true,
               serviceDate: true,
-              spaceId: true,
+              cycleId: true,
               cycleStableKey: true,
               cycleVersion: true,
               cycleLabel: true,
+              parentCycleLabel: true,
+              displayPath: true,
+              keyTimeGroupId: true,
+              spaceId: true,
               configuredDueLocal: true,
               adjustedDueLocal: true,
+              adjustedAt: true,
             },
-          }),
+          }).catch(timingReadFailed),
       departmentIds.length === 0
         ? Promise.resolve([])
         : input.client.operationalCycleKeyPointActual.findMany({
@@ -254,14 +269,35 @@ export async function loadOperationalReviewRangeFacts(input: {
               serviceDate: { gte: startDate, lt: endExclusive },
             },
             select: {
+              id: true,
+              departmentId: true,
               serviceDate: true,
+              cycleId: true,
               spaceId: true,
               cycleStableKey: true,
               cycleVersion: true,
+              actualLocal: true,
               recordedAt: true,
+              correctsActualId: true,
             },
             orderBy: { recordedAt: "asc" },
-          }),
+          }).catch(timingReadFailed),
+      departmentIds.length === 0
+        ? Promise.resolve([])
+        : input.client.operationalCycleTimingAdjustment.findMany({
+            where: {
+              facilityId: input.facilityId,
+              departmentId: { in: departmentIds },
+              serviceDate: { gte: startDate, lt: endExclusive },
+            },
+            select: {
+              departmentId: true,
+              serviceDate: true,
+              cycleId: true,
+              adjustedDueLocal: true,
+              recordedAt: true,
+            },
+          }).catch(timingReadFailed),
       input.client.assetIssue.findMany({
         where: {
           facilityId: input.facilityId,
@@ -326,6 +362,7 @@ export async function loadOperationalReviewRangeFacts(input: {
   const keyPointActualsByDate = groupByDateKey(keyPointActuals, (row) =>
     toServiceDateKey(row.serviceDate),
   );
+  const adjustmentsByDate = groupByDateKey(timingAdjustments, (row) => toServiceDateKey(row.serviceDate));
   const assetsByDate = groupByDateKey(assetIssues, (row) => toServiceDateKey(row.observedAt));
   const legacyByDate = groupByDateKey(legacyRows, (row) => toServiceDateKey(row.submittedAt));
 
@@ -386,15 +423,26 @@ export async function loadOperationalReviewRangeFacts(input: {
         departmentId: row.departmentId,
         status: row.status,
       })),
-      cycles: dayCycles.flatMap((row) => row.cycles),
+      cycles: dayCycles.flatMap((row) => reviewCyclesForServiceDate(row.cycles, serviceDate)),
       publishedCyclesForLogs: dayCycles.flatMap((row) => row.publishedCyclesForLogs),
       serveryMilestoneActuals: selectAuthoritativeLegacyMilestones(
         mapReviewServeryEvents(dayServery),
         dayCycles.flatMap((row) => row.cycles),
       ),
-      keyTimeActuals: projectReviewKeyTimeOccurrences(
-        keyTimesByDate.get(serviceDate) ?? [],
-        keyPointActualsByDate.get(serviceDate) ?? [],
+      keyPointHistory: timingUnavailable ? "unavailable" : "reconstructed",
+      keyTimeActuals: timingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+        reconstructReviewKeyPoints({
+          visibleSpaceIds,
+          cycles: dayCycles.flatMap((row) => row.cycles).filter((cycle) => cycle.departmentId === departmentId),
+          expectations: keyTimesByDate.get(serviceDate) ?? [],
+          actuals: keyPointActualsByDate.get(serviceDate) ?? [],
+          adjustments: adjustmentsByDate.get(serviceDate) ?? [],
+          serviceDate,
+          departmentId,
+          timeZone: timezone,
+          todayKey,
+          now,
+        }),
       ),
       scheduledPresence: (scheduleByDate.get(serviceDate) ?? []).map((row) => ({
         id: row.id,

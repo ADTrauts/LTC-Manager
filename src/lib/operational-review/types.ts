@@ -24,6 +24,7 @@ export type ReviewUnavailableReason =
   | "unsupported_work_history"
   | "historical_catalog_unresolvable"
   | "no_historical_cycle_version"
+  | "key_point_history_unavailable"
   | "unsupported_menu_history";
 
 export type ReviewDomainAvailability = {
@@ -109,6 +110,7 @@ export type ReviewCycleVersion = {
 
 export type ReviewMilestoneItem = {
   kind: "SERVERY_READY" | "MEAL_SERVICE_STARTED" | "KEY_TIME";
+  cycleId?: string;
   cycleStableKey: string;
   cycleVersion: number;
   cycleLabel: string;
@@ -117,6 +119,13 @@ export type ReviewMilestoneItem = {
   unitId: string | null;
   actualOccurredAt: string | null;
   actualRecordedAt: string | null;
+  actualLocal?: string | null;
+  pending?: boolean;
+  deadlineUncertain?: boolean;
+  planOnly?: boolean;
+  /** Omitted means a required service milestone. */
+  required?: boolean;
+  occurrenceKey?: string | null;
 };
 
 export type ReviewScheduledPresence = {
@@ -331,13 +340,23 @@ export type ReviewServeryMilestoneActual = {
 };
 
 export type ReviewKeyTimeActual = {
-  spaceId: string;
+  spaceId: string | null;
+  cycleId?: string;
+  departmentId?: string;
   cycleStableKey: string;
   cycleVersion: number;
   cycleLabel: string;
   configuredDueLocal: string;
   adjustedDueLocal: string | null;
   completedAt: Date | null;
+  occurredAt?: Date | null;
+  recordedAt?: Date | null;
+  actualLocal?: string | null;
+  pending?: boolean;
+  deadlineUncertain?: boolean;
+  required?: boolean;
+  occurrenceKey?: string | null;
+  evidenceKind?: "obligation" | "plan_only" | "actual_only";
 };
 
 export type ReviewScheduleFact = {
@@ -386,6 +405,8 @@ export type OperationalReviewDayFacts = {
   publishedCyclesForLogs: PublishedCycleForLogs[];
   serveryMilestoneActuals: ReviewServeryMilestoneActual[];
   keyTimeActuals: ReviewKeyTimeActual[];
+  /** Set when Key Points were reconstructed from the governing definition. */
+  keyPointHistory?: "reconstructed" | "unavailable";
   scheduledPresence: ReviewScheduleFact[];
   presenceExceptions: ReviewOverrideFact[];
   assetImpacts: ReviewAssetImpactFact[];

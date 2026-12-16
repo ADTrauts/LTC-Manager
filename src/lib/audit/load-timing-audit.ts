@@ -11,16 +11,19 @@ import {
   dietaryTimingForLegacyControl,
   selectDietaryMealTimingModel,
 } from "@/lib/dietary/meal-timing";
-import { currentKeyPointActual } from "@/lib/operational-cycles/cycle-canonical";
 import { isApplicableWeekday } from "@/lib/operational-cycles/cycle-windows";
+import { localHhMmFromInstant } from "@/lib/operational-cycles/key-time-day-expectation";
 import { mapCycleRow } from "@/lib/operational-cycles/load-published-cycles";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
   facilityLocalDateToServiceDate,
+  getFacilityServiceDate,
   loadFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
+import { operationalReviewSpaceWhere } from "@/lib/operational-review/review-space-scope";
 import { enumerateServiceDateKeys } from "@/lib/operational-review/service-date-range";
+import { reconstructKeyPointHistory } from "@/lib/timeline/reconstruct-key-points";
 
 import { resolvePlaceLabel, type PlaceNameChangeFact } from "./place-name";
 import { composeOperationalTimingAudit, type TimingAuditDayInput, type TimingAuditRow } from "./timing-audit";
@@ -35,6 +38,7 @@ export async function loadOperationalTimingAudit(
     fromDateKey: string;
     toDateKey: string;
     locationId?: string | null;
+    now?: Date;
   },
 ): Promise<TimingAuditRow[]> {
   const dates = enumerateServiceDateKeys(input.fromDateKey, input.toDateKey);
@@ -42,7 +46,9 @@ export async function loadOperationalTimingAudit(
   const startDate = facilityLocalDateToServiceDate(input.fromDateKey);
   const endDate = facilityLocalDateToServiceDate(input.toDateKey);
 
-  const [timezone, cycleRows, actuals, expectations, legacyEvents, spaces, units, nameChanges] = await Promise.all([
+  const evaluatedAt = input.now ?? new Date();
+  const [timezone, cycleRows, actuals, expectations, adjustments, legacyEvents, spaces, units, nameChanges] =
+    await Promise.all([
     loadFacilityTimezone(client as PrismaClient, input.facilityId),
     client.departmentOperationalCycle.findMany({
       where: {
@@ -78,12 +84,16 @@ export async function loadOperationalTimingAudit(
         serviceDate: { gte: startDate, lte: endDate },
       },
       select: {
+        id: true,
+        departmentId: true,
         serviceDate: true,
+        cycleId: true,
         spaceId: true,
         cycleStableKey: true,
         cycleVersion: true,
         actualLocal: true,
         recordedAt: true,
+        correctsActualId: true,
       },
     }),
     client.operationalCycleKeyTimeDayExpectation.findMany({
@@ -93,16 +103,41 @@ export async function loadOperationalTimingAudit(
         serviceDate: { gte: startDate, lte: endDate },
       },
       select: {
+        id: true,
+        departmentId: true,
         serviceDate: true,
-        spaceId: true,
+        cycleId: true,
         cycleStableKey: true,
+        cycleVersion: true,
+        cycleLabel: true,
+        parentCycleLabel: true,
+        displayPath: true,
+        keyTimeGroupId: true,
+        spaceId: true,
         configuredDueLocal: true,
         adjustedDueLocal: true,
+        adjustedAt: true,
+      },
+    }),
+    client.operationalCycleTimingAdjustment.findMany({
+      where: {
+        facilityId: input.facilityId,
+        departmentId: input.departmentId,
+        serviceDate: { gte: startDate, lte: endDate },
+      },
+      select: {
+        departmentId: true,
+        serviceDate: true,
+        cycleId: true,
+        adjustedDueLocal: true,
+        recordedAt: true,
       },
     }),
     Promise.resolve([] as never[]),
     client.unitSpace.findMany({
-      where: { unit: { facilityId: input.facilityId } },
+      where: input.locationId?.trim()
+        ? { ...operationalReviewSpaceWhere(input.facilityId, input.departmentId), id: input.locationId.trim() }
+        : { unit: { facilityId: input.facilityId } },
       select: { id: true, name: true },
     }),
     client.unit.findMany({
@@ -124,6 +159,11 @@ export async function loadOperationalTimingAudit(
 
   const cycles = cycleRows.map((row) => mapCycleRow(row));
   const spaceLabels = new Map(spaces.map((space) => [space.id, space.name]));
+  if (input.locationId?.trim() && !spaceLabels.has(input.locationId.trim())) return [];
+  const visibleSpaceIds = new Set((input.locationId?.trim() ? spaces : await client.unitSpace.findMany({
+    where: operationalReviewSpaceWhere(input.facilityId, input.departmentId),
+    select: { id: true },
+  })).map((space) => space.id));
   const unitLabels = new Map(units.map((unit) => [unit.id, unit.name]));
   const placeHistory: PlaceNameChangeFact[] = nameChanges.flatMap((row) => {
     if (row.placeKind !== "SPACE" && row.placeKind !== "UNIT") return [];
@@ -139,11 +179,13 @@ export async function loadOperationalTimingAudit(
       },
     ];
   });
+  const todayKey = toServiceDateKey(getFacilityServiceDate(timezone, evaluatedAt));
+  const nowLocalHhMm = localHhMmFromInstant(evaluatedAt, timezone);
   const days: TimingAuditDayInput[] = [];
 
   for (const serviceDateKey of dates) {
     const effective = cycles.filter((cycle) => cycleCoversDate(cycle, serviceDateKey, timezone));
-    const handled = new Set<string>();
+    const legacyKeys = new Set<string>();
     for (const meal of DIETARY_MEAL_KEYS) {
       const mealType = meal.toUpperCase();
       for (const eventType of ["READY", "STARTED"] as const) {
@@ -152,28 +194,10 @@ export async function loadOperationalTimingAudit(
           eventType,
           effectiveCycles: effective,
         });
-        if (model === "NOT_CONFIGURED") continue;
+        if (model !== "LEGACY_MILESTONES") continue;
         const mapped = dietaryTimingForLegacyControl({ mealType, eventType });
         if (!mapped) continue;
-        handled.add(mapped.stableKey);
-        if (model === "CANONICAL_KEY_POINTS") {
-          const cycle = effective.find(
-            (row) => row.stableKey === mapped.stableKey && row.nodeKind === "KEY_TIME",
-          );
-          days.push(
-            ...canonicalInputs({
-              serviceDateKey,
-              cycle,
-              stableKey: mapped.stableKey,
-              label: cycle?.label ?? "Service Started",
-              actuals,
-              expectations,
-              spaceLabels,
-              placeHistory,
-            }),
-          );
-          continue;
-        }
+        legacyKeys.add(mapped.stableKey);
         days.push(
           ...legacyInputs({
             serviceDateKey,
@@ -189,26 +213,77 @@ export async function loadOperationalTimingAudit(
         );
       }
     }
-    for (const cycle of effective) {
-      if (cycle.nodeKind !== "KEY_TIME" || handled.has(cycle.stableKey)) continue;
-      days.push(
-        ...canonicalInputs({
-          serviceDateKey,
-          cycle,
-          stableKey: cycle.stableKey,
-          label: cycle.label,
-          actuals,
-          expectations,
-          spaceLabels,
-          placeHistory,
-        }),
-      );
+    const history = reconstructKeyPointHistory({
+      cycles: effective,
+      expectations,
+      actuals,
+      adjustments,
+      serviceDate: serviceDateKey,
+      departmentId: input.departmentId,
+      timeZone: timezone,
+      todayKey,
+      nowLocalHhMm,
+      serviceDateKeyOf: toServiceDateKey,
+      visibleSpaceIds,
+    });
+    for (const row of history) {
+      if (legacyKeys.has(row.cycleStableKey)) continue;
+      days.push({
+        serviceDateKey,
+        model: "CANONICAL_KEY_POINTS",
+        keyPointStableKey: row.cycleStableKey,
+        keyPointLabel: row.cycleLabel,
+        cycleVersion: row.governingVersion,
+        actualVersion: row.actualVersion,
+        occurrenceKey: row.occurrenceKey,
+        evidenceLabel: row.deadlineUncertain ? "Deadline unavailable"
+          : row.actualLocal ? "Key Point actual"
+          : row.evidenceKind === "plan_only" ? "Plan only"
+          : row.pending ? "Pending"
+          : row.required ? "Not recorded" : "Not required",
+        plannedLocal: row.plannedLocal,
+        adjustedLocal: row.adjustedLocal,
+        locationId: row.spaceId,
+        locationLabel: row.spaceId
+          ? resolvePlaceLabel({
+              serviceDateKey,
+              currentLabel: spaceLabels.get(row.spaceId) ?? "",
+              history: placeHistory.filter((place) => place.placeKind === "SPACE" && place.placeId === row.spaceId),
+            }).label || null
+          : null,
+        canonicalActual:
+          row.actualLocal && row.recordedAt
+            ? {
+                actualLocal: row.actualLocal,
+                recordedAt: row.recordedAt.toISOString(),
+                cycleVersion: row.actualVersion ?? row.governingVersion,
+              }
+            : null,
+        legacyActual: null,
+      });
     }
   }
 
   const locationId = input.locationId?.trim() || null;
-  const scoped = locationId ? days.filter((day) => day.locationId === locationId || day.locationId === null) : days;
-  return composeOperationalTimingAudit(scoped);
+  const scoped = locationId
+    ? days.filter(
+        (day) =>
+          day.locationId === locationId ||
+          (day.locationId === null && day.model !== "CANONICAL_KEY_POINTS"),
+      )
+    : days;
+  return composeOperationalTimingAudit(scoped).map((row) => {
+    const entered = row.recordedAt ? localHhMmFromInstant(new Date(row.recordedAt), timezone) : null;
+    const enteredDate = row.recordedAt
+      ? toServiceDateKey(getFacilityServiceDate(timezone, new Date(row.recordedAt)))
+      : null;
+    return {
+      ...row,
+      enteredLocal: entered && enteredDate && enteredDate !== row.serviceDate
+        ? enteredDate + " " + entered
+        : entered && entered !== row.actual ? entered : null,
+    };
+  });
 }
 
 function cycleCoversDate(
@@ -223,82 +298,6 @@ function cycleCoversDate(
   if (cycle.status !== "PUBLISHED" && cycle.status !== "RETIRED") return false;
   if (cycle.status === "RETIRED" && !cycle.effectiveTo) return false;
   return isApplicableWeekday(cycle.applicableDaysOfWeek, serviceDateKey, timezone);
-}
-
-function canonicalInputs(input: {
-  serviceDateKey: string;
-  cycle: OperationalCycleDefinition | undefined;
-  stableKey: string;
-  label: string;
-  actuals: Array<{
-    serviceDate: Date;
-    spaceId: string | null;
-    cycleStableKey: string;
-    cycleVersion: number;
-    actualLocal: string;
-    recordedAt: Date;
-  }>;
-  expectations: Array<{
-    serviceDate: Date;
-    spaceId: string;
-    cycleStableKey: string;
-    configuredDueLocal: string;
-    adjustedDueLocal: string | null;
-  }>;
-  spaceLabels: Map<string, string>;
-  placeHistory: readonly PlaceNameChangeFact[];
-}): TimingAuditDayInput[] {
-  const spaces = new Set<string>();
-  for (const group of input.cycle?.keyTimeGroups ?? []) {
-    for (const spaceId of group.spaceIds) spaces.add(spaceId);
-  }
-  const targets = spaces.size > 0 ? [...spaces] : [null];
-  return targets.map((spaceId) => {
-    const expectation = input.expectations.find(
-      (row) =>
-        toServiceDateKey(row.serviceDate) === input.serviceDateKey &&
-        row.cycleStableKey === input.stableKey &&
-        row.spaceId === spaceId,
-    );
-    const planned =
-      input.cycle?.keyTimeGroups.find((group) => (spaceId ? group.spaceIds.includes(spaceId) : true))
-        ?.dueLocal ??
-      expectation?.configuredDueLocal ??
-      null;
-    const actual = currentKeyPointActual(
-      input.actuals.filter(
-        (row) =>
-          toServiceDateKey(row.serviceDate) === input.serviceDateKey &&
-          row.cycleStableKey === input.stableKey &&
-          row.spaceId === spaceId,
-      ),
-    );
-    return {
-      serviceDateKey: input.serviceDateKey,
-      model: "CANONICAL_KEY_POINTS" as const,
-      keyPointStableKey: input.stableKey,
-      keyPointLabel: input.label,
-      cycleVersion: actual?.cycleVersion ?? input.cycle?.version ?? null,
-      plannedLocal: planned,
-      adjustedLocal: expectation?.adjustedDueLocal ?? null,
-      locationId: spaceId,
-      locationLabel: spaceId
-        ? resolvePlaceLabel({
-            serviceDateKey: input.serviceDateKey,
-            currentLabel: input.spaceLabels.get(spaceId) ?? "",
-            history: input.placeHistory.filter((row) => row.placeKind === "SPACE" && row.placeId === spaceId),
-          }).label || null
-        : null,
-      canonicalActual: actual
-        ? {
-            actualLocal: actual.actualLocal,
-            recordedAt: actual.recordedAt.toISOString(),
-            cycleVersion: actual.cycleVersion,
-          }
-        : null,
-      legacyActual: null,
-    };
-  });
 }
 
 function legacyInputs(input: {

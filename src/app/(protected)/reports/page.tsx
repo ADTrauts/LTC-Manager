@@ -20,7 +20,6 @@ import {
   presentOperationalReviewRange,
 } from "@/lib/operational-review";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
-import { parseFacilityLocalScheduledStart } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
 
@@ -72,16 +71,15 @@ async function loadTimingAudit(input: {
   fromDateKey: string;
   toDateKey: string;
   locationId: string | null;
-}): Promise<TimingAuditRow[] | null> {
+  now: Date;
+}): Promise<TimingAuditRow[] | "unavailable" | null> {
   if (!input.departmentId) return null;
   const departmentId = input.departmentId;
   try {
     return await loadOperationalTimingAudit(prisma, { ...input, departmentId });
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2021") {
-      return null;
-    }
-    throw error;
+  } catch {
+    // The authorized detail lookup failed. Keep independently verified summaries.
+    return "unavailable";
   }
 }
 
@@ -103,6 +101,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     redirect(query ? `/reports?${query}` : "/reports");
   }
 
+  const now = new Date();
   const start = params.start?.trim() || "";
   const end = params.end?.trim() || "";
   const rangeMode = Boolean(start && end && start !== end);
@@ -117,6 +116,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       startServiceDate: params.start,
       endServiceDate: params.end,
       departmentId: deptNav.activeDepartmentId,
+      now,
     });
     if (!loaded.ok) {
       const fallback = params.start?.trim() || loaded.todayKey;
@@ -146,6 +146,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
         fromDateKey: loaded.model.startServiceDate,
         toDateKey: loaded.model.endServiceDate,
         locationId: spaceId,
+        now,
       }),
     ]);
     return (
@@ -169,22 +170,18 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     facilityId,
     serviceDate: params.date || start || end || undefined,
     departmentId: deptNav.activeDepartmentId,
+    now,
   });
   const presentation = presentOperationalReviewDay(model, {
     spaceId,
     todayKey: facts.todayKey,
   });
   const departmentId = facts.departmentId ?? facts.departmentIds[0] ?? "";
-  const reviewNow =
-    facts.serviceDate === facts.todayKey
-      ? facts.now
-      : (parseFacilityLocalScheduledStart(
-          "12:00",
-          new Date(`${facts.serviceDate}T12:00:00.000Z`),
-          facts.timezone,
-        ) ?? facts.now);
+  // Today's optional live view rereads Key Point facts. Keep the scoped
+  // report if the batch was unavailable or this second read fails.
+  const wantsLiveLocations = facts.serviceDate === facts.todayKey && facts.spaces.length > 0;
   const runtime =
-    facts.serviceDate === facts.todayKey && facts.spaces.length > 0
+    wantsLiveLocations && facts.keyPointHistory !== "unavailable"
       ? await loadRuntimeLocationStates({
           facilityId,
           spaceRefs: facts.spaces.map((space) => ({
@@ -193,14 +190,15 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
             unitId: space.parentUnitId,
             displayName: space.displayLabel,
           })),
-          now: reviewNow,
+          now: facts.now,
           operationalDateKey: facts.serviceDate,
-        })
-      : { states: [] };
+        }).catch(() => null)
+      : null;
 
-  const replayStates = spaceId
-    ? runtime.states.filter((state) => state.identity.location.spaceId === spaceId)
-    : runtime.states;
+  const liveLocationsUnavailable = wantsLiveLocations && runtime === null;
+  const replayStates = runtime?.states.filter(
+    (state) => !spaceId || state.identity.location.spaceId === spaceId,
+  ) ?? [];
 
   const [auditSlots, timingRows] = await Promise.all([
     loadRecordAudit({
@@ -216,6 +214,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       fromDateKey: facts.serviceDate,
       toDateKey: facts.serviceDate,
       locationId: spaceId,
+      now,
     }),
   ]);
 
@@ -225,6 +224,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       auditSlots={auditSlots}
       timingRows={timingRows}
       departmentId={deptNav.activeDepartmentId}
+      liveLocationsUnavailable={liveLocationsUnavailable}
       presentation={{
         ...presentation,
         locations:

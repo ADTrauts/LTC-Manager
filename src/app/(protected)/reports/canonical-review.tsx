@@ -102,7 +102,8 @@ export function CanonicalReview({
   todayKey,
   definition = "",
   auditSlots = null,
-  timingRows = null,
+  timingRows: timingResult = null,
+  liveLocationsUnavailable = false,
   departmentId = "",
   showLegacyReport = true,
 }: {
@@ -111,17 +112,19 @@ export function CanonicalReview({
   todayKey: string;
   definition?: string;
   auditSlots?: readonly AuditRecordSlot[] | null;
-  timingRows?: readonly TimingAuditRow[] | null;
+  timingRows?: readonly TimingAuditRow[] | "unavailable" | null;
+  liveLocationsUnavailable?: boolean;
   departmentId?: string | null;
   showLegacyReport?: boolean;
 }) {
+  const timingRows = timingResult === "unavailable" ? null : timingResult;
   const subtitle = presentation.isToday
     ? `${presentation.serviceDateLabel}. This is Audit / Reports for the current service day — live work continues in Run.`
     : `${presentation.serviceDateLabel}. What was supposed to happen, what actually happened, and where the operation differed.`;
 
   const serviceRows = presentation.service.cycles.flatMap((cycle) =>
     cycle.milestones.map((milestone, index) => ({
-      key: `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
+      key: milestone.occurrenceKey ?? `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
       cycleLabel: cycle.periodLabel ? `${cycle.label} (${cycle.periodLabel})` : cycle.label,
       milestone,
     })),
@@ -180,7 +183,10 @@ export function CanonicalReview({
       ) : (
         <section className="grid gap-4 lg:grid-cols-2">
           <ReviewCard title="Day summary" testId="review-day-summary">
-            {presentation.quiet && presentation.unavailableDomains.length === 0 ? (
+            {liveLocationsUnavailable ? (
+              <p role="status" className="text-sm text-amber-800">Live location status is unavailable.</p>
+            ) : null}
+            {presentation.quiet && !liveLocationsUnavailable && presentation.unavailableDomains.length === 0 ? (
               <ReviewMuted>No operational exceptions were identified for this service day.</ReviewMuted>
             ) : (
               <div className="space-y-3">
@@ -197,7 +203,7 @@ export function CanonicalReview({
           {presentation.isToday ? (
           <ReviewCard
             title="Locations"
-            subtitle="What is happening in each space today."
+            subtitle={liveLocationsUnavailable ? "Room details from this report." : "What is happening in each space today."}
             testId="review-locations"
           >
             {presentation.locations.length === 0 ? (
@@ -365,6 +371,9 @@ export function CanonicalReview({
         </ReviewCard>
       </section>
 
+      {timingResult === "unavailable" ? (
+        <p role="status" className="text-sm text-amber-800">Operational timing details are unavailable.</p>
+      ) : null}
       {timingRows && timingRows.length > 0 ? (
         <TimingAuditPanel rows={timingRows} />
       ) : (
@@ -376,8 +385,8 @@ export function CanonicalReview({
         {presentation.service.unavailableMessage ? (
           <UnavailableBanner message={presentation.service.unavailableMessage} />
         ) : null}
-        {presentation.service.cycles.length === 0 &&
-        presentation.service.availability.status === "evaluated" ? (
+        {presentation.service.availability.status === "unavailable" ||
+        (timingResult === "unavailable" && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
           <ReviewMuted>No service cycles were effective for this date.</ReviewMuted>
         ) : serviceRows.length === 0 ? (
           <ReviewMuted>No milestones configured for this cycle.</ReviewMuted>
@@ -391,7 +400,12 @@ export function CanonicalReview({
                 <ReviewCell>{row.cycleLabel}</ReviewCell>
                 <ReviewCell>{row.milestone.kindLabel}</ReviewCell>
                 <ReviewCell>{row.milestone.expectedTimeLabel ?? "—"}</ReviewCell>
-                <ReviewCell>{row.milestone.actualTimeLabel ?? "—"}</ReviewCell>
+                <ReviewCell>
+                  {row.milestone.actualTimeLabel ?? "—"}
+                  {row.milestone.enteredTimeLabel ? (
+                    <span className="block text-xs text-zinc-500">Entered {row.milestone.enteredTimeLabel}</span>
+                  ) : null}
+                </ReviewCell>
                 <ReviewCell>
                   <ReviewStatus
                     kind={
@@ -403,7 +417,15 @@ export function CanonicalReview({
                     }
                   >
                     {row.milestone.varianceLabel ??
-                      (row.milestone.missing ? "Not recorded" : "Recorded")}
+                      (row.milestone.planOnly
+                        ? "Plan only"
+                        : row.milestone.pending
+                        ? "Pending"
+                        : row.milestone.actualTimeLabel
+                        ? "Recorded"
+                        : row.milestone.required
+                          ? "Not recorded"
+                          : "Not required")}
                   </ReviewStatus>
                 </ReviewCell>
               </ReviewTableRow>

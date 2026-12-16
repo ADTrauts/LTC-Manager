@@ -5,7 +5,13 @@
 
 export type TimingAuditSource = "CANONICAL_KEY_POINT_ACTUAL" | "LEGACY_MILESTONE";
 
-export type TimingAuditDayInput = {
+type KeyPointProvenance = {
+  occurrenceKey?: string | null;
+  actualVersion?: number | null;
+  evidenceLabel?: "Deadline unavailable" | "Plan only" | "Pending" | "Not recorded" | "Not required" | "Key Point actual";
+};
+
+export type TimingAuditDayInput = KeyPointProvenance & {
   serviceDateKey: string;
   model: "CANONICAL_KEY_POINTS" | "LEGACY_MILESTONES" | "NOT_CONFIGURED";
   keyPointStableKey: string;
@@ -19,7 +25,7 @@ export type TimingAuditDayInput = {
   legacyActual: { occurredAt: string; recordedAt: string | null } | null;
 };
 
-export type TimingAuditRow = {
+export type TimingAuditRow = KeyPointProvenance & {
   serviceDate: string;
   locationId: string | null;
   locationLabel: string | null;
@@ -30,6 +36,8 @@ export type TimingAuditRow = {
   adjustedLocal: string | null;
   actual: string | null;
   recordedAt: string | null;
+  /** Facility-local minute of the recording instant, when it differs from the actual minute. */
+  enteredLocal?: string | null;
   source: TimingAuditSource;
 };
 
@@ -46,12 +54,17 @@ export function composeOperationalTimingAudit(
         locationLabel: day.locationLabel,
         keyPointStableKey: day.keyPointStableKey,
         keyPointLabel: day.keyPointLabel,
-        cycleVersion: day.canonicalActual?.cycleVersion ?? day.cycleVersion,
+        cycleVersion: day.cycleVersion ?? day.canonicalActual?.cycleVersion ?? null,
         plannedLocal: day.plannedLocal,
         adjustedLocal: day.adjustedLocal,
         actual: day.canonicalActual?.actualLocal ?? null,
         recordedAt: day.canonicalActual?.recordedAt ?? null,
         source: "CANONICAL_KEY_POINT_ACTUAL",
+        ...(day.evidenceLabel ? {
+          evidenceLabel: day.evidenceLabel,
+          occurrenceKey: day.occurrenceKey,
+          actualVersion: day.actualVersion,
+        } : {}),
       });
       continue;
     }

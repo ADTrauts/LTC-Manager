@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -34,4 +37,132 @@ test("canonical Review day page reads the same Runtime Location State object", (
   assert.match(page, /presentReviewLocationsFromRuntime/);
   assert.doesNotMatch(page, /loadOperatingLocationBoard/);
   assert.doesNotMatch(page, /loadDashboardRuntime/);
+});
+
+// Exercise the real page and server-rendered components with read-only fixtures.
+// Loader-only tests cannot catch a second read made by today's live room replay.
+test("Reports keeps verified history when a timing source or the live room replay fails", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T17:08:00Z") });
+  const today = "2026-12-14";
+  const prior = "2026-12-13";
+  const serviceDate = new Date(today);
+  const point = {
+    id: "c", facilityId: "f", departmentId: "d", stableKey: "lunch_service_started",
+    version: 4, label: "Lunch", nodeKind: "KEY_TIME", parentStableKey: null,
+    occurrenceTracking: "REQUIRED", keyPointGrain: "LOCATION", status: "PUBLISHED",
+    cycleType: "SERVICE", applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6], locations: [],
+    expectedMilestones: [], milestoneTimes: [], locationMode: "ALL_DEPARTMENT_UNITS",
+    effectiveFrom: new Date(prior), effectiveTo: null, displaySequence: 1,
+    keyTimeGroups: [{ id: "g", dueLocal: "12:00", rooms: [{ spaceId: "2C" }] }],
+  };
+  const identity = {
+    facilityId: "f", departmentId: "d", serviceDate, cycleId: "c", cycleStableKey: point.stableKey,
+    cycleVersion: 4, spaceId: "2C",
+  };
+  const facility = { id: "f", displayName: "Example", timezone: "America/New_York" };
+  const unit = { id: "u", name: "North" };
+  const many = (...rows: unknown[]) => ({ findMany: async () => rows });
+  let fail = "";
+  let liveReads = 0;
+  let signedIn = true;
+  const timing = (source: string, ...rows: unknown[]) => ({
+    findMany: async (query: { where: { serviceDate: Date | object }; select?: Record<string, boolean> }) => {
+      const replay = source === "actual" && !query.select?.cycleVersion;
+      if (replay) liveReads++;
+      if (source === fail || (replay && fail === "replay")) throw new Error("Synthetic timing failure");
+      const date = query.where.serviceDate;
+      return date instanceof Date && date.getTime() !== serviceDate.getTime() ? [] : rows;
+    },
+  });
+  const prisma: Record<string, unknown> = {
+    facility: { findFirst: async () => facility, findUnique: async () => facility },
+    department: many({ id: "d", name: "Dietary", key: "DIETARY" }),
+    unit: many(unit), unitSpace: many({ id: "2C", name: "Front Park", unitId: unit.id, unit }),
+    departmentOperationalCycle: many(point),
+    operationalCycleKeyTimeDayExpectation: timing("expectation", {
+      ...identity, id: "exp", cycleLabel: point.label, keyTimeGroupId: "g",
+      configuredDueLocal: "12:00", adjustedDueLocal: null,
+    }),
+    operationalCycleKeyPointActual: timing("actual", {
+      ...identity, id: "actual", actualLocal: "12:03", recordedAt: new Date("2026-12-14T17:06:00Z"),
+    }),
+    operationalCycleTimingAdjustment: timing("adjustment"),
+  };
+  for (const name of [
+    "placeNameChange", "logAttachment", "operationalEvidenceRecord", "operationalAssignmentTemplate",
+    "operationalAssignmentPlan", "operationalAssignment", "scheduleEntry", "assetIssue",
+    "operationalAssignmentEvent", "operationalRecordWaiver", "menu", "unitSpaceResponsibility",
+    "departmentOperationalCycleLocation", "asset",
+  ]) prisma[name] = many();
+
+  const load = createRequire(import.meta.url);
+  const replace = (moduleName: string, exports: unknown) => {
+    const id = load.resolve(moduleName);
+    const previous = load.cache[id];
+    load.cache[id] = { id, filename: id, loaded: true, exports } as NodeModule;
+    t.after(() => {
+      if (previous) load.cache[id] = previous;
+      else delete load.cache[id];
+    });
+  };
+  replace("@/lib/prisma", { prisma });
+  replace("next/cache", { unstable_noStore() {} });
+  replace("next/headers", { cookies: async () => ({}) });
+  replace("@/lib/auth", { getSession: async () => signedIn ? { facilityId: "f" } : null });
+  replace("@/lib/active-department-context", {
+    resolveActiveDepartmentForShell: async () => ({ activeDepartmentId: "d" }),
+  });
+  const previousReact = Object.getOwnPropertyDescriptor(globalThis, "React");
+  Object.defineProperty(globalThis, "React", { value: React, configurable: true });
+  t.after(() => {
+    if (previousReact) Object.defineProperty(globalThis, "React", previousReact);
+    else Reflect.deleteProperty(globalThis, "React");
+  });
+  const page = (load("./page.tsx") as typeof import("./page")).default;
+  async function render(params: Record<string, string>) {
+    const element = await page({ searchParams: Promise.resolve(params) });
+    return renderToStaticMarkup(element).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  }
+
+  await t.test("a healthy current day keeps live locations and both clocks", async () => {
+    fail = "";
+    const text = await render({ date: today, spaceId: "2C" });
+    assert.match(text, /Front Park.*12:03 Entered 12:06/);
+    assert.ok(liveReads > 0);
+    assert.doesNotMatch(text, /Live location status is unavailable|Operational timing details are unavailable/);
+  });
+  for (const source of ["expectation", "actual", "adjustment"]) {
+    for (const [name, params] of [
+      ["today", { date: today }], ["past", { date: prior }], ["range", { start: prior, end: today }],
+    ] as const) {
+      await t.test(source + " outage, " + name, async () => {
+        fail = source;
+        const text = await render(params);
+        assert.match(text, /Service unavailable/);
+        assert.match(text, /Operational timing details are unavailable/);
+        assert.match(text, /Records/);
+        assert.doesNotMatch(text, /No milestones configured|No service cycles were effective|Open a service day when/);
+        assert.doesNotMatch(text, /Service not recorded|No operational exceptions were identified/);
+        if (name === "today") assert.match(text, /Live location status is unavailable/);
+      });
+    }
+  }
+  await t.test("only live replay fails, summary and verified timing remain", async () => {
+    fail = "replay";
+    const text = await render({ date: today, spaceId: "2C" });
+    assert.match(text, /Live location status is unavailable/);
+    assert.match(text, /Late service milestones 1/);
+    assert.match(text, /Front Park.*12:03 Entered 12:06/);
+    assert.doesNotMatch(text, /Operational timing details are unavailable/);
+  });
+  await t.test("a genuine empty day keeps its empty state", async () => {
+    fail = "";
+    const text = await render({ date: prior });
+    assert.match(text, /No milestones configured|No service cycles were effective/);
+    assert.doesNotMatch(text, /Service unavailable|Live location status is unavailable/);
+  });
+  await t.test("unauthenticated requests still redirect before loading any report", async () => {
+    signedIn = false;
+    await assert.rejects(render({ date: today }), /NEXT_REDIRECT/);
+  });
 });

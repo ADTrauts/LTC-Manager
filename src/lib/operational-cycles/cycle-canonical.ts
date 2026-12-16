@@ -323,11 +323,19 @@ export type KeyPointOccurrenceSource = {
 };
 
 /** Latest append in one grain. Corrections stay in the lineage; they do not replace it. */
-export function currentKeyPointActual<T extends { recordedAt: Date }>(
+export function currentKeyPointActual<T extends { recordedAt: Date; id?: string; correctsActualId?: string | null }>(
   rows: readonly T[],
 ): T | null {
   if (rows.length === 0) return null;
-  return [...rows].sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime()).at(-1) ?? null;
+  const latest = rows.reduce((at, row) => Math.max(at, row.recordedAt.getTime()), -Infinity);
+  const tied = rows.filter((row) => row.recordedAt.getTime() === latest);
+  if (tied.length === 1) return tied[0]!;
+  // A correction and its predecessor can have the same database timestamp.
+  // Only the terminal append is current, regardless of input order.
+  const superseded = new Set(tied.flatMap((row) => row.correctsActualId ? [row.correctsActualId] : []));
+  const terminal = tied.filter((row) => !row.id || !superseded.has(row.id));
+  return (terminal.length ? terminal : tied)
+    .sort((a, b) => (a.id ?? "").localeCompare(b.id ?? "")).at(-1) ?? null;
 }
 
 /**
@@ -361,7 +369,9 @@ export function applyCanonicalKeyPointOccurrence<
 }
 
 export type ReviewKeyTimeOccurrenceInput = {
-  spaceId: string;
+  spaceId: string | null;
+  departmentId?: string | null;
+  cycleId?: string | null;
   cycleStableKey: string;
   cycleVersion: number;
   cycleLabel: string;
@@ -371,10 +381,19 @@ export type ReviewKeyTimeOccurrenceInput = {
 
 export type ReviewKeyTimeOccurrenceActual = {
   spaceId: string | null;
+  departmentId?: string | null;
   cycleStableKey: string;
   cycleVersion: number;
   recordedAt: Date;
 };
+
+function reviewOccurrenceGrain(row: {
+  departmentId?: string | null;
+  cycleStableKey: string;
+  spaceId: string | null;
+}): string {
+  return `${row.departmentId ?? ""}:${row.cycleStableKey}:${row.spaceId ?? ""}`;
+}
 
 /** Review occurrence is the current Key Point actual. A pointer on the expectation is ignored. */
 export function projectReviewKeyTimeOccurrences(
@@ -383,25 +402,23 @@ export function projectReviewKeyTimeOccurrences(
 ): Array<ReviewKeyTimeOccurrenceInput & { completedAt: Date | null }> {
   const grouped = new Map<string, ReviewKeyTimeOccurrenceActual[]>();
   for (const actual of actuals) {
-    if (!actual.spaceId) continue;
-    const key = `${actual.cycleStableKey}:${actual.spaceId}`;
+    const key = reviewOccurrenceGrain(actual);
     const list = grouped.get(key) ?? [];
     list.push(actual);
     grouped.set(key, list);
   }
   const projected = expectations.map((row) => {
-    const current = currentKeyPointActual(
-      grouped.get(`${row.cycleStableKey}:${row.spaceId}`) ?? [],
-    );
+    const current = currentKeyPointActual(grouped.get(reviewOccurrenceGrain(row)) ?? []);
     return { ...row, completedAt: current?.recordedAt ?? null };
   });
-  const seen = new Set(projected.map((row) => `${row.cycleStableKey}:${row.spaceId}`));
+  const seen = new Set(projected.map((row) => reviewOccurrenceGrain(row)));
   for (const [key, rows] of grouped) {
     if (seen.has(key)) continue;
     const current = currentKeyPointActual(rows);
-    if (!current?.spaceId) continue;
+    if (!current) continue;
     projected.push({
       spaceId: current.spaceId,
+      departmentId: current.departmentId ?? null,
       cycleStableKey: current.cycleStableKey,
       cycleVersion: current.cycleVersion,
       cycleLabel: current.cycleStableKey,

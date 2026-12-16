@@ -458,3 +458,48 @@ test("review occurrence follows the Key Point actual, including an actual with n
   assert.equal(projected[1]?.completedAt, recordedAt);
   assert.equal(projected[1]?.configuredDueLocal, "");
 });
+
+test("review occurrence does not let another department or a department point clear a room", () => {
+  const recordedAt = new Date("2026-12-14T17:06:00.000Z");
+  const projected = projectReviewKeyTimeOccurrences(
+    [
+      {
+        departmentId: "dietary",
+        spaceId: "2C",
+        cycleStableKey: "lunch_service_started",
+        cycleVersion: 4,
+        cycleLabel: "Lunch",
+        configuredDueLocal: "12:00",
+        adjustedDueLocal: null,
+      },
+      {
+        departmentId: "dietary",
+        spaceId: null,
+        cycleStableKey: "lunch_service_started",
+        cycleVersion: 4,
+        cycleLabel: "Lunch",
+        configuredDueLocal: "12:00",
+        adjustedDueLocal: null,
+      },
+    ],
+    [
+      {
+        departmentId: "evs",
+        spaceId: "2C",
+        cycleStableKey: "lunch_service_started",
+        cycleVersion: 4,
+        recordedAt,
+      },
+      {
+        departmentId: "dietary",
+        spaceId: null,
+        cycleStableKey: "lunch_service_started",
+        cycleVersion: 4,
+        recordedAt,
+      },
+    ],
+  );
+  assert.equal(projected[0]?.completedAt, null);
+  assert.equal(projected[1]?.completedAt, recordedAt);
+  assert.equal(projected.filter((row) => row.departmentId === "evs").length, 1);
+});

@@ -12,6 +12,7 @@ import {
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import {
   formatServiceDateLabel,
+  milestoneInRoom,
   presentOperationalReviewDay,
   type LocationFilterOption,
   type OperationalReviewDayPresentation,
@@ -90,7 +91,7 @@ function filterDayToSpace(
     },
     milestones: {
       ...day.milestones,
-      items: day.milestones.items.filter((row) => !row.spaceId || row.spaceId === spaceId),
+      items: day.milestones.items.filter((row) => milestoneInRoom(row, locations)),
     },
     assets: {
       ...day.assets,
@@ -282,7 +283,8 @@ export function presentOperationalReviewRange(
       count: totals.serviceLate,
       label: `${totals.serviceLate} late service milestone${totals.serviceLate === 1 ? "" : "s"}`,
     });
-  } else if (totals.serviceNotRecorded > 0) {
+  }
+  if (totals.serviceNotRecorded > 0) {
     summaryItems.push({
       id: "service-missing",
       name: "Service not recorded",
@@ -300,6 +302,16 @@ export function presentOperationalReviewRange(
   }
 
   const unavailableItems: ReviewSummaryItem[] = [];
+  const conflicts = presentedDays.reduce((sum, day) =>
+    sum + (day.unavailableDomains.find((item) => item.id === "service-deadline")?.count ?? 0), 0);
+  if (conflicts) {
+    unavailableItems.push({
+      id: "service-deadline",
+      name: "Service timing incomplete",
+      count: conflicts,
+      label: "Conflicting adjustments prevent a reliable deadline. Late totals are incomplete.",
+    });
+  }
   if (totals.evidenceUnavailableDays > 0) {
     unavailableItems.push({
       id: "evidence-unavailable-days",

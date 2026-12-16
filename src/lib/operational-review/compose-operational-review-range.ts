@@ -106,14 +106,16 @@ export function aggregateOperationalReviewDays(
     } else {
       totals.serviceEvaluatedDays += 1;
       for (const row of day.milestones.items) {
+        if (row.required === false) continue;
         totals.serviceExpected += 1;
-        if (row.actualOccurredAt) totals.serviceRecorded += 1;
-        else totals.serviceNotRecorded += 1;
+        if (row.actualLocal || row.actualOccurredAt) totals.serviceRecorded += 1;
+        else if (!row.pending) totals.serviceNotRecorded += 1;
         const variance = milestoneVarianceLabel({
           serviceDate: day.serviceDate,
           timezone: day.timezone,
           expectedTimeLocal: row.expectedTimeLocal,
           actualOccurredAt: row.actualOccurredAt,
+          keyPointActualLocal: row.actualLocal,
         });
         if (variance?.includes("late")) totals.serviceLate += 1;
       }
