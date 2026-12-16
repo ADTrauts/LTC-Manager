@@ -6,6 +6,7 @@ import { processNotificationOutboxRow } from "@/lib/notifications/processing";
 import { projectEstablishedKeyPoint, selectGoverningKeyPointTimings } from "@/lib/timeline";
 
 import { enqueueKeyPointDeadlineMoved, enqueueKeyPointOverdue, enqueueKeyPointRecorded } from "./key-point-attention";
+import { describeKeyPointAttention } from "./key-point-attention-fact";
 import { evaluateKeyPointOverdue } from "./key-point-time-evaluation";
 
 const day = "2026-12-15";
@@ -501,4 +502,64 @@ test("a failed Key Point owner read stays retryable", async () => {
   assert.equal(result.outcome, "failed");
   assert.equal(harness.events.get(opened!)?.processedAt ?? null, null);
   assert.deepEqual(harness.attempts, [opened]);
+});
+
+test("restoring the configured minute keeps the change instant and still alerts once it is past", () => {
+  const restoredAt = new Date(`${day}T16:08:00.000Z`);
+  const catalogs = [{
+    departmentId: "d",
+    cycles: [{
+      ...cycle(4),
+      label: "Lunch",
+      parentStableKey: null,
+      displaySequence: 0,
+      cycleType: "SERVICE" as const,
+      locationMode: "ALL_DEPARTMENT_UNITS" as const,
+      locationInheritFromParent: false,
+      mealType: null,
+      expectedMilestones: [],
+      unitIds: [],
+      spaceIds: [],
+      milestoneTimes: [],
+      applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      keyTimeGroups: [{ id: "g4", dueLocal: "12:00", displaySequence: 0, spaceIds: ["2C"] }],
+    }],
+  }];
+  const candidate = {
+    id: "exp4",
+    facilityId: "f",
+    departmentId: "d",
+    cycleId: "v4",
+    cycleStableKey: "lunch",
+    cycleVersion: 4,
+    cycleLabel: "Lunch v4",
+    keyTimeGroupId: "g4",
+    spaceId: "2C",
+    spaceName: "2C",
+    configuredDueLocal: "12:00",
+    adjustedDueLocal: "12:30",
+    adjustedAt: new Date(`${day}T15:00:00.000Z`),
+  };
+  const shared = {
+    catalogs,
+    candidates: [candidate],
+    actuals: [],
+    adjustments: [{ cycleId: "v4", adjustedDueLocal: "12:00", recordedAt: restoredAt }],
+    departmentId: "d",
+    spaceId: "2C",
+    cycleStableKey: "lunch",
+    serviceDate: day,
+    todayKey: day,
+    timeZone: zone,
+  };
+  const quiet = describeKeyPointAttention({ ...shared, nowLocalHhMm: "11:30" });
+  assert.equal(quiet.outcome, "inactive");
+  if (quiet.outcome === "inactive") {
+    assert.equal(quiet.changedAt?.toISOString(), restoredAt.toISOString());
+    assert.equal(quiet.endedReason, "deadline_moved");
+    assert.equal(quiet.expectedLocal, "12:00");
+  }
+  const late = describeKeyPointAttention({ ...shared, nowLocalHhMm: "12:08" });
+  assert.equal(late.outcome, "overdue");
+  if (late.outcome === "overdue") assert.equal(late.expectedLocal, "12:00");
 });

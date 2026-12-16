@@ -260,7 +260,8 @@ function winningDue(candidate: KeyPointCandidate, adjustment: { dueLocal: string
   return {
     dueLocal,
     adjustedDueLocal: adjusted,
-    adjustedAt: adjusted ? (cycleWins ? adjustment?.at ?? null : candidate.adjustedAt) : null,
+    // Restoring the configured minute still has an authoritative change instant.
+    adjustedAt: cycleWins ? adjustment?.at ?? null : candidate.adjustedAt,
   };
 }
 

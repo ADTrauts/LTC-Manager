@@ -23,6 +23,7 @@ export type WorkOrderDueSnapshot = {
   status: string;
   dueAt: Date | null;
   assignedEmployeeId: string | null;
+  responsibleDepartmentId?: string | null;
 };
 
 async function loadWorkOrder(tx: Tx, repairId: string) {
@@ -228,7 +229,8 @@ export async function syncWorkOrderDueAttention(
 
   if (afterState === "OVERDUE" && input.after.dueAt) {
     const opened = beforeState !== "OVERDUE" || dueChanged;
-    if (!opened && !assigneeChanged) return [];
+    const ownerChanged = input.before.responsibleDepartmentId !== input.after.responsibleDepartmentId;
+    if (!opened && !assigneeChanged && !ownerChanged) return [];
     const published = await enqueueWorkOrderOverdue(tx, {
       repairId: input.repairId,
       dueAt: input.after.dueAt,

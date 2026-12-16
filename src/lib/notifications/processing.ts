@@ -558,50 +558,9 @@ async function suppressStaleTimelineOpening(
       },
     };
   }
-  if (existing && existing.occurredAt > row.occurredAt && !existing.resolvedAt && !existing.expiresAt) {
-    return {
-      action: "done",
-      result: await finish(tx, row.id, {
-        outcome: confirmation.outcome === "resolved" ? "resolve_noop" : "expire_noop",
-        notificationId: existing.id,
-        recipientCount: 0,
-        unresolved: [],
-        note: null,
-      }),
-    };
-  }
-  if (confirmation.outcome === "resolved" && existing && !existing.resolvedAt) {
-    await tx.notification.update({
-      where: { id: existing.id },
-      data: { resolvedAt: row.occurredAt, expiresAt: null },
-    });
-    return {
-      action: "done",
-      result: await finish(tx, row.id, {
-        outcome: "resolved",
-        notificationId: existing.id,
-        recipientCount: 0,
-        unresolved: [],
-        note: null,
-      }),
-    };
-  }
-  if (confirmation.outcome === "ended" && existing && !existing.resolvedAt && !existing.expiresAt) {
-    await tx.notification.update({
-      where: { id: existing.id },
-      data: { expiresAt: row.occurredAt },
-    });
-    return {
-      action: "done",
-      result: await finish(tx, row.id, {
-        outcome: "expired",
-        notificationId: existing.id,
-        recipientCount: 0,
-        unresolved: [],
-        note: null,
-      }),
-    };
-  }
+  // This is an opening, not the time of the owner transition. The owner's
+  // overdue_resolved or overdue_ended row carries the terminal time and reason.
+  // Settling here would cause that row to skip the authoritative transition.
   return {
     action: "done",
     result: await finish(tx, row.id, {
@@ -621,10 +580,11 @@ async function expireThread(
   policy: Extract<AttentionPolicyResult, { outcome: "expire" }>,
 ): Promise<NotificationProcessingResult> {
   if (parsed.kind === "work_order_end") {
-    const ended = await endWorkOrderAssignmentAttention(tx, {
+    const { ended } = await endWorkOrderAssignmentAttention(tx, {
       facilityId: row.facilityId,
       repairId: parsed.repairId,
       occurredAt: row.occurredAt,
+      assignmentEventId: parsed.assignmentEventId,
       endedReason: "responsibility_ended",
     });
     return finish(tx, row.id, {
@@ -662,6 +622,21 @@ async function expireThread(
       unresolved: [],
       note: null,
     });
+  }
+  if (parsed.kind === "work_order_overdue_end" && parsed.policyInput.eventType === "work_order.overdue_ended") {
+    const confirmation = await confirmWorkOrderOverdueOpening(tx, {
+      repairId: parsed.thread.repairId,
+      at: row.occurredAt,
+    });
+    if (confirmation.outcome === "overdue") {
+      return finish(tx, row.id, {
+        outcome: "expire_noop",
+        notificationId: existing.id,
+        recipientCount: 0,
+        unresolved: [],
+        note: null,
+      });
+    }
   }
   const prior =
     existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata)
@@ -1075,6 +1050,7 @@ async function notifyThread(
       facilityId: row.facilityId,
       repairId: parsed.thread.repairId,
       assigneeEmployeeId: parsed.assigneeEmployeeId,
+      assignmentEventId: parsed.thread.assignmentEventId,
       notificationId,
       occurredAt: row.occurredAt,
     });
@@ -1105,28 +1081,48 @@ async function endWorkOrderAssignmentAttention(
     occurredAt: Date;
     endedReason: "responsibility_ended";
     exceptNotificationId?: string | null;
-    assignmentEventId?: string | null;
+    assignmentEventId: string;
   },
-): Promise<number> {
+): Promise<{ ended: number; newerAtSameTime: boolean }> {
   const rows = await tx.notification.findMany({
     where: {
       facilityId: input.facilityId,
       category: "work_order",
+      sourceType: "work_order_assignment",
+      metadata: { path: ["repairId"], equals: input.repairId },
       resolvedAt: null,
       expiresAt: null,
       ...(input.exceptNotificationId ? { id: { not: input.exceptNotificationId } } : {}),
     },
     select: { id: true, metadata: true, sourceType: true, occurredAt: true },
   });
+  // Order equal instants by the repair's own history. Fetch only the tied assignments.
+  const tiedIds = rows.flatMap((row) => {
+    if (row.occurredAt.getTime() !== input.occurredAt.getTime()) return [];
+    const id = metadataRecord(row.metadata).assignmentEventId;
+    return typeof id === "string" ? [id] : [];
+  });
+  const history = tiedIds.length
+    ? await tx.repairUpdate.findMany({
+        where: { repairId: input.repairId, id: { in: [...tiedIds, input.assignmentEventId] } },
+        orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+      })
+    : [];
+  const position = new Map(history.map((row, index) => [row.id, index] as const));
+  const current = position.get(input.assignmentEventId);
   let ended = 0;
+  let newerAtSameTime = false;
   for (const row of rows) {
     if (row.sourceType !== "work_order_assignment") continue;
     const prior = metadataRecord(row.metadata);
-    if (prior.repairId !== input.repairId) continue;
-    if (row.occurredAt > input.occurredAt) continue;
+    if (prior.repairId !== input.repairId || row.occurredAt > input.occurredAt) continue;
     if (row.occurredAt.getTime() === input.occurredAt.getTime()) {
-      const older = await assignmentHistoryIsOlder(tx, input.repairId, prior.assignmentEventId, input.assignmentEventId);
-      if (!older) continue;
+      if (typeof prior.assignmentEventId !== "string") continue;
+      const sibling = position.get(prior.assignmentEventId);
+      if (sibling === undefined || current === undefined) continue;
+      if (sibling > current) newerAtSameTime = true;
+      if (sibling >= current) continue;
     }
     await tx.notification.update({
       where: { id: row.id },
@@ -1137,7 +1133,7 @@ async function endWorkOrderAssignmentAttention(
     });
     ended += 1;
   }
-  return ended;
+  return { ended, newerAtSameTime };
 }
 
 /**
@@ -1151,22 +1147,18 @@ async function settleWorkOrderAssignment(
     facilityId: string;
     repairId: string;
     assigneeEmployeeId: string;
+    assignmentEventId: string;
     notificationId: string;
     occurredAt: Date;
   },
 ): Promise<void> {
-  const currentMeta = await tx.notification.findUnique({
-    where: { id: input.notificationId },
-    select: { metadata: true },
-  });
-  const currentEventId = metadataRecord(currentMeta?.metadata ?? null).assignmentEventId;
-  await endWorkOrderAssignmentAttention(tx, {
+  const { newerAtSameTime } = await endWorkOrderAssignmentAttention(tx, {
     facilityId: input.facilityId,
     repairId: input.repairId,
     occurredAt: input.occurredAt,
     endedReason: "responsibility_ended",
     exceptNotificationId: input.notificationId,
-    assignmentEventId: typeof currentEventId === "string" ? currentEventId : null,
+    assignmentEventId: input.assignmentEventId,
   });
   const repair = await tx.repair.findFirst({
     where: { id: input.repairId, unit: { facilityId: input.facilityId } },
@@ -1180,13 +1172,14 @@ async function settleWorkOrderAssignment(
     where: {
       facilityId: input.facilityId,
       category: "work_order",
+      sourceType: "work_order_assignment",
       id: { not: input.notificationId },
       occurredAt: { gt: input.occurredAt },
       metadata: { path: ["repairId"], equals: input.repairId },
     },
     select: { id: true },
   });
-  if (stillAssigned && !newer) return;
+  if (stillAssigned && !newer && !newerAtSameTime) return;
   const current = await tx.notification.findUnique({
     where: { id: input.notificationId },
     select: { metadata: true, resolvedAt: true, expiresAt: true },
@@ -1233,25 +1226,6 @@ async function settleAssignmentEpisodes(
       data: { resolvedAt: newer.occurredAt },
     });
   }
-}
-
-async function assignmentHistoryIsOlder(
-  tx: Prisma.TransactionClient,
-  repairId: string,
-  siblingEventId: Prisma.JsonValue | undefined,
-  currentEventId: string | null | undefined,
-): Promise<boolean> {
-  if (typeof siblingEventId !== "string" || !currentEventId) return false;
-  const updates = (tx as { repairUpdate?: { findMany?: (args: unknown) => Promise<Array<{ id: string }>> } }).repairUpdate;
-  if (!updates?.findMany) return false;
-  const rows = await updates.findMany({
-    where: { repairId },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true },
-  });
-  const sibling = rows.findIndex((row) => row.id === siblingEventId);
-  const current = rows.findIndex((row) => row.id === currentEventId);
-  return sibling >= 0 && current >= 0 && sibling < current;
 }
 
 async function updateOpenThread(
