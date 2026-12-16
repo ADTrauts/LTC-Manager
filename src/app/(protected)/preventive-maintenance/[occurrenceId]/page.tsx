@@ -12,16 +12,21 @@ import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentat
 import {
   activePmRunWorkOrder,
   formatPmRunPriority,
-  presentPmOccurrenceStateLabel,
+  pmRunStateLabel,
   presentPmProcedureField,
+  type PmRunWorkOrderSummary,
 } from "@/lib/preventive-maintenance/run-board";
-import { presentPmOccurrence } from "@/lib/preventive-maintenance/version-semantics";
 import { isPmActiveWorkOrderStatus } from "@/lib/preventive-maintenance/active-work-order";
 import { loadPlantRunDepartment, loadPmOccurrenceDetail } from "@/lib/preventive-maintenance/run-load";
 
 type PageProps = {
   params: Promise<{ occurrenceId: string }>;
 };
+
+function workOrderHref(workOrder: PmRunWorkOrderSummary): string | null {
+  if (workOrder.locationLabel === null) return null;
+  return `/repairs/${workOrder.id}`;
+}
 
 export default async function PreventiveMaintenanceOccurrencePage({ params }: PageProps) {
   noStore();
@@ -37,16 +42,10 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
     departmentId: department.id,
     occurrenceId,
   });
-  if (!detail.row) notFound();
+  if (!detail.authority.canView || !detail.row) notFound();
   const row = detail.row;
   const active = activePmRunWorkOrder(row.workOrders);
-  const state = presentPmOccurrenceStateLabel(
-    presentPmOccurrence({
-      status: row.occurrenceStatus,
-      scheduledDate: row.scheduledDate,
-      facilityToday: row.facilityToday,
-    }),
-  );
+  const state = pmRunStateLabel(row);
   const skipBlocked = active
     ? "Cancel or complete the active Work Order first."
     : row.occurrenceStatus !== "OPEN"
@@ -54,7 +53,11 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
       : null;
 
   return (
-    <section className="space-y-6" data-testid="pm-occurrence-detail">
+    <section
+      className="space-y-6"
+      data-testid="pm-occurrence-detail"
+      data-occurrence-key={row.timeline?.entry.identity.occurrenceKey}
+    >
       <header className="space-y-3">
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">Maintenance</h1>
         <MaintenanceSubNav role={session.role} activeId="preventive" />
@@ -124,15 +127,21 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
             <ul className="space-y-2 text-sm">
               {row.workOrders.map((wo) => {
                 const isActive = isPmActiveWorkOrderStatus(wo.status);
+                const href = workOrderHref(wo);
                 return (
                   <li key={wo.id} data-testid={isActive ? "pm-active-work-order" : "pm-historical-work-order"}>
-                    <Link href={`/repairs/${wo.id}`} className="font-medium underline underline-offset-2">
-                      {wo.repairCode}
-                    </Link>
+                    {href ? (
+                      <Link href={href} className="font-medium underline underline-offset-2">
+                        {wo.repairCode}
+                      </Link>
+                    ) : (
+                      <span className="font-medium">{wo.repairCode}</span>
+                    )}
                     {" · "}
                     {repairStatusProductLabel(wo.status as "OPEN")}
                     {" · "}
                     {wo.assigneeLabel ?? "Unassigned"}
+                    {wo.locationLabel ? ` · ${wo.locationLabel}` : ""}
                     {isActive ? " · current" : ""}
                   </li>
                 );

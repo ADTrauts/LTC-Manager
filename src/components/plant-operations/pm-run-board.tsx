@@ -6,28 +6,21 @@ import {
   activePmRunWorkOrder,
   formatPmRunPriority,
   hasPmAttention,
-  presentPmOccurrenceStateLabel,
+  pmRunStateLabel,
   type PmRunRowInput,
   type PmRunBoardCounts,
+  type PmRunWorkOrderSummary,
 } from "@/lib/preventive-maintenance/run-board";
 import { repairStatusProductLabel } from "@/lib/asset-operations/repair-presentation";
-import { presentPmOccurrence } from "@/lib/preventive-maintenance/version-semantics";
 import { preventiveMaintenancePlanHref } from "@/lib/department-administration";
 
 function occurrenceHref(occurrenceId: string | null) {
   return occurrenceId ? `/preventive-maintenance/${occurrenceId}` : null;
 }
 
-function rowStateLabel(row: PmRunRowInput) {
-  if (!row.occurrenceId) return presentPmOccurrenceStateLabel("PROJECTED");
-  if (row.configurationIssue && row.occurrenceStatus === "OPEN") return "Needs configuration";
-  return presentPmOccurrenceStateLabel(
-    presentPmOccurrence({
-      status: row.occurrenceStatus,
-      scheduledDate: row.scheduledDate,
-      facilityToday: row.facilityToday,
-    }),
-  );
+function repairHref(workOrder: PmRunWorkOrderSummary): string | null {
+  if (workOrder.locationLabel === null) return null;
+  return `/repairs/${workOrder.id}`;
 }
 
 function PmRunRow({
@@ -46,6 +39,7 @@ function PmRunRow({
     <article
       className="rounded-lg border border-zinc-200 bg-white px-3 py-3"
       data-testid={row.occurrenceId ? `pm-run-row-${row.occurrenceId}` : "pm-run-projected-row"}
+      data-occurrence-key={row.timeline?.entry.identity.occurrenceKey}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
@@ -71,8 +65,8 @@ function PmRunRow({
           </p>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <StatusBadge variant={rowStateLabel(row) === "Overdue" ? "warning" : "neutral"}>
-            {rowStateLabel(row)}
+          <StatusBadge variant={pmRunStateLabel(row) === "Overdue" ? "warning" : "neutral"}>
+            {pmRunStateLabel(row)}
           </StatusBadge>
           {row.planStatus === "RETIRED" ? (
             <p className="text-xs text-zinc-600" data-testid="pm-plan-retired-flag">
@@ -102,11 +96,16 @@ function PmRunRow({
           <div>
             <dt className="inline text-zinc-500">Work Order: </dt>
             <dd className="inline">
-              <Link href={`/repairs/${active.id}`} className="underline underline-offset-2">
-                {active.repairCode}
-              </Link>{" "}
+              {repairHref(active) ? (
+                <Link href={repairHref(active)!} className="underline underline-offset-2">
+                  {active.repairCode}
+                </Link>
+              ) : (
+                <span>{active.repairCode}</span>
+              )}{" "}
               · {repairStatusProductLabel(active.status as "OPEN")} ·{" "}
               {active.assigneeLabel ?? "Unassigned"}
+              {active.locationLabel ? ` · ${active.locationLabel}` : ""}
             </dd>
           </div>
         ) : row.configurationIssue ? (
@@ -124,9 +123,25 @@ function PmRunRow({
         )}
       </dl>
       {historical.length > 0 ? (
-        <p className="mt-1 text-xs text-zinc-500">
-          Earlier Work Orders: {historical.map((wo) => `${wo.repairCode} (${wo.status.toLowerCase()})`).join(", ")}
-        </p>
+        <ul className="mt-1 space-y-1 text-xs text-zinc-500">
+          {historical.map((wo) => {
+            const href = repairHref(wo);
+            return (
+              <li key={wo.id}>
+                Earlier Work Order:{" "}
+                {href ? (
+                  <Link href={href} className="underline underline-offset-2">
+                    {wo.repairCode}
+                  </Link>
+                ) : (
+                  wo.repairCode
+                )}{" "}
+                ({wo.status.toLowerCase()})
+                {wo.locationLabel ? ` · ${wo.locationLabel}` : ""}
+              </li>
+            );
+          })}
+        </ul>
       ) : null}
       <p className="mt-2 text-xs">
         <Link
@@ -259,7 +274,7 @@ export function PmRunBoard({
         ))}
       </nav>
 
-      {publishedPlanCount === 0 ? (
+      {publishedPlanCount === 0 && !hasPmAttention(counts) ? (
         <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-6 text-sm text-zinc-700" data-testid="pm-run-no-plans">
           No Preventive Maintenance Plans are published.
           {canDraft ? (
@@ -274,7 +289,7 @@ export function PmRunBoard({
       ) : null}
 
       {view === "attention" ? (
-        publishedPlanCount > 0 && !hasPmAttention(counts) && grouped.needsConfiguration.length === 0 ? (
+        publishedPlanCount > 0 && !hasPmAttention(counts) ? (
           <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-6 text-sm text-zinc-700" data-testid="pm-run-empty">
             No preventive maintenance needs attention right now.
           </p>

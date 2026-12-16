@@ -47,14 +47,13 @@ import { isAiRecoveryAssistantEnabled } from "@/lib/feature-flags";
 import { loadContextualKnowledge } from "@/lib/knowledge/contextual";
 import { prisma } from "@/lib/prisma";
 import { formatIssueTimestamp } from "@/lib/work/issues/format-issue-time";
-import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
+import { presentPmRepairDetail, type PmAuthorizedRepair } from "@/lib/preventive-maintenance/pm-context";
+import { loadPlantRunDepartment, loadPmOccurrenceDetail } from "@/lib/preventive-maintenance/run-load";
 import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentation";
 import {
-  presentPmOccurrenceStateLabel,
   presentPmProcedureField,
   presentPmWorkOrderKindLabel,
 } from "@/lib/preventive-maintenance/run-board";
-import { presentPmOccurrence } from "@/lib/preventive-maintenance/version-semantics";
 import { facilityCivilToday } from "@/lib/preventive-maintenance/civil-date";
 import {
   getIssueCopy,
@@ -131,8 +130,12 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
           scheduledDate: true,
           status: true,
           plan: { select: { asset: { select: { name: true, assetCode: true } } } },
+          planVersionId: true,
+          completedAt: true,
+          skippedAt: true,
           planVersion: {
             select: {
+              id: true,
               name: true,
               maintenanceCategory: { select: { label: true } },
               procedureVersion: {
@@ -266,6 +269,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   });
   const plantOrAssetOps = await isSharedAssetOperationsEnabled(session.facilityId, session);
   const tz = facility.timezone;
+  const now = new Date();
   const deptNav = await resolveActiveDepartmentForShell(session, await cookies());
   const closeoutDepartmentId =
     repair.responsibleDepartmentId ?? deptNav.activeDepartmentId ?? repair.unit.facilityId;
@@ -327,10 +331,38 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     workOrderKind: repair.workOrderKind,
     hasLinkedAssetIssue: Boolean(linkedIssue),
   });
-  const pmContext = presentPmWorkOrderContext({
-    workOrderKind: repair.workOrderKind,
-    pmOccurrence: repair.pmOccurrence,
-  });
+  // Use the schedule route's department and permission checks before loading sibling repairs.
+  const plant = repair.pmOccurrence && hasAtLeastRole(session.role, "SUPERVISOR")
+    ? await loadPlantRunDepartment(session)
+    : null;
+  const schedule = plant && repair.pmOccurrence
+    ? await loadPmOccurrenceDetail(session, {
+        facilityId: session.facilityId,
+        departmentId: plant.id,
+        occurrenceId: repair.pmOccurrence.id,
+        now,
+      })
+    : null;
+  const scheduleRow = schedule?.authority.canView ? schedule.row : null;
+  const viewedRepair: PmAuthorizedRepair = {
+    id: repair.id,
+    status: repair.status,
+    spaceId: repair.spaceId,
+    unitId: repair.unitId,
+  };
+  const authorizedRepairs = scheduleRow?.workOrders ?? [viewedRepair];
+  const pmContext = repair.pmOccurrence
+    ? presentPmRepairDetail({
+        now,
+        timeZone: tz,
+        facilityToday: facilityCivilToday(tz, now),
+        departmentId: scheduleRow?.departmentId ?? repair.responsibleDepartmentId,
+        assetId: repair.asset?.id ?? null,
+        repair,
+        occurrence: repair.pmOccurrence,
+        authorizedRepairs,
+      })
+    : null;
   const responsibility = projectAssetResponsibility({
     department: repair.asset?.department ?? repair.responsibleDepartment,
     responsibleOrganization: repair.asset?.responsibleOrganization ?? null,
@@ -338,7 +370,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   });
   const locationLabel = formatAssetLocationLabel({
     unitName: repair.unit.name,
-    spaceName: repair.space?.name ?? repair.asset?.space?.name ?? null,
+    spaceName: repair.space?.name ?? (repair.workOrderKind === "PREVENTIVE" ? null : repair.asset?.space?.name ?? null),
   });
   const assetCondition = repair.asset
     ? presentAssetLifecycleAndCondition(repair.asset.status)
@@ -461,7 +493,11 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
 
       {pmContext ? (
         <AppCard title="Preventive Maintenance" subtitle="Scheduled obligation for this Work Order">
-          <dl className="grid gap-3 text-sm sm:grid-cols-2" data-testid="pm-work-order-context">
+          <dl
+            className="grid gap-3 text-sm sm:grid-cols-2"
+            data-testid="pm-work-order-context"
+            data-occurrence-key={pmContext.timeline?.entry.identity.occurrenceKey ?? ""}
+          >
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Plan</dt>
               <dd data-testid="pm-context-plan">{pmContext.planName}</dd>
@@ -474,17 +510,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Scheduled maintenance</dt>
-              <dd data-testid="pm-context-state">
-                {pmContext.occurrenceStatus
-                  ? presentPmOccurrenceStateLabel(
-                      presentPmOccurrence({
-                        status: pmContext.occurrenceStatus,
-                        scheduledDate: pmContext.scheduledDate,
-                        facilityToday: facilityCivilToday(facility.timezone),
-                      }),
-                    )
-                  : "—"}
-              </dd>
+              <dd data-testid="pm-context-state">{pmContext.timeline?.entry.ownerStatusLabel ?? "Scheduled"}</dd>
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Asset</dt>
@@ -511,7 +537,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
               </div>
             ) : null}
           </dl>
-          {hasAtLeastRole(session.role, "SUPERVISOR") ? (
+          {scheduleRow ? (
             <p className="mt-3 text-sm">
               <Link
                 href={`/preventive-maintenance/${pmContext.occurrenceId}`}

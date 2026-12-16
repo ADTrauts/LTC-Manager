@@ -125,6 +125,7 @@ async function loadCardView({
 }): Promise<CardView> {
   let state: "ready" | "quiet" | "not_configured" | "unavailable" = "unavailable";
   let message = "This card could not be loaded.";
+  let restricted = false;
   let metrics: readonly DashboardMetric[] = [];
   let lines: DashboardReadyModel["lines"] = [];
   try {
@@ -142,6 +143,7 @@ async function loadCardView({
       } else if (result.state === "quiet") {
         state = "quiet";
         message = result.message;
+        restricted = result.restricted === true;
       } else if (result.state === "not_configured") {
         state = "not_configured";
         message = result.reason.message;
@@ -156,6 +158,7 @@ async function loadCardView({
       } else if (result.state === "quiet") {
         state = "quiet";
         message = result.message;
+        restricted = result.restricted === true;
       } else if (result.state === "not_configured") {
         state = "not_configured";
         message = result.reason.message;
@@ -169,7 +172,10 @@ async function loadCardView({
   const shownMetrics =
     eligible.form === "summary" || size !== "S" ? metrics : knownMetrics.length > 0 ? knownMetrics : metrics.slice(0, 1);
   const availabilityLine = (item: DashboardReadyModel["lines"][number]) =>
-    item.id === "call-offs-incomplete" || item.id === "coverage-incomplete" || item.id === "maintenance-incomplete";
+    item.id === "call-offs-incomplete" ||
+    item.id === "coverage-incomplete" ||
+    item.id === "maintenance-incomplete" ||
+    item.id === "pm-incomplete";
   const criticalLines = lines.filter(availabilityLine);
   const ordinaryLines = lines.filter((item) => !availabilityLine(item));
   const keptLines = ordinaryLines.slice(0, lineLimit(size));
@@ -182,7 +188,7 @@ async function loadCardView({
     ...item,
     href: item.href && isDashboardHrefAuthorized(viewer, item.href) ? dashboardHrefForViewer(viewer, item.href) : null,
   }));
-  const headerHref = eligible.drillDown?.href ? dashboardHrefForViewer(viewer, eligible.drillDown.href) : null;
+  const headerHref = !restricted && eligible.drillDown?.href ? dashboardHrefForViewer(viewer, eligible.drillDown.href) : null;
   return { state, message, metrics: shownMetrics, lines: shownLines, headerHref };
 }
 

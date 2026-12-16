@@ -4,7 +4,7 @@ import test from "node:test";
 
 import ts from "typescript";
 
-import { loadCallOffs, loadCoverage, loadMaintenance } from "@/lib/dashboard/cards/load";
+import { loadCallOffs, loadCoverage, loadMaintenance, loadPm } from "@/lib/dashboard/cards/load";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
@@ -32,11 +32,12 @@ function loadCardView() {
     eligible: {
       card: { id: string; load: typeof loadCoverage };
       form: "full" | "summary";
-      accessMode: "MANAGE" | "SUMMARY";
+      accessMode: "MANAGE" | "SUMMARY" | "VIEW";
+      drillDown?: { href: string };
     };
     size: "S" | "M";
     faultCardId: string | null;
-  }) => Promise<{ state: string; metrics: { label: string; value: unknown }[]; lines: { title: string; id?: string }[]; message: string }>;
+  }) => Promise<{ state: string; headerHref: string | null; metrics: { label: string; value: unknown }[]; lines: { title: string; id?: string }[]; message: string }>;
 }
 
 test("a small Dashboard card keeps the known issue and the incomplete warning", async () => {
@@ -151,5 +152,99 @@ test("a small or summary maintenance card keeps the incomplete work order warnin
     assert.ok(result.lines.some((line) => line.id === "maintenance-incomplete"));
     assert.equal(result.lines.some((line) => line.title === "Repair cooler"), false);
     assert.ok(result.metrics.some((metric) => metric.label === "Open"));
+  }
+});
+
+test("a small preventive maintenance card keeps due soon and the incomplete warning", async () => {
+  const view = loadCardView();
+  const viewer = {
+    role: "FACILITY_ADMINISTRATOR",
+    scope: { kind: "FACILITY" },
+    scopeDepartmentIds: ["plant", "other"],
+    routeFlags: {},
+    session: { facilityId: "f", role: "FACILITY_ADMINISTRATOR", authKind: "user" },
+    departments: [
+      { id: "plant", name: "Plant" },
+      { id: "other", name: "Other" },
+    ],
+    operators: {},
+    departmentAccess: { plant: "MANAGE", other: "MANAGE" },
+  } as unknown as DashboardViewer;
+  const counts = {
+    overdue: 0,
+    dueToday: 0,
+    dueSoon: 1,
+    unassigned: 0,
+    needsConfiguration: 1,
+    completed: 0,
+    skipped: 0,
+    projected: 0,
+  };
+  const facts = {
+    departmentIds: ["plant", "other"],
+    capabilities: async () =>
+      new Map([
+        ["plant", { has: new Set(["plant.maintenance"]) }],
+        ["other", { has: new Set(["plant.maintenance"]) }],
+      ]),
+    pmBoard: async (id: string) => {
+      if (id === "other") throw new Error("database connection denied");
+      return { authority: { canView: true }, counts, publishedPlanCount: 1 };
+    },
+  } as unknown as DashboardFactPack;
+  for (const size of ["S", "M"] as const) {
+    const result = await view({
+      viewer,
+      facts,
+      faultCardId: null,
+      size,
+      eligible: { card: { id: "pm_due", load: loadPm }, form: "full", accessMode: "MANAGE" },
+    });
+    assert.equal(result.state, "ready");
+    assert.ok(result.metrics.some((metric) => metric.label === "Due soon" && metric.value === 1));
+    assert.ok(result.metrics.some((metric) => metric.label === "Needs configuration"));
+    assert.ok(result.lines.some((line) => line.id === "pm-incomplete"));
+  }
+  const restricted = await view({
+    viewer: { ...viewer, departmentAccess: { plant: "SUMMARY", other: "NONE" } },
+    facts: {
+      departmentIds: ["plant"],
+      capabilities: async () => new Map([["plant", { has: new Set(["plant.maintenance"]) }]]),
+      pmBoard: async () => ({ authority: { canView: false }, counts, publishedPlanCount: 0 }),
+    } as unknown as DashboardFactPack,
+    faultCardId: null,
+    size: "S",
+    eligible: { card: { id: "pm_due", load: loadPm }, form: "full", accessMode: "VIEW" },
+  });
+  assert.equal(restricted.state, "quiet");
+  assert.equal(restricted.message, "Preventive maintenance is restricted.");
+  assert.notEqual(restricted.message, "Preventive maintenance is up to date.");
+
+  // General access can allow navigation even when the PM owner denies it.
+  for (const size of ["S", "M"] as const) {
+    for (const canView of [false, true]) {
+      const card = await view({
+        viewer,
+        facts: {
+          departmentIds: ["plant"],
+          capabilities: async () => new Map([["plant", { has: new Set(["plant.maintenance"]) }]]),
+          pmBoard: async () => ({
+            authority: { canView },
+            counts: { ...counts, dueSoon: 0, needsConfiguration: 0 },
+            publishedPlanCount: 1,
+          }),
+        } as unknown as DashboardFactPack,
+        eligible: {
+          card: { id: "pm_due", load: loadPm },
+          form: "full",
+          accessMode: "MANAGE",
+          drillDown: { href: "/preventive-maintenance" },
+        },
+        size,
+        faultCardId: null,
+      });
+      assert.equal(card.state, "quiet");
+      assert.equal(card.headerHref, canView ? "/preventive-maintenance" : null);
+    }
   }
 });

@@ -271,7 +271,7 @@ export default async function RepairsPage({ searchParams }: RepairsPageProps) {
             });
             const locationLabel = formatAssetLocationLabel({
               unitName: repair.unit.name,
-              spaceName: repair.space?.name ?? repair.asset?.space?.name ?? null,
+              spaceName: repair.space?.name ?? (repair.workOrderKind === "PREVENTIVE" ? null : repair.asset?.space?.name ?? null),
             });
             const assigneeName = repair.assignedEmployee
               ? `${repair.assignedEmployee.firstName} ${repair.assignedEmployee.lastName}`.trim()
