@@ -177,7 +177,7 @@ export function presentOperationalReviewRange(
     href: reviewDayHref(day.serviceDate, spaceId, definition),
     quiet: day.quiet,
     empty: day.empty,
-    exceptionLabels: day.summaryItems.map((item) => item.label),
+    exceptionLabels: day.summaryItems.filter((item) => item.id !== "work-orders").map((item) => item.label),
     unavailableLabels: day.unavailableDomains.map((item) => item.label),
   }));
 
@@ -505,7 +505,7 @@ export function presentOperationalReviewRange(
   if (workOrders?.status === "unavailable" && workOrders.message) {
     unavailableItems.push({
       id: "work-orders-unavailable",
-      name: "Work Orders unavailable",
+      name: "Days with incomplete Work Order history",
       count: workOrderSources.filter((day) => day.status === "unavailable").length,
       label: workOrders.message,
     });
@@ -524,7 +524,7 @@ export function presentOperationalReviewRange(
     empty: !hasAnyItem,
     quiet:
       hasAnyItem &&
-      summaryItems.length === 0 &&
+      summaryItems.every((item) => item.id === "work-orders") &&
       unavailableItems.length === 0 &&
       !scopedDays.some((day) =>
         day.evidence.occurrences.some((row) => row.state === "overdue" || row.state === "needs_review"),

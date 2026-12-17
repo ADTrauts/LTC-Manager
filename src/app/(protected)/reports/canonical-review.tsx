@@ -189,7 +189,7 @@ export function CanonicalReview({
             {liveLocationsUnavailable ? (
               <p role="status" className="text-sm text-amber-800">Live location status is unavailable.</p>
             ) : null}
-            {presentation.quiet && !liveLocationsUnavailable && presentation.unavailableDomains.length === 0 ? (
+            {presentation.quiet && !liveLocationsUnavailable && presentation.summaryItems.length === 0 && presentation.unavailableDomains.length === 0 ? (
               <ReviewMuted>No operational exceptions were identified for this service day.</ReviewMuted>
             ) : (
               <div className="space-y-3">
@@ -490,7 +490,7 @@ export function CanonicalReview({
       {presentation.workOrders ? (
         <ReviewCard
           title="Work Orders"
-          subtitle="Recorded activity in this period. Plant keeps the repair."
+          subtitle="Requests, recorded statuses, and closures in this period."
           testId="review-work-orders"
         >
           {presentation.workOrders.status === "unavailable" && presentation.workOrders.message ? (

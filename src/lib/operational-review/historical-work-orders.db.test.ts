@@ -47,12 +47,19 @@ const skip = databaseUrl
 
 function sameDisposableTarget() {
   const keys = ["DATABASE_URL", "DIRECT_URL", "VERIFY_DATABASE_URL"] as const;
-  const targets = keys.map((key) => ({ key, ...assertDisposableDatabaseUrl(process.env[key]) }));
+  const targets = keys.map((key) => {
+    const raw = process.env[key];
+    const target = assertDisposableDatabaseUrl(raw);
+    const url = new URL(raw!);
+    return { key, ...target, port: url.port || "5432", schema: url.searchParams.get("schema") ?? "public" };
+  });
   const [first] = targets;
   assert.ok(first);
   for (const target of targets) {
     assert.equal(target.databaseName, first.databaseName, `${target.key} names a different database`);
     assert.equal(target.host, first.host, `${target.key} names a different host`);
+    assert.equal(target.port, first.port, `${target.key} names a different port`);
+    assert.equal(target.schema, first.schema, `${target.key} names a different schema`);
   }
   return first.databaseName;
 }
@@ -61,7 +68,7 @@ function session(input: {
   facilityId: string;
   userId: string;
   departmentId: string;
-  role: "SUPERVISOR" | "STAFF";
+  role: "SUPERVISOR" | "STAFF" | "FACILITY_ADMINISTRATOR";
   email: string;
 }): FacilitySession {
   return {
@@ -116,9 +123,10 @@ test("historical work order reads keep the recorded close and write nothing", { 
   const facilityName = `Front Park ${suffix}`;
   const userIds: string[] = [];
   try {
-    for (const key of ["SUPERVISOR", "STAFF"] as const) {
+    for (const key of ["SUPERVISOR", "STAFF", "FACILITY_ADMINISTRATOR"] as const) {
       await db.role.upsert({ where: { key }, create: { key, name: key }, update: { isActive: true } });
     }
+    const adminRole = await db.role.findUniqueOrThrow({ where: { key: "FACILITY_ADMINISTRATOR" } });
     const supervisorRole = await db.role.findUniqueOrThrow({ where: { key: "SUPERVISOR" } });
     const staffRole = await db.role.findUniqueOrThrow({ where: { key: "STAFF" } });
     const org = await db.organization.create({ data: { name: `TL02F4 ${suffix}` } });
@@ -214,6 +222,8 @@ test("historical work order reads keep the recorded close and write nothing", { 
     const requesterEmail = `tl02f4-requester-${suffix}@example.invalid`;
     const techEmail = `tl02f4-tech-${suffix}@example.invalid`;
     const restrictedEmail = `tl02f4-restricted-${suffix}@example.invalid`;
+    const adminEmail = `tl02f4-admin-${suffix}@example.invalid`;
+    const adminUserId = await account(adminEmail, adminRole.id, "FACILITY_ADMINISTRATOR", plant.id);
     const plantUserId = await account(plantEmail, supervisorRole.id, "SUPERVISOR", plant.id);
     const dietaryUserId = await account(dietaryEmail, supervisorRole.id, "SUPERVISOR", dietary.id);
     const requesterUserId = await account(requesterEmail, staffRole.id, "STAFF", dietary.id);
@@ -467,8 +477,21 @@ test("historical work order reads keep the recorded close and write nothing", { 
       end: DAY,
       client: traced as unknown as PrismaClient,
     });
-    const again = await read({
+    const unresolved = await read({
       session: plantSession,
+      departmentIds: [plant.id, dietary.id, evs.id],
+      activeDepartmentId: null,
+      start: PRIOR,
+      end: DAY,
+      client: traced as unknown as PrismaClient,
+    });
+    assert.equal(unresolved.status, "withheld");
+    assert.deepEqual(unresolved.events, []);
+    const again = await read({
+      session: session({
+        facilityId: facility.id, userId: adminUserId, departmentId: plant.id,
+        role: "FACILITY_ADMINISTRATOR", email: adminEmail,
+      }),
       departmentIds: [plant.id, dietary.id, evs.id],
       activeDepartmentId: null,
       start: PRIOR,
@@ -476,7 +499,6 @@ test("historical work order reads keep the recorded close and write nothing", { 
     });
     const after = await counts();
     assert.deepEqual(after, before);
-    assert.equal(databaseName.startsWith("ltc_verify_"), true);
     assert.equal((await db.repair.findUniqueOrThrow({ where: { id: cancelled.id } })).completedAt?.toISOString(), CANCELLED_A.toISOString());
     assert.equal((await db.assetIssue.findUniqueOrThrow({ where: { id: issue.id } })).status, "TRIAGED");
     assert.equal((await db.asset.findUniqueOrThrow({ where: { id: cooler.id } })).status, "OPERATIONAL");

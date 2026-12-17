@@ -201,6 +201,7 @@ export type ReviewWorkOrderEvent = {
   unitId: string | null;
   serviceDate: string;
   kind: ReviewWorkOrderEventKind;
+  observedStatus?: string | null;
   at: string;
   /** Owner read. A requester keeps status without the repair link or internal note. */
   ownerDetail: boolean;
@@ -215,6 +216,7 @@ export type ReviewWorkOrderActivity = {
   message: string | null;
   limitation: string | null;
   events: ReviewWorkOrderEvent[];
+  conflicts?: { serviceDate: string; spaceId: string | null }[];
 };
 
 export type ReviewMenuFindingCode =

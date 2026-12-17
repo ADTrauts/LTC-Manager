@@ -3,6 +3,8 @@
  * No Prisma. No scores. No readiness.
  */
 
+import type { RepairStatus } from "@prisma/client";
+import { workOrderStatusLabel } from "@/lib/asset-operations/types";
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { milestoneVarianceLabel } from "@/lib/operational-review/milestone-variance";
 import { assignmentCoversLocation } from "@/lib/scheduling/coverage-expectations";
@@ -262,6 +264,7 @@ export type OperationalReviewDayPresentation = {
     rows: PresentedMenuRow[];
   };
   workOrders: PresentedWorkOrders | null;
+  emptyWithoutWorkOrders?: boolean;
 };
 
 export type PresentedWorkOrderRow = {
@@ -293,7 +296,7 @@ export type PresentedWorkOrders = {
   rows: PresentedWorkOrderRow[];
 };
 
-export function workOrderKindLabel(kind: ReviewWorkOrderEvent["kind"]): string {
+export function workOrderKindLabel(kind: ReviewWorkOrderEvent["kind"], status?: string | null): string {
   switch (kind) {
     case "requested":
       return "requested";
@@ -302,7 +305,8 @@ export function workOrderKindLabel(kind: ReviewWorkOrderEvent["kind"]): string {
     case "completed":
       return "completed";
     case "status_observed":
-      return "status recorded";
+      if (!status) return "status recorded";
+      return `status recorded as ${status === "WAITING_ON_VENDOR" ? "Waiting on vendor" : workOrderStatusLabel(status as RepairStatus)}`;
   }
 }
 
@@ -745,7 +749,8 @@ export function presentOperationalReviewDay(
     .map((row) => presentMenuFinding(row, model.locations));
 
   const workOrderSource = model.workOrders;
-  const workOrderRows = (workOrderSource?.events ?? [])
+  const conflict = verifiedRoom && workOrderSource?.conflicts?.some((row) => matchesSpace(row.spaceId));
+  const workOrderRows = (verifiedRoom ? workOrderSource?.events ?? [] : [])
     .filter((row) => matchesSpace(row.spaceId))
     .map((row): PresentedWorkOrderRow => ({
       id: row.id,
@@ -756,7 +761,7 @@ export function presentOperationalReviewDay(
       spaceId: row.spaceId,
       locationLabel: row.spaceId ? locationLabelFor(row.spaceId, model.locations) : "Unit",
       kind: row.kind,
-      kindLabel: workOrderKindLabel(row.kind),
+      kindLabel: workOrderKindLabel(row.kind, row.observedStatus),
       atLabel: formatInstant(row.at, model.timezone) ?? "",
       href: row.ownerDetail ? `/repairs/${row.repairId}` : null,
       ownerDetail: row.ownerDetail,
@@ -767,8 +772,10 @@ export function presentOperationalReviewDay(
   const workOrderCounts = countOwnerWorkOrderActivity(workOrderRows);
   const workOrders: PresentedWorkOrders | null = workOrderSource
     ? {
-        status: workOrderSource.status,
-        message: workOrderSource.message,
+        status: conflict ? "unavailable" : workOrderSource.status,
+        message: conflict
+          ? "Work Order activity is incomplete. Recorded statuses conflict at the same time."
+          : workOrderSource.message,
         limitation: workOrderSource.status === "evaluated" ? workOrderSource.limitation : null,
         ...workOrderCounts,
         rows: workOrderRows,
@@ -968,7 +975,7 @@ export function presentOperationalReviewDay(
   if (workOrders?.status === "unavailable" && workOrders.message) {
     unavailableDomains.push({
       id: "work-orders-unavailable",
-      name: "Work Orders unavailable",
+      name: "Days with incomplete Work Order history",
       count: 1,
       label: workOrders.message,
     });
@@ -1017,7 +1024,7 @@ export function presentOperationalReviewDay(
     };
   });
 
-  const hasAnyItem =
+  const hasOtherItems =
     presentedLocations.length > 0 ||
     evidenceRows.length > 0 ||
     coverageSlots.length > 0 ||
@@ -1027,8 +1034,8 @@ export function presentOperationalReviewDay(
     model.presence.exceptions.filter((row) => shiftInRoom(row)).length > 0 ||
     assets.length > 0 ||
     menuRows.length > 0 ||
-    workOrders != null ||
-    unavailableDomains.length > 0;
+    unavailableDomains.some((item) => item.id !== "work-orders-unavailable");
+  const hasAnyItem = hasOtherItems || workOrderRows.length > 0 || unavailableDomains.length > 0;
 
   return {
     serviceDate: model.serviceDate,
@@ -1040,7 +1047,8 @@ export function presentOperationalReviewDay(
       .sort((a, b) => compareLabel(a.displayLabel, b.displayLabel))
       .map((row) => ({ spaceId: row.spaceId, displayLabel: row.displayLabel })),
     empty: !hasAnyItem,
-    quiet: hasAnyItem && summaryItems.length === 0 && unavailableDomains.length === 0,
+    emptyWithoutWorkOrders: !hasOtherItems,
+    quiet: hasAnyItem && summaryItems.every((item) => item.id === "work-orders") && unavailableDomains.length === 0,
     summaryItems,
     unavailableDomains,
     locations: presentedLocations,

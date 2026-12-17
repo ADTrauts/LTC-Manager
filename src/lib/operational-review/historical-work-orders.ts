@@ -8,6 +8,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { recordedWorkOrderEvents } from "@/lib/asset-operations/work-order-activity";
 import { resolveWorkOrderActorAuthority } from "@/lib/asset-operations/work-order-access";
+import { isFacilityAdministratorRole } from "@/lib/facility-admin";
 import type { FacilitySession } from "@/lib/auth";
 import {
   formatFacilityLocalDate,
@@ -60,7 +61,10 @@ const repairSelect = {
   },
 } satisfies Prisma.RepairSelect;
 
-type RepairRow = Prisma.RepairGetPayload<{ select: typeof repairSelect }>;
+type RepairRow = Omit<Prisma.RepairGetPayload<{ select: typeof repairSelect }>, "priority" | "responseRequirement"> & {
+  priority: string | null;
+  responseRequirement: string | null;
+};
 
 function denied(error: unknown): boolean {
   return Boolean(
@@ -113,6 +117,7 @@ export async function loadHistoricalWorkOrderActivity(input: {
   session: FacilitySession;
   facilityId: string;
   departmentIds: readonly string[];
+  spaceId?: string | null;
   activeDepartmentId: string | null;
   timeZone: string;
   startServiceDate: string;
@@ -120,13 +125,17 @@ export async function loadHistoricalWorkOrderActivity(input: {
   now: Date;
 }): Promise<ReviewWorkOrderActivity> {
   if (input.session.facilityId !== input.facilityId) return withheld();
+  // A failed department selection must never expand a manager's authority.
+  if (!input.activeDepartmentId && !isFacilityAdministratorRole(input.session.role)) return withheld();
   const interval = facilityServiceInterval(input.timeZone, input.startServiceDate, input.endServiceDate);
   if (!interval) return unavailable();
 
   const ownerIds: string[] = [];
   const requesterIds: string[] = [];
   let partial = false;
-  const departments = [...new Set(input.departmentIds.filter(Boolean))];
+  const departments = [...new Set(input.departmentIds.filter((id) =>
+    id && (!input.activeDepartmentId || id === input.activeDepartmentId),
+  ))];
   for (const departmentId of departments) {
     try {
       await resolveWorkOrderActorAuthority(input.session, input.facilityId, departmentId, {
@@ -159,22 +168,66 @@ export async function loadHistoricalWorkOrderActivity(input: {
     { completedAt: { gte: interval.start, lt: interval.end } },
     { updates: { some: { updatedAt: { gte: interval.start, lt: interval.end } } } },
   ];
-  const or: Prisma.RepairWhereInput[] = [];
-  if (ownerIds.length > 0) or.push({ responsibleDepartmentId: { in: ownerIds }, OR: activity });
-  if (requesterIds.length > 0) or.push({ requestingDepartmentId: { in: requesterIds }, OR: activity });
-
-  let rows: RepairRow[] = [];
-  try {
-    rows = await input.client.repair.findMany({
-      where: { unit: { facilityId: input.facilityId }, OR: or },
-      select: repairSelect,
-    });
-  } catch {
-    return unavailable();
+  const rows: RepairRow[] = [];
+  let successfulReads = 0;
+  if (ownerIds.length) {
+    try {
+      const owned = await input.client.repair.findMany({
+        where: {
+          unit: { facilityId: input.facilityId },
+          ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+          responsibleDepartmentId: { in: ownerIds },
+          OR: activity,
+        },
+        select: repairSelect,
+      });
+      rows.push(...owned);
+      successfulReads++;
+    } catch {
+      partial = true;
+    }
   }
+  if (requesterIds.length) {
+    try {
+      // A requester gets status only. Restrict the query itself and never
+      // replace a failed owner read with a second copy of the same repair.
+      const requested = await input.client.repair.findMany({
+        where: {
+          unit: { facilityId: input.facilityId },
+          ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+          requestingDepartmentId: { in: requesterIds },
+          AND: [
+            { OR: activity },
+            ...(ownerIds.length ? [{ OR: [
+              { responsibleDepartmentId: null },
+              { responsibleDepartmentId: { notIn: ownerIds } },
+            ] }] : []),
+          ],
+        },
+        select: {
+          id: true, repairCode: true, title: true, status: true,
+          requestedAt: true, completedAt: true, unitId: true, spaceId: true,
+          responsibleDepartmentId: true, requestingDepartmentId: true,
+          updates: { ...repairSelect.updates, where: { requesterVisible: true } },
+        },
+      });
+      for (const row of requested) {
+        if (row.responsibleDepartmentId && ownerIds.includes(row.responsibleDepartmentId)) continue;
+        rows.push({
+          ...row, dueAt: null, assetId: null, assignedEmployeeId: null, workPerformed: null,
+          pmOccurrenceId: null, priority: null, responseRequirement: null,
+        });
+      }
+      successfulReads++;
+    } catch {
+      partial = true;
+    }
+  }
+  if (!successfulReads) return unavailable();
 
   const zone = resolveFacilityTimezone(input.timeZone);
   const events: ReviewWorkOrderEvent[] = [];
+  const conflicts: NonNullable<ReviewWorkOrderActivity["conflicts"]> = [];
   for (const repair of rows) {
     const ownerDetail = Boolean(
       repair.responsibleDepartmentId && ownerIds.includes(repair.responsibleDepartmentId),
@@ -205,6 +258,11 @@ export async function loadHistoricalWorkOrderActivity(input: {
     for (const activityEvent of recordedWorkOrderEvents({
       repair,
       updates: repair.updates,
+      onConflict(at) {
+        if (at >= interval.start && at < interval.end) {
+          conflicts.push({ serviceDate: serviceDateOf(at, zone), spaceId: repair.spaceId });
+        }
+      },
       now: input.now,
     })) {
       if (activityEvent.at.getTime() < interval.start.getTime() || activityEvent.at.getTime() >= interval.end.getTime()) {
@@ -221,6 +279,7 @@ export async function loadHistoricalWorkOrderActivity(input: {
         unitId: repair.unitId,
         serviceDate: serviceDateOf(activityEvent.at, zone),
         kind: activityEvent.activity,
+        observedStatus: activityEvent.observation ? activityEvent.status : null,
         at: activityEvent.at.toISOString(),
         ownerDetail,
         detail:
@@ -241,6 +300,7 @@ export async function loadHistoricalWorkOrderActivity(input: {
     message: partial ? WORK_ORDER_ACTIVITY_INCOMPLETE : null,
     limitation: WORK_ORDER_ACTIVITY_LIMIT,
     events,
+    conflicts,
   };
 }
 
@@ -250,6 +310,7 @@ export function workOrdersOnServiceDate(
 ): ReviewWorkOrderActivity {
   return {
     ...activity,
+    conflicts: activity.conflicts?.filter((row) => row.serviceDate === serviceDate),
     events: activity.events.filter((event) => event.serviceDate === serviceDate),
   };
 }

@@ -22,11 +22,16 @@ function rewriteEvidenceHref<T extends { recordId: string | null; recordHref: st
 export function presentPartnerReviewDay(
   day: OperationalReviewDayPresentation,
 ): OperationalReviewDayPresentation {
+  const summaryItems = day.summaryItems.filter((item) => item.id !== "work-orders");
+  const unavailableDomains = day.unavailableDomains.filter((item) => item.id !== "work-orders-unavailable");
+  const empty = day.emptyWithoutWorkOrders ?? day.empty;
   return {
     ...day,
+    empty,
+    quiet: !empty && !summaryItems.length && !unavailableDomains.length,
     workOrders: null,
-    summaryItems: day.summaryItems.filter((item) => item.id !== "work-orders"),
-    unavailableDomains: day.unavailableDomains.filter((item) => item.id !== "work-orders-unavailable"),
+    summaryItems,
+    unavailableDomains,
     locations: day.locations.map((location) => ({ ...location, currentLocationHref: null })),
     evidence: {
       ...day.evidence,
@@ -42,20 +47,33 @@ export function presentPartnerReviewDay(
 export function presentPartnerReviewRange(
   range: OperationalReviewRangePresentation,
 ): OperationalReviewRangePresentation {
+  const presentedDays = range.presentedDays.map(presentPartnerReviewDay);
+  const summaryItems = range.summaryItems.filter((item) => item.id !== "work-orders");
+  const unavailableItems = range.unavailableItems.filter((item) => item.id !== "work-orders-unavailable");
+  const empty = presentedDays.every((day) => day.empty) && !summaryItems.length && !unavailableItems.length;
+  // Daily labels were already formatted for the internal view. Rebuild from permitted facts.
+  const days = presentedDays.map((day) => ({
+    serviceDate: day.serviceDate,
+    serviceDateLabel: day.serviceDateLabel,
+    href: `/partner/reports?date=${day.serviceDate}`,
+    quiet: day.quiet,
+    empty: day.empty,
+    exceptionLabels: day.summaryItems.map((item) => item.label),
+    unavailableLabels: day.unavailableDomains.map((item) => item.label),
+  }));
+  const correctiveDates = new Set(range.correctiveDays.map((day) => day.serviceDate));
   return {
     ...range,
     workOrders: null,
-    summaryItems: range.summaryItems.filter((item) => item.id !== "work-orders"),
-    unavailableItems: range.unavailableItems.filter((item) => item.id !== "work-orders-unavailable"),
-    days: range.days.map((day) => ({
-      ...day,
-      href: `/partner/reports?date=${day.serviceDate}`,
-    })),
-    correctiveDays: range.correctiveDays.map((day) => ({
-      ...day,
-      href: `/partner/reports?date=${day.serviceDate}`,
-    })),
-    presentedDays: range.presentedDays.map(presentPartnerReviewDay),
+    summaryItems,
+    unavailableItems,
+    empty,
+    quiet: range.workOrders
+      ? !empty && !summaryItems.length && !unavailableItems.length && days.every((day) => day.quiet || day.empty)
+      : range.quiet,
+    days,
+    correctiveDays: days.filter((day) => correctiveDates.has(day.serviceDate)),
+    presentedDays,
   };
 }
 

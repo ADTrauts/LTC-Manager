@@ -118,6 +118,7 @@ async function readWorkOrderActivity(input: {
   session: FacilitySession;
   facilityId: string;
   departmentIds: readonly string[];
+  spaceId: string | null;
   activeDepartmentId: string | null;
   timeZone: string;
   startServiceDate: string;
@@ -183,7 +184,10 @@ async function renderRangeReport(input: {
   const workOrders = await readWorkOrderActivity({
     session: input.session,
     facilityId,
-    departmentIds: [...new Set(loaded.model.days.flatMap((day) => day.departmentIds))],
+    departmentIds: [...new Set(loaded.model.days.flatMap((day) =>
+      !spaceId || day.locations.some((room) => room.spaceId === spaceId) ? day.departmentIds : [],
+    ))],
+    spaceId,
     activeDepartmentId: departmentId,
     timeZone: loaded.model.timezone,
     startServiceDate: loaded.model.startServiceDate,
@@ -235,7 +239,8 @@ async function renderDayReport(input: {
   const workOrders = await readWorkOrderActivity({
     session: input.session,
     facilityId,
-    departmentIds: model.departmentIds,
+    departmentIds: !spaceId || model.locations.some((room) => room.spaceId === spaceId) ? model.departmentIds : [],
+    spaceId,
     activeDepartmentId: requestedDepartmentId,
     timeZone: model.timezone,
     startServiceDate: model.serviceDate,

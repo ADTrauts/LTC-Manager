@@ -121,7 +121,7 @@ export function CanonicalRangeReview({
                   tone="neutral"
                   title="No Audit / Reports items were found for this date range."
                 />
-              ) : presentation.quiet ? (
+              ) : presentation.quiet && presentation.summaryItems.length === 0 ? (
                 <ReviewMuted>No operational exceptions were identified for this date range.</ReviewMuted>
               ) : (
                 <div className="space-y-3">

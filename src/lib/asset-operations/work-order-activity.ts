@@ -64,6 +64,7 @@ function terminalStatus(status: string): "COMPLETED" | "CANCELLED" | null {
 export function recordedWorkOrderEvents(input: {
   repair: WorkOrderActivityRepair;
   updates?: readonly WorkOrderActivityUpdate[] | null;
+  onConflict?: (at: Date) => void;
   /** Events strictly after this instant are still in the future. */
   now?: Date | null;
 }): RecordedWorkOrderEvent[] {
@@ -116,30 +117,50 @@ export function recordedWorkOrderEvents(input: {
     groups.set(at, list);
   }
 
-  for (const atTime of [...groups.keys()].sort((left, right) => left - right)) {
+  const ordered = [...groups.keys()].sort((left, right) => left - right);
+  // The database can stamp a status update at transaction start, before the
+  // application stamps completedAt. Reconcile the final run on either side
+  // of that clock, without erasing a separately observed earlier cycle.
+  let lastActiveBeforeClose = -Infinity;
+  if (closedAt) {
+    for (const time of ordered) {
+      if (time >= closedAt.getTime()) break;
+      const batch = groups.get(time) ?? [];
+      if (batch.every((item) => !terminalStatus(item.statusAfterUpdate ?? ""))) {
+        lastActiveBeforeClose = time;
+      }
+    }
+  }
+  let previous: string | null = null;
+  let awaitingReopen = false;
+  let crossedClose = false;
+  for (const atTime of ordered) {
+    if (!crossedClose && closedAt && atTime > closedAt.getTime()) {
+      crossedClose = true;
+      awaitingReopen = true;
+    }
     const group = groups.get(atTime) ?? [];
     const statuses = new Set(group.map((update) => update.statusAfterUpdate));
-    if (statuses.size !== 1) continue;
+    if (statuses.size !== 1) {
+      input.onConflict?.(new Date(atTime));
+      previous = null;
+      awaitingReopen = false;
+      continue;
+    }
     const status = group[0]?.statusAfterUpdate;
     const at = group[0]?.updatedAt;
     if (!status || !validInstant(at)) continue;
-    if (closed && closedAt && status === closed && at.getTime() >= closedAt.getTime()) continue;
-    const priorClose =
-      (closedAt != null && closedAt.getTime() < at.getTime()) ||
-      events.some(
-        (event) =>
-          event.at.getTime() < at.getTime() &&
-          (event.activity === "completed" ||
-            event.activity === "cancelled" ||
-            (event.observation && terminalStatus(event.status ?? "") != null)),
-      );
-    const reopened =
-      priorClose && (status === "OPEN" || status === "ASSIGNED" || status === "IN_PROGRESS");
-    if (status === "OPEN" && !priorClose) continue;
+    if (closedAt && status === closed && atTime > lastActiveBeforeClose) continue;
+    const reopened = awaitingReopen && (status === "OPEN" || status === "ASSIGNED" || status === "IN_PROGRESS");
+    // An opening snapshot is redundant. A return from a hold or assignment is not.
+    if (status === "OPEN" && !reopened && (previous == null || previous === "OPEN")) continue;
+    previous = status;
+    awaitingReopen = terminalStatus(status) != null;
     const visibleNote = group.find((update) => update.requesterVisible === true);
-    const note = (visibleNote ?? group[0])?.updateText?.trim() || null;
+    const selected = visibleNote ?? group[0];
+    const note = selected?.updateText?.trim() || null;
     events.push({
-      id: `wo-update:${group[0]?.id ?? `${repair.id}:${atTime}`}`,
+      id: `wo-update:${selected?.id ?? `${repair.id}:${atTime}`}`,
       repairId: repair.id,
       at,
       activity: "status_observed",

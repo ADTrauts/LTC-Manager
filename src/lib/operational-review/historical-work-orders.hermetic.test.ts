@@ -21,6 +21,7 @@ import {
   WORK_ORDER_ACTIVITY_EMPTY,
   WORK_ORDER_ACTIVITY_UNAVAILABLE,
 } from "@/lib/operational-review/historical-work-orders";
+import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import { projectWorkOrder } from "@/lib/timeline/project-work-order";
 
 import {
@@ -411,4 +412,113 @@ test("partner review drops Work Order rows, counts, and links", () => {
   assert.equal(partnerRange.workOrders, null);
   assert.equal(partnerRange.presentedDays.every((day) => day.workOrders == null), true);
   assert.equal(partnerRange.summaryItems.some((item) => item.id === "work-orders"), false);
+});
+
+function singleWorkOrderDay() {
+  const day = model(DAY, [
+    event({
+      id: "closed", repairId: "A", kind: "completed", at: COMPLETED_B.toISOString(), serviceDate: DAY,
+    }),
+  ]);
+  day.assets.impacts = [];
+  return day;
+}
+
+function singleDayRange(day: OperationalReviewDayViewModel) {
+  return presentOperationalReviewRange(composeOperationalReviewRange({
+    days: [day], startServiceDate: DAY, endServiceDate: DAY, todayKey: "2026-12-16",
+  }));
+}
+
+test("an assigned or held repair returning to Open is activity, not a second request", () => {
+  for (const prior of ["ON_HOLD", "ASSIGNED"]) {
+    const events = recordedWorkOrderEvents({
+      repair: repair("back", "OPEN", REQUESTED, null),
+      updates: [
+        { id: "initial", statusAfterUpdate: "OPEN", updatedAt: REQUESTED },
+        { id: "previous", statusAfterUpdate: prior, updatedAt: DEADLINE },
+        { id: "returned", statusAfterUpdate: "OPEN", updatedAt: REQUESTED_B },
+        { id: "note", statusAfterUpdate: "OPEN", updatedAt: COMPLETED_B },
+      ],
+    });
+    assert.equal(events.filter((row) => row.activity === "requested").length, 1);
+    assert.deepEqual(events.filter((row) => row.status === "OPEN").map((row) => row.at), [REQUESTED_B]);
+  }
+});
+
+test("one legacy restart does not label subsequent progress as another reopening", () => {
+  const events = recordedWorkOrderEvents({
+    repair: repair("restart", "IN_PROGRESS", REQUESTED, null),
+    updates: ["COMPLETED", "OPEN", "ASSIGNED", "IN_PROGRESS"].map((statusAfterUpdate, index) => ({
+      id: String(index), statusAfterUpdate, updatedAt: new Date(REQUESTED_B.getTime() + index * 60_000),
+    })),
+  });
+  assert.equal(events.filter((row) => row.title.includes("reopened")).length, 1);
+  assert.equal(events.filter((row) => row.observation).length, 4);
+});
+
+test("a matching terminal snapshot just before local midnight cannot create a second day of activity", () => {
+  for (const status of ["CANCELLED", "COMPLETED"]) {
+    const stamp = new Date("2026-12-15T05:00:00.002Z");
+    const events = recordedWorkOrderEvents({
+      repair: repair("boundary", status, REQUESTED, stamp),
+      updates: [{ id: "copy", statusAfterUpdate: status, updatedAt: new Date(stamp.getTime() - 4) }],
+    });
+    assert.deepEqual(events.map((row) => row.at), [REQUESTED, stamp]);
+  }
+});
+
+test("a selected room absent from the verified department set cannot expose repair details", () => {
+  const day = singleWorkOrderDay();
+  day.locations = [location("2D", "Delaware Park")];
+  const presented = presentOperationalReviewDay(day, { spaceId: "2C" });
+  assert.deepEqual(presented.workOrders?.rows, []);
+  assert.equal(presented.workOrders?.distinctCount, 0);
+});
+
+test("Day and Range preserve the recorded status even if the note does not name it", () => {
+  const day = singleWorkOrderDay();
+  Object.assign(day.workOrders!.events[0]!, {
+    kind: "status_observed", observedStatus: "ON_HOLD", detail: "Part expected Friday",
+  });
+  const range = singleDayRange(day);
+  assert.match(range.presentedDays[0]!.workOrders!.rows[0]!.kindLabel, /on hold/i);
+  assert.equal(range.workOrders?.completionCount, 0);
+  const html = renderToStaticMarkup(createElement(CanonicalRangeReview, {
+    presentation: range, spaceId: "2C", start: DAY, end: DAY, todayKey: "2026-12-16",
+  }));
+  assert.match(html, /on hold/i);
+});
+
+test("a scoped conflict warns while a neighboring room stays evaluated", () => {
+  const day = model(DAY, []);
+  Object.assign(day.workOrders!, { conflicts: [{ serviceDate: DAY, spaceId: "2C" }] });
+  assert.equal(presentOperationalReviewDay(day, { spaceId: "2C" }).workOrders?.status, "unavailable");
+  assert.equal(presentOperationalReviewDay(day, { spaceId: "2D" }).workOrders?.status, "evaluated");
+  assert.equal(singleDayRange(day).workOrders?.status, "unavailable");
+});
+
+test("a routine Work Order contributes to the total without becoming an exception", () => {
+  const range = singleDayRange(singleWorkOrderDay());
+  assert.equal(range.workOrders?.completionCount, 1);
+  assert.equal(range.days[0]?.quiet, true);
+  assert.deepEqual(range.days[0]?.exceptionLabels, []);
+  assert.equal(range.quiet, true);
+  const empty = model(PRIOR, []);
+  empty.locations = [];
+  assert.equal(presentOperationalReviewDay(empty).empty, true);
+});
+
+test("partner range labels include unrelated impacts and exclude repair counts and warnings", () => {
+  const day = singleWorkOrderDay();
+  day.assets.impacts = model(DAY, []).assets.impacts;
+  day.workOrders!.status = "unavailable";
+  day.workOrders!.message = "Work Order activity is incomplete.";
+  const range = presentPartnerReviewRange(singleDayRange(day));
+  assert.match(JSON.stringify(range.days), /asset operational impact/i);
+  assert.doesNotMatch(JSON.stringify([range.days, range.correctiveDays]), /work orders?/i);
+  const html = renderToStaticMarkup(createElement(CanonicalRangeReview, {
+    presentation: range, spaceId: "2C", start: DAY, end: DAY, todayKey: "2026-12-16",
+  }));
+  assert.doesNotMatch(html, /work orders?/i);
 });
