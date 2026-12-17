@@ -118,6 +118,7 @@ export function mapReviewEvidenceRecords(
     id: string;
     requirementKey: string;
     logRequirementKey: string | null;
+    followsRecordId?: string | null;
     status: ReviewEvidenceRecordFact["status"];
     operationalDate: Date;
     templateVersion: number;
@@ -160,6 +161,7 @@ export function mapReviewEvidenceRecords(
       id: row.id,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
+      followsRecordId: row.followsRecordId ?? null,
       status: row.status,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       catalogVersion: row.templateVersion,
@@ -235,6 +237,7 @@ export function mapReviewAssignments(
 export function mapReviewCoverageTemplates(
   templates: Array<{
     id: string;
+    departmentId?: string;
     stableKey: string;
     version: number;
     status: ReviewCoverageTemplateFact["status"];
@@ -246,6 +249,7 @@ export function mapReviewCoverageTemplates(
 ): ReviewCoverageTemplateFact[] {
   return templates.map((row) => ({
     id: row.id,
+    departmentId: row.departmentId,
     stableKey: row.stableKey,
     version: row.version,
     status: row.status,
@@ -254,6 +258,15 @@ export function mapReviewCoverageTemplates(
     effectiveTo: row.effectiveTo,
     items: row.items,
   }));
+}
+
+/** A thrown coverage read becomes an empty batch. The caller must not treat that as all clear. */
+export async function readReviewRows<T>(load: () => Promise<readonly T[]>): Promise<{ rows: T[]; failed: boolean }> {
+  try {
+    return { rows: [...(await load())], failed: false };
+  } catch {
+    return { rows: [], failed: true };
+  }
 }
 
 export function mapReviewServeryEvents(

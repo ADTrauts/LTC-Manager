@@ -20,13 +20,16 @@ import {
   resolveFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
+import { coverageCallOffQueryDates } from "@/lib/scheduling/call-off-window";
 
 import { reconstructReviewKeyPoints, reviewCyclesForServiceDate } from "./key-point-history";
+import { mapReviewCoverageTemplates, readReviewRows } from "./review-fact-maps";
 import { operationalReviewSpaceWhere } from "./review-space-scope";
 import type {
   OperationalReviewDayFacts,
   ReviewAttachmentSegmentFact,
   ReviewAssignmentFact,
+  ReviewCoverageEpisodeFact,
   ReviewEvidenceRecordFact,
 } from "./types";
 
@@ -61,7 +64,7 @@ export async function loadOperationalReviewDayFacts(input: {
   const todayKey = toServiceDateKey(getFacilityServiceDate(timezone, now));
   const serviceDate = facilityLocalDateToServiceDate(input.serviceDate);
 
-  const [facility, departments, spaces] = await Promise.all([
+  const [facility, departments, spaces, unitRead] = await Promise.all([
     input.client.facility.findFirst({
       where: { id: input.facilityId },
       select: { id: true, displayName: true, timezone: true },
@@ -81,11 +84,29 @@ export async function loadOperationalReviewDayFacts(input: {
         id: true,
         name: true,
         unitId: true,
-        unit: { select: { id: true, name: true } },
+        unit: { select: { id: true, name: true, unitType: true } },
+        responsibilities: { select: { departmentId: true } },
       },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     }),
+    readReviewRows(() => input.client.unit.findMany({
+      where: {
+        facilityId: input.facilityId,
+        isActive: true,
+        ...(input.departmentId
+          ? { departmentResponsibilities: { some: { departmentId: input.departmentId } } }
+          : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        unitType: true,
+        departmentResponsibilities: { select: { departmentId: true } },
+      },
+    })),
   ]);
+  const units = unitRead.rows;
+  const unitHistoryUnavailable = unitRead.failed;
 
   if (!facility) {
     throw new Error("Facility not found.");
@@ -104,10 +125,10 @@ export async function loadOperationalReviewDayFacts(input: {
   const [
     attachments,
     evidenceRead,
-    templates,
-    plans,
-    assignments,
-    scheduleEntries,
+    templateRead,
+    planRead,
+    assignmentRead,
+    scheduleRead,
     serveryEvents,
     keyTimes,
     keyPointActuals,
@@ -166,8 +187,8 @@ export async function loadOperationalReviewDayFacts(input: {
       },
     })),
     departmentIds.length === 0
-      ? Promise.resolve([])
-      : input.client.operationalAssignmentTemplate.findMany({
+      ? Promise.resolve({ rows: [], failed: false })
+      : readReviewRows(() => input.client.operationalAssignmentTemplate.findMany({
           where: {
             facilityId: input.facilityId,
             departmentId: { in: departmentIds },
@@ -187,18 +208,18 @@ export async function loadOperationalReviewDayFacts(input: {
               },
             },
           },
-        }),
+        })),
     departmentIds.length === 0
-      ? Promise.resolve([])
-      : input.client.operationalAssignmentPlan.findMany({
+      ? Promise.resolve({ rows: [], failed: false })
+      : readReviewRows(() => input.client.operationalAssignmentPlan.findMany({
           where: {
             facilityId: input.facilityId,
             departmentId: { in: departmentIds },
             serviceDate,
           },
           select: { departmentId: true, status: true },
-        }),
-    input.client.operationalAssignment.findMany({
+        })),
+    readReviewRows(() => input.client.operationalAssignment.findMany({
       where: {
         facilityId: input.facilityId,
         serviceDate,
@@ -216,23 +237,26 @@ export async function loadOperationalReviewDayFacts(input: {
         employee: { select: { firstName: true, lastName: true } },
         locations: { select: { unitSpaceId: true } },
       },
-    }),
-    input.client.scheduleEntry.findMany({
+    })),
+    readReviewRows(() => input.client.scheduleEntry.findMany({
       where: {
-        date: serviceDate,
+        date: { in: coverageCallOffQueryDates(input.serviceDate) },
         employee: { facilityId: input.facilityId },
         ...(input.departmentId ? { departmentId: input.departmentId } : {}),
       },
       select: {
         id: true,
+        date: true,
         employeeId: true,
         departmentId: true,
         shift: true,
+        plannedStart: true,
+        plannedEnd: true,
         calledOffAt: true,
         callOffReason: true,
         employee: { select: { firstName: true, lastName: true } },
       },
-    }),
+    })),
     input.omitFacilityWideFacts
       ? Promise.resolve([])
       : Promise.resolve([] as Array<{
@@ -329,18 +353,78 @@ export async function loadOperationalReviewDayFacts(input: {
       : Promise.resolve(0),
   ]);
 
+  const templates = templateRead.rows;
+  const plans = planRead.rows;
+  const assignments = assignmentRead.rows;
+  const scheduleEntries = scheduleRead.rows;
+  const coverageSourcesUnavailable =
+    templateRead.failed || planRead.failed || assignmentRead.failed || scheduleRead.failed;
   const assignmentIds = assignments.map((row) => row.id);
-  const locationEvents =
-    assignmentIds.length === 0
-      ? []
-      : await input.client.operationalAssignmentEvent.findMany({
-          where: {
-            facilityId: input.facilityId,
-            assignmentId: { in: assignmentIds },
-            eventType: { in: ["UPDATED", "REASSIGNED"] },
-          },
-          select: { assignmentId: true, priorValuesJson: true, newValuesJson: true },
-        });
+  let assignmentHistoryUnavailable = false;
+  let locationEvents: Array<{ assignmentId: string | null; priorValuesJson: string | null; newValuesJson: string | null }> = [];
+  if (assignmentIds.length > 0) {
+    try {
+      locationEvents = await input.client.operationalAssignmentEvent.findMany({
+        where: {
+          facilityId: input.facilityId,
+          assignmentId: { in: assignmentIds },
+          eventType: { in: ["UPDATED", "REASSIGNED"] },
+        },
+        select: { assignmentId: true, priorValuesJson: true, newValuesJson: true },
+      });
+    } catch {
+      assignmentHistoryUnavailable = true;
+      locationEvents = [];
+    }
+  }
+  let episodeHistoryUnavailable = false;
+  let coverageEpisodes: ReviewCoverageEpisodeFact[] = [];
+  const episodeReader = (input.client as {
+    coverageEpisode?: { findMany: (query: unknown) => Promise<Array<{
+      id: string;
+      departmentId: string;
+      spaceId: string;
+      responsibility: string;
+      cycleStableKey: string;
+      serviceDate: Date;
+      closeReason: "RESTORED" | "SERVICE_WINDOW_ENDED" | "REQUIREMENT_REMOVED" | null;
+      openingState: string;
+    }>> };
+  }).coverageEpisode?.findMany;
+  if (episodeReader) {
+    try {
+      const rows = await episodeReader({
+        where: {
+          facilityId: input.facilityId,
+          serviceDate,
+          ...(input.departmentId ? { departmentId: input.departmentId } : {}),
+        },
+        select: {
+          id: true,
+          departmentId: true,
+          spaceId: true,
+          responsibility: true,
+          cycleStableKey: true,
+          serviceDate: true,
+          closeReason: true,
+          openingState: true,
+        },
+      });
+      coverageEpisodes = rows.map((row) => ({
+        id: row.id,
+        departmentId: row.departmentId,
+        spaceId: row.spaceId,
+        responsibility: row.responsibility,
+        cycleStableKey: row.cycleStableKey,
+        serviceDateKey: toServiceDateKey(row.serviceDate),
+        closeReason: row.closeReason,
+        openingState: row.openingState,
+      }));
+    } catch {
+      episodeHistoryUnavailable = true;
+      coverageEpisodes = [];
+    }
+  }
   const changedAssignmentIds = new Set(
     locationEvents
       .filter((row) => {
@@ -417,6 +501,7 @@ export async function loadOperationalReviewDayFacts(input: {
       id: row.id,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
+      followsRecordId: row.followsRecordId,
       status: row.status,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       catalogVersion: row.templateVersion,
@@ -464,27 +549,38 @@ export async function loadOperationalReviewDayFacts(input: {
 
   const cycleRows: Array<OperationalCycleDefinition & { departmentId: string }> = [];
   const publishedCyclesForLogs = [];
+  const failedPeriods = new Set<string>();
+  const logCycleFailures: string[] = [];
   for (const departmentId of departmentIds) {
-    cycleRows.push(
-      ...(
-        await loadPublishedCyclesForDate(input.facilityId, departmentId, input.serviceDate, input.client, {
-          includeKeyTimes: true,
-        })
-      ).map((cycle) => ({ ...cycle, departmentId })),
-    );
+    try {
+      cycleRows.push(
+        ...(
+          await loadPublishedCyclesForDate(input.facilityId, departmentId, input.serviceDate, input.client, {
+            includeKeyTimes: true,
+          })
+        ).map((cycle) => ({ ...cycle, departmentId })),
+      );
+    } catch {
+      failedPeriods.add(departmentId);
+    }
     if (input.recordsProvided) continue;
-    publishedCyclesForLogs.push(
-      ...(
-        await loadPublishedCyclesForLogsOnDate({
-          client: input.client as PrismaClient,
-          facilityId: input.facilityId,
-          departmentId,
-          operationalDateKey: input.serviceDate,
-          timezone,
-        })
-      ).map((cycle) => ({ ...cycle, departmentId })),
-    );
+    try {
+      publishedCyclesForLogs.push(
+        ...(
+          await loadPublishedCyclesForLogsOnDate({
+            client: input.client as PrismaClient,
+            facilityId: input.facilityId,
+            departmentId,
+            operationalDateKey: input.serviceDate,
+            timezone,
+          })
+        ).map((cycle) => ({ ...cycle, departmentId })),
+      );
+    } catch {
+      logCycleFailures.push(departmentId);
+    }
   }
+  const keyPointUnavailable = timingUnavailable || (departmentIds.length > 0 && failedPeriods.size === departmentIds.length);
 
   const menuFacts = await loadReviewMenuFacts({
     client: input.client,
@@ -550,7 +646,33 @@ export async function loadOperationalReviewDayFacts(input: {
       displayLabel: space.name,
       parentUnitId: space.unitId,
       parentUnitLabel: space.unit?.name ?? null,
+      unitType: space.unit?.unitType ?? null,
+      responsibleDepartmentIds: Array.isArray(space.responsibilities)
+        ? space.responsibilities.map((row) => row.departmentId)
+        : undefined,
     })),
+    childlessUnits: unitHistoryUnavailable
+      ? []
+      : units
+          .filter((unit) => !spaces.some((space) => space.unitId === unit.id))
+          .map((unit) => ({
+            id: unit.id,
+            name: unit.name,
+            unitType: unit.unitType ?? null,
+            responsibleDepartmentIds: Array.isArray(unit.departmentResponsibilities)
+              ? unit.departmentResponsibilities.map((row) => row.departmentId)
+              : undefined,
+          })),
+    units: unitHistoryUnavailable
+      ? []
+      : units.map((unit) => ({
+          id: unit.id,
+          name: unit.name,
+          unitType: unit.unitType ?? null,
+          responsibleDepartmentIds: Array.isArray(unit.departmentResponsibilities)
+            ? unit.departmentResponsibilities.map((row) => row.departmentId)
+            : undefined,
+        })),
     attachmentSegments,
     evidenceRecords,
     waivers: waiverRows.map((row) => ({
@@ -558,24 +680,26 @@ export async function loadOperationalReviewDayFacts(input: {
       operationalDateKey: input.serviceDate,
       reason: row.reason,
     })),
-    coverageTemplates: templates.map((row) => ({
-      id: row.id,
-      stableKey: row.stableKey,
-      version: row.version,
-      status: row.status,
-      isActive: row.isActive,
-      effectiveFrom: row.effectiveFrom,
-      effectiveTo: row.effectiveTo,
-      items: row.items.map((item) => ({
-        id: item.id,
-        roleKey: item.roleKey,
-        roleLabel: item.roleLabel,
-        requiredCount: item.requiredCount,
-        unitId: item.unitId,
-        spaceId: item.spaceId,
-        applicableOperationalCycleStableKeys: item.applicableOperationalCycleStableKeys,
+    coverageTemplates: mapReviewCoverageTemplates(templates),
+    coverageCallOffs: scheduleEntries
+      .filter((row) => row.calledOffAt)
+      .map((row) => ({
+        id: row.id,
+        employeeId: row.employeeId,
+        departmentId: row.departmentId,
+        serviceDateKey: toServiceDateKey(row.date),
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
       })),
-    })),
+    coverageEpisodes,
+    coverageSourcesUnavailable,
+    assignmentHistoryUnavailable,
+    episodeHistoryUnavailable,
+    unitHistoryUnavailable,
+    periodTimingUnavailable: failedPeriods.size > 0,
+    logCycleFailures,
+    scheduleReadUnavailable: scheduleRead.failed,
+    assignmentReadUnavailable: assignmentRead.failed,
     assignments: assignmentFacts,
     plans: plans.map((row) => ({ departmentId: row.departmentId, status: row.status })),
     cycles: departmentIds.flatMap((departmentId) =>
@@ -586,8 +710,8 @@ export async function loadOperationalReviewDayFacts(input: {
     ),
     publishedCyclesForLogs,
     serveryMilestoneActuals,
-    keyPointHistory: timingUnavailable ? "unavailable" : "reconstructed",
-    keyTimeActuals: timingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+    keyPointHistory: keyPointUnavailable ? "unavailable" : "reconstructed",
+    keyTimeActuals: keyPointUnavailable ? [] : departmentIds.filter((id) => !failedPeriods.has(id)).flatMap((departmentId) =>
       reconstructReviewKeyPoints({
         visibleSpaceIds,
         cycles: cycleRows.filter((cycle) => cycle.departmentId === departmentId),
@@ -601,23 +725,31 @@ export async function loadOperationalReviewDayFacts(input: {
         now,
       }),
     ),
-    scheduledPresence: scheduleEntries.map((row) => ({
-      id: row.id,
-      employeeId: row.employeeId,
-      employeeDisplayName: `${row.employee.firstName} ${row.employee.lastName}`.trim(),
-      unitId: null,
-      departmentId: row.departmentId,
-      shift: row.shift,
-    })),
-    presenceExceptions: scheduleEntries
-      .filter((row) => row.calledOffAt)
+    scheduledPresence: scheduleEntries
+      .filter((row) => toServiceDateKey(row.date) === input.serviceDate)
       .map((row) => ({
         id: row.id,
         employeeId: row.employeeId,
         employeeDisplayName: `${row.employee.firstName} ${row.employee.lastName}`.trim(),
+        unitId: null,
+        departmentId: row.departmentId,
+        shift: row.shift,
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
+      })),
+    presenceExceptions: scheduleEntries
+      .filter((row) => row.calledOffAt && toServiceDateKey(row.date) === input.serviceDate)
+      .map((row) => ({
+        id: row.id,
+        employeeId: row.employeeId,
+        employeeDisplayName: `${row.employee.firstName} ${row.employee.lastName}`.trim(),
+        departmentId: row.departmentId,
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
         reason: row.callOffReason ?? "Call-off",
         oldUnitId: null,
         newUnitId: "",
+        recordedCallOff: true,
       })),
     assetImpacts: assetIssues
       .filter(

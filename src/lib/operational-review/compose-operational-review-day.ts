@@ -9,23 +9,16 @@ import {
   type LogExpectationHistorySlot,
 } from "@/lib/canonical-logs/expectation-history";
 import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
+import { isAttachmentBackedRequirementKey } from "@/lib/logs-architecture/requirement-key";
 import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
-import {
-  evaluateCoverageSlots,
-  flattenCoverageTemplateItems,
-  planLifecycleFromStatus,
-  resolveCoverageExpectationsForLocation,
-  selectHistoricalCoverageTemplates,
-  type CanonicalCoverageState,
-  type CoverageCycleRef,
-} from "@/lib/scheduling/coverage-expectations";
 
 import {
   attachmentHistoryReliability,
   catalogDefinitionForHistory,
   groupAttachmentLineages,
 } from "./historical-attachment";
+import { composeHistoricalCoverage } from "./historical-coverage";
 import { composeReviewMenuDomain } from "./compose-menu-review";
 import { reviewEvidenceStateFromOccurrence } from "@/lib/operational-occurrence/classify-operational-requirement";
 
@@ -33,8 +26,6 @@ import type {
   OperationalReviewDayFacts,
   OperationalReviewDayViewModel,
   ReviewAssignmentActual,
-  ReviewCoverageSlot,
-  ReviewCoverageState,
   ReviewDomainAvailability,
   ReviewEvidenceOccurrence,
   ReviewEvidenceState,
@@ -56,24 +47,14 @@ function mapEvidenceState(state: LogExpectationHistorySlot["state"]): ReviewEvid
   return reviewEvidenceStateFromOccurrence(state);
 }
 
-function mapCoverageState(state: CanonicalCoverageState): ReviewCoverageState {
-  switch (state) {
-    case "COVERED":
-      return "covered";
-    case "AT_RISK":
-    case "NOT_CONFIRMED":
-      return "at_risk";
-    case "UNCOVERED":
-    case "NOT_YET_ASSIGNED":
-      return "uncovered";
-    default:
-      return "uncovered";
-  }
-}
-
-function overrideKind(reason: string, oldUnitId: string | null, newUnitId: string): ReviewPresenceException["kind"] {
-  if (/call(?:ed)?[\s-]*off/i.test(reason)) return "called_off";
-  if (oldUnitId && oldUnitId !== newUnitId) return "reassigned";
+function overrideKind(row: {
+  reason: string;
+  oldUnitId: string | null;
+  newUnitId: string;
+  recordedCallOff?: boolean;
+}): ReviewPresenceException["kind"] {
+  if (row.recordedCallOff || /call(?:ed)?[\s-]*off/i.test(row.reason)) return "called_off";
+  if (row.oldUnitId && row.oldUnitId !== row.newUnitId) return "reassigned";
   return "presence_exception";
 }
 
@@ -123,6 +104,7 @@ export function composeOperationalReviewDay(
       spaceId: space.spaceId,
       parentUnitId: space.parentUnitId,
       parentUnitLabel: space.parentUnitLabel,
+      responsibleDepartmentIds: space.responsibleDepartmentIds,
       displayLabel: space.displayLabel,
       displayLabelIsHistorical: false,
     };
@@ -144,29 +126,51 @@ export function composeOperationalReviewDay(
       timezone: facts.timezone,
     });
     if (reliability.status === "none") continue;
-    if (reliability.status === "unavailable") {
+    const scheduleMissing =
+      reliability.status !== "unavailable" &&
+      reliability.covering.timingMode === "OPERATIONAL_CYCLE" &&
+      facts.logCycleFailures?.includes(reliability.covering.departmentId);
+    if (reliability.status === "unavailable" || scheduleMissing) {
       anyUnreliableEvidence = true;
-      const covering = lineageSegments[0]!;
-      occurrences.push({
-        spaceId: covering.spaceId,
-        parentUnitId: covering.unitId,
-        departmentId: covering.departmentId,
-        requirementKey: `${covering.stableKey}:unavailable`,
-        attachmentId: covering.id,
-        attachmentStableKey: covering.stableKey,
-        catalogStableKey: covering.catalogStableKey,
-        catalogVersion: covering.catalogVersion,
-        slotLabel: covering.localDisplayLabel ?? covering.catalogDefinition.name,
-        cycleStableKey: null,
-        windowStartLocal: null,
-        windowEndLocal: null,
-        expected: true,
-        state: "unavailable",
-        recordId: null,
-        occurredAt: null,
-        recordedAt: null,
-        operationalDateKey: facts.serviceDate,
-      });
+      const covering = reliability.status === "unavailable" ? lineageSegments[0]! : reliability.covering;
+      // A recheck or ad hoc reading does not create a scheduled requirement.
+      // Older submissions can carry the attachment key only in requirementKey.
+      const saved = scheduleMissing
+        ? facts.evidenceRecords.filter((record) =>
+            record.departmentId === covering.departmentId &&
+            record.logAttachmentId === covering.id &&
+            record.spaceId === covering.spaceId &&
+            !record.followsRecordId &&
+            (record.logRequirementKey || isAttachmentBackedRequirementKey(record.requirementKey)),
+          )
+        : [];
+      for (const record of saved.length ? saved : [null]) {
+        const key = record?.logRequirementKey || record?.requirementKey;
+        if (key) {
+          if (seenRequirementKeys.has(key)) continue;
+          seenRequirementKeys.add(key);
+        }
+        occurrences.push({
+          spaceId: covering.spaceId,
+          parentUnitId: covering.unitId,
+          departmentId: covering.departmentId,
+          requirementKey: key ?? `${covering.stableKey}:unavailable`,
+          attachmentId: covering.id,
+          attachmentStableKey: covering.stableKey,
+          catalogStableKey: covering.catalogStableKey,
+          catalogVersion: covering.catalogVersion,
+          slotLabel: covering.localDisplayLabel ?? covering.catalogDefinition.name,
+          cycleStableKey: null,
+          windowStartLocal: null,
+          windowEndLocal: null,
+          expected: true,
+          state: "unavailable",
+          recordId: record?.id ?? null,
+          occurredAt: record?.occurredAt.toISOString() ?? null,
+          recordedAt: record?.recordedAt.toISOString() ?? null,
+          operationalDateKey: facts.serviceDate,
+        });
+      }
       continue;
     }
 
@@ -261,79 +265,13 @@ export function composeOperationalReviewDay(
       ? evaluated()
       : evaluated();
 
-  const coverageSelection = selectHistoricalCoverageTemplates(
-    facts.coverageTemplates,
-    facts.serviceDate,
-  );
-  let coverageAvailability: ReviewDomainAvailability = evaluated();
-  const coverageSlots: ReviewCoverageSlot[] = [];
-  if (coverageSelection.status === "unavailable") {
-    coverageAvailability = unavailable("coverage_interval_ambiguous");
-  } else {
-    const items = flattenCoverageTemplateItems(coverageSelection.templates);
-    const cycleRefs: CoverageCycleRef[] = facts.cycles
-      .filter((cycle) => cycle.nodeKind === "PERIOD")
-      .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
-    const cycleWindows = new Map(
-      facts.publishedCyclesForLogs.map((cycle) => [
-        cycle.stableKey,
-        { startsAt: cycle.startsAt, endsAt: cycle.endsAt },
-      ]),
-    );
-    const assignments = facts.assignments.map((row) => ({
-      id: row.id,
-      employeeId: row.employeeId,
-      roleKey: row.roleKey,
-      status: row.status,
-      unitId: row.unitId,
-      coveredSpaceIds: row.coveredSpaceIds,
-      startsAt: row.startsAt,
-      endsAt: row.endsAt,
-      hasCallDown: row.hasCallDown,
-    }));
-
-    for (const location of locations) {
-      const contextDepartmentId = facts.departmentId ?? facts.departmentIds[0] ?? "";
-      const plan = facts.plans.find((row) => row.departmentId === contextDepartmentId);
-      const evaluatedSlots = evaluateCoverageSlots({
-        expectations: resolveCoverageExpectationsForLocation({
-          items,
-          context: {
-            departmentId: contextDepartmentId,
-            spaceId: location.spaceId,
-            unitId: location.parentUnitId,
-          },
-          cycles: cycleRefs,
-        }),
-        assignments,
-        spaceId: location.spaceId,
-        unitId: location.parentUnitId,
-        plan: planLifecycleFromStatus(plan?.status),
-        cycleWindows,
-      });
-      for (const slot of evaluatedSlots) {
-        coverageSlots.push({
-          spaceId: location.spaceId,
-          roleKey: slot.expectation.roleKey,
-          roleLabel: slot.expectation.roleLabel,
-          requiredCount: slot.expectation.requiredCount,
-          filledCount: slot.filledCount,
-          state: mapCoverageState(slot.state),
-          templateId: slot.expectation.templateId,
-          templateStableKey: slot.expectation.templateStableKey,
-          templateVersion: slot.expectation.templateVersion,
-          cycleStableKey: slot.expectation.cycleStableKey,
-          cycleLabel: slot.expectation.cycleLabel,
-          fillingAssignmentIds: slot.fillingAssignmentIds,
-        });
-      }
-    }
-  }
+  const historicalCoverage = composeHistoricalCoverage(facts);
 
   const assignments: ReviewAssignmentActual[] = facts.assignments.map((row) => ({
     id: row.id,
     roleKey: row.roleKey,
     status: row.status,
+    departmentId: row.departmentId,
     employeeId: row.employeeId ?? null,
     employeeDisplayName: row.employeeDisplayName ?? null,
     unitId: row.unitId,
@@ -452,9 +390,17 @@ export function composeOperationalReviewDay(
       occurrences,
     },
     coverage: {
-      availability: coverageAvailability,
-      slots: coverageSlots,
+      availability: historicalCoverage.availability,
+      slots: historicalCoverage.slots,
       assignments,
+      observedEpisodes: historicalCoverage.observedEpisodes,
+      partialIntervalAmbiguity: historicalCoverage.partialIntervalAmbiguity,
+      assignmentHistoryUnavailable: facts.assignmentHistoryUnavailable === true,
+      episodeHistoryUnavailable: facts.episodeHistoryUnavailable === true,
+      unitHistoryUnavailable: facts.unitHistoryUnavailable === true,
+      periodTimingUnavailable: facts.periodTimingUnavailable === true,
+      scheduleReadUnavailable: facts.scheduleReadUnavailable === true,
+      assignmentReadUnavailable: facts.assignmentReadUnavailable === true,
     },
     cycles: {
       availability: cyclesAvailability,
@@ -472,12 +418,17 @@ export function composeOperationalReviewDay(
         unitId: row.unitId,
         departmentId: row.departmentId,
         shift: row.shift,
+        plannedStart: row.plannedStart ?? null,
+        plannedEnd: row.plannedEnd ?? null,
       })),
       exceptions: facts.presenceExceptions.map((row) => ({
         overrideId: row.id,
         employeeId: row.employeeId,
         employeeDisplayName: row.employeeDisplayName,
-        kind: overrideKind(row.reason, row.oldUnitId, row.newUnitId),
+        departmentId: row.departmentId ?? null,
+        plannedStart: row.plannedStart ?? null,
+        plannedEnd: row.plannedEnd ?? null,
+        kind: overrideKind(row),
         reason: row.reason,
         oldUnitId: row.oldUnitId,
         newUnitId: row.newUnitId,

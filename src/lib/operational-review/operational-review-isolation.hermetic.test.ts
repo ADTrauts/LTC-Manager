@@ -21,8 +21,15 @@ test("canonical Review composer does not import legacy expected-log math or live
   assert.doesNotMatch(compose, /toISOString\(\)\.slice\(0,\s*10\)/);
   assert.doesNotMatch(compose, /setHours\(0,\s*0,\s*0,\s*0\)/);
   assert.match(compose, /projectLogExpectationHistory/);
-  assert.match(compose, /selectHistoricalCoverageTemplates/);
-  assert.match(compose, /evaluateCoverageSlots/);
+  assert.match(compose, /composeHistoricalCoverage/);
+  const coverage = read("src/lib/operational-review/historical-coverage.ts");
+  assert.match(coverage, /selectHistoricalCoverageTemplates/);
+  assert.match(coverage, /evaluateCoverageSlots/);
+  assert.match(coverage, /coverageCyclesForPlace/);
+  assert.match(coverage, /resolveCycleWindowInstants/);
+  assert.match(coverage, /assignmentCallOffExclusion/);
+  assert.match(coverage, /projectStaffingResponsibility/);
+  assert.doesNotMatch(coverage, /from "@\/lib\/prisma"/);
 });
 
 test("canonical Review loader batches domain reads and does not score RLS or Work", () => {

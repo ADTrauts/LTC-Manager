@@ -5,6 +5,8 @@
 
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { milestoneVarianceLabel } from "@/lib/operational-review/milestone-variance";
+import { assignmentCoversLocation } from "@/lib/scheduling/coverage-expectations";
+import { calledOffShiftExcludesAssignment } from "@/lib/scheduling/call-off-window";
 
 import {
   occurrenceFromReviewEvidenceState,
@@ -32,6 +34,18 @@ export type ReviewSummaryItem = {
   count: number;
 };
 
+/** Each recorded deficiency has its own id, even when two end for the same reason. */
+export function observedCoverageSummary(episodes: readonly { id: string }[]): ReviewSummaryItem | null {
+  const count = new Set(episodes.map((episode) => episode.id)).size;
+  if (!count) return null;
+  return {
+    id: "coverage-observed",
+    name: "Observed coverage deficiencies",
+    count,
+    label: count === 1 ? "1 observed coverage deficiency" : `${count} observed coverage deficiencies`,
+  };
+}
+
 export type PresentedEvidenceRow = {
   requirementKey: string;
   spaceId: string | null;
@@ -49,9 +63,13 @@ export type PresentedEvidenceRow = {
 };
 
 export type PresentedCoverageRow = {
-  spaceId: string;
+  spaceId: string | null;
+  departmentId: string | null;
   locationLabel: string;
   cycleLabel: string | null;
+  roleKey: string;
+  cycleStableKey: string | null;
+  occurrenceKey: string | null;
   roleLabel: string;
   requiredCount: number;
   assignedCount: number;
@@ -59,6 +77,73 @@ export type PresentedCoverageRow = {
   stateLabel: string;
   attention: boolean;
 };
+
+export function assignmentVisibleForReviewSpace(
+  assignment: ReviewAssignmentActual,
+  room: Pick<ReviewLocationEntry, "spaceId" | "parentUnitId" | "responsibleDepartmentIds">,
+): boolean {
+  if (
+    room.responsibleDepartmentIds &&
+    (!assignment.departmentId || !room.responsibleDepartmentIds.includes(assignment.departmentId))
+  ) {
+    return false;
+  }
+  return assignmentCoversLocation(
+    {
+      id: assignment.id,
+      roleKey: assignment.roleKey,
+      status: assignment.status,
+      unitId: assignment.unitId,
+      coveredSpaceIds: assignment.coveredSpaceIds,
+      startsAt: null,
+      endsAt: null,
+    },
+    room.spaceId,
+    room.parentUnitId,
+  );
+}
+
+const ELIGIBLE_ASSIGNMENT_STATUSES = new Set(["PLANNED", "ACTIVE"]);
+
+/** A shift belongs in a room only when an eligible assignment there overlaps it. */
+export function shiftVisibleForReviewSpace(input: {
+  employeeId: string;
+  departmentId: string | null;
+  plannedStart: string | null;
+  plannedEnd: string | null;
+  assignments: readonly ReviewAssignmentActual[];
+  spaceId: string | null;
+  locations: readonly Pick<ReviewLocationEntry, "spaceId" | "parentUnitId" | "responsibleDepartmentIds">[];
+  serviceDate: string;
+  timeZone: string;
+}): boolean {
+  if (!input.spaceId) return true;
+  const location = input.locations.find((row) => row.spaceId === input.spaceId);
+  if (!location) return false;
+  return input.assignments.some((assignment) => {
+    if (!ELIGIBLE_ASSIGNMENT_STATUSES.has(assignment.status)) return false;
+    if (!assignment.employeeId || assignment.employeeId !== input.employeeId) return false;
+    if (!input.departmentId || assignment.departmentId !== input.departmentId) return false;
+    if (!assignmentVisibleForReviewSpace(assignment, location)) return false;
+    return calledOffShiftExcludesAssignment({
+      shift: {
+        employeeId: input.employeeId,
+        departmentId: input.departmentId,
+        serviceDateKey: input.serviceDate,
+        plannedStart: input.plannedStart,
+        plannedEnd: input.plannedEnd,
+      },
+      assignment: {
+        employeeId: assignment.employeeId,
+        departmentId: assignment.departmentId,
+        startsAt: assignment.startsAt ? new Date(assignment.startsAt) : null,
+        endsAt: assignment.endsAt ? new Date(assignment.endsAt) : null,
+        serviceDateKey: input.serviceDate,
+      },
+      timeZone: input.timeZone,
+    });
+  });
+}
 
 export type PresentedMilestoneRow = {
   kindLabel: string;
@@ -90,6 +175,7 @@ export type PresentedLocationRow = {
   contextLabel: string | null;
   currentLocationHref: string | null;
   exceptionCount: number;
+  observedDeficiencyCount?: number;
   exceptionSummary: string;
   availabilityNotes: string[];
   paceLabel?: string | null;
@@ -153,6 +239,12 @@ export type OperationalReviewDayPresentation = {
     slots: PresentedCoverageRow[];
     assignments: ReviewAssignmentActual[];
     assignmentEditLimitation: string | null;
+    assignmentHistoryUnavailable: boolean;
+    unitHistoryUnavailable: boolean;
+    periodTimingUnavailable: boolean;
+    scheduleReadUnavailable: boolean;
+    assignmentReadUnavailable: boolean;
+    observedEpisodes: Array<{ id: string; note: string }>;
   };
   presence: OperationalReviewDayViewModel["presence"];
   service: {
@@ -182,6 +274,8 @@ export function unavailableExplanation(reason: ReviewUnavailableReason | null): 
       return "Key Point history is unavailable. Service totals are incomplete.";
     case "records_source_unavailable":
       return "Record evidence is unavailable.";
+    case "coverage_source_unavailable":
+      return "Coverage is unavailable. Assignment and staffing results are incomplete.";
     case "legacy_only_date":
       return "Historical expectation unavailable for this date.";
     case "unsupported_work_history":
@@ -207,6 +301,10 @@ export function coverageStateLabel(state: ReviewCoverageState): string {
       return "At risk";
     case "uncovered":
       return "Uncovered";
+    case "not_confirmed":
+      return "Not confirmed";
+    case "not_yet_assigned":
+      return "Not yet assigned";
     case "unavailable":
       return "Unavailable";
   }
@@ -433,11 +531,30 @@ export function presentOperationalReviewDay(
   options?: { spaceId?: string | null; todayKey?: string | null },
 ): OperationalReviewDayPresentation {
   const spaceId = options?.spaceId?.trim() || null;
+  const verifiedRoom = !spaceId || model.locations.some((row) => row.spaceId === spaceId);
   const locations = spaceId
     ? model.locations.filter((row) => row.spaceId === spaceId)
     : [...model.locations].sort((a, b) => compareLabel(a.displayLabel, b.displayLabel));
+  const room = spaceId ? locations[0] : undefined;
 
   const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
+  const shiftInRoom = (row: {
+    employeeId: string;
+    departmentId?: string | null;
+    plannedStart?: string | null;
+    plannedEnd?: string | null;
+  }) =>
+    shiftVisibleForReviewSpace({
+      employeeId: row.employeeId,
+      departmentId: row.departmentId ?? null,
+      plannedStart: row.plannedStart ?? null,
+      plannedEnd: row.plannedEnd ?? null,
+      assignments: model.coverage.assignments,
+      spaceId,
+      locations: model.locations,
+      serviceDate: model.serviceDate,
+      timeZone: model.timezone,
+    });
 
   const evidence = evidenceForReviewSpace(model.evidence, spaceId);
   const evidenceRows = evidence.occurrences
@@ -449,12 +566,18 @@ export function presentOperationalReviewDay(
       return compareLabel(a.requirementLabel, b.requirementLabel);
     });
 
-  const coverageSlots = model.coverage.slots
+  const coverageSlots = (verifiedRoom ? model.coverage.slots : [])
     .filter((row) => matchesSpace(row.spaceId))
     .map((row): PresentedCoverageRow => ({
       spaceId: row.spaceId,
-      locationLabel: locationLabelFor(row.spaceId, model.locations),
+      departmentId: row.departmentId ?? null,
+      locationLabel: row.spaceId
+        ? locationLabelFor(row.spaceId, model.locations)
+        : row.placeLabel || row.occurrenceKey || "Unit",
       cycleLabel: row.cycleLabel,
+      roleKey: row.roleKey,
+      cycleStableKey: row.cycleStableKey,
+      occurrenceKey: row.occurrenceKey ?? null,
       roleLabel: row.roleLabel,
       requiredCount: row.requiredCount,
       assignedCount: row.filledCount,
@@ -469,10 +592,16 @@ export function presentOperationalReviewDay(
       return compareLabel(a.roleLabel, b.roleLabel);
     });
 
-  const assignments = model.coverage.assignments.filter((row) => {
-    if (!spaceId) return true;
-    return row.coveredSpaceIds.includes(spaceId) || locations.some((loc) => loc.parentUnitId === row.unitId);
-  });
+  const assignments = verifiedRoom
+    ? model.coverage.assignments.filter((row) =>
+        !room || assignmentVisibleForReviewSpace(row, room),
+      )
+    : [];
+  const observedEpisodes = verifiedRoom
+    ? (model.coverage.observedEpisodes ?? [])
+        .filter((row) => matchesSpace(row.spaceId))
+        .map((row) => ({ id: row.id, note: row.note }))
+    : [];
 
   const milestoneItems = model.milestones.items.filter((row) => !spaceId || milestoneInRoom(row, locations));
   const cycles = [...model.cycles.versions]
@@ -605,6 +734,8 @@ export function presentOperationalReviewDay(
       label: `${evidenceUnavailable} evidence expectation${evidenceUnavailable === 1 ? "" : "s"} unavailable`,
     });
   }
+  const observed = observedCoverageSummary(observedEpisodes);
+  if (observed) summaryItems.push(observed);
   if (coverageGaps > 0) {
     summaryItems.push({
       id: "coverage-gaps",
@@ -672,7 +803,59 @@ export function presentOperationalReviewDay(
   };
   pushUnavailable("evidence-domain", "Evidence", evidence.availability);
   pushUnavailable("coverage-domain", "Coverage", model.coverage.availability);
+  if (
+    model.coverage.periodTimingUnavailable ||
+    (model.coverage.availability.status === "evaluated" &&
+      coverageSlots.some((row) => row.state === "unavailable"))
+  ) {
+    unavailableDomains.push({
+      id: "coverage-timing",
+      name: "Coverage timing incomplete",
+      count: Math.max(1, coverageSlots.filter((row) => row.state === "unavailable").length),
+      label: "A coverage period could not be timed. Those needs are not counted as covered or uncovered.",
+    });
+  }
+  if (model.coverage.unitHistoryUnavailable) {
+    unavailableDomains.push({
+      id: "coverage-units",
+      name: "Coverage unit history incomplete",
+      count: 1,
+      label: "Unit history is incomplete. Verified room coverage stays.",
+    });
+  }
+  if (model.coverage.assignmentHistoryUnavailable) {
+    unavailableDomains.push({
+      id: "assignment-history",
+      name: "Assignment history incomplete",
+      count: 1,
+      label: "Assignment history is incomplete, so earlier locations are unverified.",
+    });
+  }
+  if (model.coverage.partialIntervalAmbiguity) {
+    unavailableDomains.push({
+      id: "coverage-interval",
+      name: "Coverage interval incomplete",
+      count: 1,
+      label: "One department's coverage interval is ambiguous and cannot prove a gap.",
+    });
+  }
+  if (model.coverage.episodeHistoryUnavailable) {
+    unavailableDomains.push({
+      id: "coverage-episodes",
+      name: "Coverage episode history unavailable",
+      count: 1,
+      label: "Coverage episode history is unavailable. Reconstructed counts stay.",
+    });
+  }
   pushUnavailable("service-domain", "Service", model.milestones.availability);
+  if (model.coverage.periodTimingUnavailable && model.milestones.availability.status === "evaluated") {
+    unavailableDomains.push({
+      id: "service-partial",
+      name: "Service timing incomplete",
+      count: 1,
+      label: "Service timing is incomplete. Some departments’ service periods could not be loaded.",
+    });
+  }
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
 
   const presentedLocations: PresentedLocationRow[] = locations.map((location) => {
@@ -680,6 +863,9 @@ export function presentOperationalReviewDay(
     const locationCoverage = coverageSlots.filter((row) => row.spaceId === location.spaceId);
     const locationAssets = assets.filter((row) => row.spaceId === location.spaceId);
     const locationMenu = menuRows.filter((row) => row.spaceId === location.spaceId);
+    const observedHere = observedCoverageSummary(
+      (model.coverage.observedEpisodes ?? []).filter((episode) => episode.spaceId === location.spaceId),
+    );
     const exceptionCount =
       countBy(locationEvidence, (row) => row.attention) +
       countBy(locationCoverage, (row) => row.attention) +
@@ -702,8 +888,13 @@ export function presentOperationalReviewDay(
         ? `/unit/${location.parentUnitId}?space=${location.spaceId}`
         : null,
       exceptionCount,
-      exceptionSummary:
-        exceptionCount === 0
+      observedDeficiencyCount: observedHere?.count,
+      exceptionSummary: observedHere
+        ? [
+            exceptionCount ? `${exceptionCount} exception${exceptionCount === 1 ? "" : "s"}` : "",
+            observedHere.label,
+          ].filter(Boolean).join(" · ")
+        : exceptionCount === 0
           ? "No exceptions"
           : `${exceptionCount} exception${exceptionCount === 1 ? "" : "s"}`,
       availabilityNotes: notes,
@@ -714,9 +905,10 @@ export function presentOperationalReviewDay(
     presentedLocations.length > 0 ||
     evidenceRows.length > 0 ||
     coverageSlots.length > 0 ||
+    observedEpisodes.length > 0 ||
     cycles.length > 0 ||
-    model.presence.scheduled.length > 0 ||
-    model.presence.exceptions.length > 0 ||
+    model.presence.scheduled.filter((row) => shiftInRoom(row)).length > 0 ||
+    model.presence.exceptions.filter((row) => shiftInRoom(row)).length > 0 ||
     assets.length > 0 ||
     menuRows.length > 0 ||
     unavailableDomains.length > 0;
@@ -749,11 +941,23 @@ export function presentOperationalReviewDay(
       unavailableMessage: domainUnavailable(model.coverage.availability),
       slots: coverageSlots,
       assignments,
-      assignmentEditLimitation: assignments.some((row) => row.locationChangedDuringEdits)
-        ? "Some assignments were edited during this service day. Assigned locations shown are the latest recorded state, not a minute-by-minute history."
-        : null,
+      assignmentHistoryUnavailable: model.coverage.assignmentHistoryUnavailable === true,
+      unitHistoryUnavailable: model.coverage.unitHistoryUnavailable === true,
+      periodTimingUnavailable: model.coverage.periodTimingUnavailable === true,
+      scheduleReadUnavailable: model.coverage.scheduleReadUnavailable === true,
+      assignmentReadUnavailable: model.coverage.assignmentReadUnavailable === true,
+      observedEpisodes,
+      assignmentEditLimitation: model.coverage.assignmentHistoryUnavailable
+        ? "Assignment history is incomplete, so earlier locations are unverified."
+        : assignments.some((row) => row.locationChangedDuringEdits)
+          ? "Some assignments were edited during this service day. Assigned locations shown are the latest recorded state, not a minute-by-minute history."
+          : null,
     },
-    presence: model.presence,
+    presence: {
+      scheduled: model.presence.scheduled.filter((row) => shiftInRoom(row)),
+      exceptions: model.presence.exceptions.filter((row) => shiftInRoom(row)),
+      attendanceClaimed: false,
+    },
     service: {
       availability: model.milestones.availability,
       unavailableMessage: domainUnavailable(model.milestones.availability),

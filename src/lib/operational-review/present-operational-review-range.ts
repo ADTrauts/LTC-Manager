@@ -11,7 +11,10 @@ import {
 
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import {
+  assignmentVisibleForReviewSpace,
+  observedCoverageSummary,
   evidenceForReviewSpace,
+  shiftVisibleForReviewSpace,
   formatServiceDateLabel,
   milestoneInRoom,
   presentOperationalReviewDay,
@@ -68,19 +71,54 @@ function filterDayToSpace(
   spaceId: string,
 ): OperationalReviewDayViewModel {
   const locations = day.locations.filter((row) => row.spaceId === spaceId);
+  const verified = locations.length > 0;
+  const linked = (row: {
+    employeeId: string;
+    departmentId?: string | null;
+    plannedStart?: string | null;
+    plannedEnd?: string | null;
+  }) =>
+    shiftVisibleForReviewSpace({
+      employeeId: row.employeeId,
+      departmentId: row.departmentId ?? null,
+      plannedStart: row.plannedStart ?? null,
+      plannedEnd: row.plannedEnd ?? null,
+      assignments: day.coverage.assignments,
+      spaceId,
+      locations: day.locations,
+      serviceDate: day.serviceDate,
+      timeZone: day.timezone,
+    });
   return {
     ...day,
     locations,
     evidence: evidenceForReviewSpace(day.evidence, spaceId),
-    coverage: {
-      ...day.coverage,
-      slots: day.coverage.slots.filter((row) => row.spaceId === spaceId),
-      assignments: day.coverage.assignments.filter(
-        (row) =>
-          row.coveredSpaceIds.includes(spaceId) ||
-          locations.some((location) => location.parentUnitId === row.unitId),
-      ),
-    },
+    coverage: verified
+      ? {
+          ...day.coverage,
+          slots: day.coverage.slots.filter((row) => row.spaceId === spaceId),
+          assignments: day.coverage.assignments.filter((row) =>
+            assignmentVisibleForReviewSpace(row, locations[0]!),
+          ),
+          observedEpisodes: (day.coverage.observedEpisodes ?? []).filter((row) => row.spaceId === spaceId),
+        }
+      : {
+          ...day.coverage,
+          slots: [],
+          assignments: [],
+          observedEpisodes: [],
+        },
+    presence: verified
+      ? {
+          ...day.presence,
+          scheduled: day.presence.scheduled.filter((row) => linked(row)),
+          exceptions: day.presence.exceptions.filter((row) => linked(row)),
+        }
+      : {
+          ...day.presence,
+          scheduled: [],
+          exceptions: [],
+        },
     cycles: {
       ...day.cycles,
       versions: day.cycles.versions.filter(
@@ -340,6 +378,66 @@ export function presentOperationalReviewRange(
       name: "Coverage unavailable",
       count: totals.coverageUnavailableDays,
       label: `Historical coverage unavailable on ${totals.coverageUnavailableDays} service day${totals.coverageUnavailableDays === 1 ? "" : "s"}`,
+    });
+  }
+  const historyDays = presentedDays.filter((day) => day.coverage.assignmentHistoryUnavailable).length;
+  if (historyDays > 0) {
+    unavailableItems.push({
+      id: "assignment-history",
+      name: "Assignment history incomplete",
+      count: historyDays,
+      label: "Assignment history is incomplete. Verified coverage counts stay.",
+    });
+  }
+  const timingDays = presentedDays.filter(
+    (day) => day.coverage.periodTimingUnavailable || day.coverage.slots.some((slot) => slot.state === "unavailable"),
+  ).length;
+  if (timingDays > 0) {
+    unavailableItems.push({
+      id: "coverage-timing",
+      name: "Coverage timing incomplete",
+      count: timingDays,
+      label: "A coverage period could not be timed. Those needs are not counted as covered or uncovered.",
+    });
+  }
+  const intervalDays = presentedDays.filter((day) => day.unavailableDomains.some((item) => item.id === "coverage-interval")).length;
+  if (intervalDays > 0) {
+    unavailableItems.push({
+      id: "coverage-interval",
+      name: "Coverage interval incomplete",
+      count: intervalDays,
+      label: "One department's coverage interval is ambiguous and cannot prove a gap.",
+    });
+  }
+  const episodeHistoryDays = presentedDays.filter((day) => day.unavailableDomains.some((item) => item.id === "coverage-episodes")).length;
+  if (episodeHistoryDays > 0) {
+    unavailableItems.push({
+      id: "coverage-episodes",
+      name: "Coverage episode history unavailable",
+      count: episodeHistoryDays,
+      label: "Coverage episode history is unavailable. Reconstructed counts stay.",
+    });
+  }
+  const unitDays = presentedDays.filter((day) => day.coverage.unitHistoryUnavailable).length;
+  if (unitDays > 0) {
+    unavailableItems.push({
+      id: "coverage-units",
+      name: "Coverage unit history incomplete",
+      count: unitDays,
+      label: "Unit history is incomplete. Verified room coverage stays.",
+    });
+  }
+  const observed = observedCoverageSummary(presentedDays.flatMap((day) => day.coverage.observedEpisodes));
+  if (observed) summaryItems.push(observed);
+  const partialServiceDays = presentedDays.filter((day) =>
+    day.unavailableDomains.some((item) => item.id === "service-partial"),
+  ).length;
+  if (partialServiceDays) {
+    unavailableItems.push({
+      id: "service-partial",
+      name: "Service timing incomplete",
+      count: partialServiceDays,
+      label: `Service timing is incomplete on ${partialServiceDays} service day${partialServiceDays === 1 ? "" : "s"}.`,
     });
   }
   if (totals.serviceUnavailableDays > 0) {

@@ -36,7 +36,7 @@ function evidenceStatusKind(state: PresentedEvidenceRow["state"]) {
 function coverageStatusKind(state: PresentedCoverageRow["state"]) {
   if (state === "uncovered") return "alert" as const;
   if (state === "at_risk") return "progress" as const;
-  if (state === "unavailable") return "neutral" as const;
+  if (state === "unavailable" || state === "not_confirmed" || state === "not_yet_assigned") return "neutral" as const;
   return "ok" as const;
 }
 
@@ -122,6 +122,7 @@ export function CanonicalReview({
     ? `${presentation.serviceDateLabel}. This is Audit / Reports for the current service day — live work continues in Run.`
     : `${presentation.serviceDateLabel}. What was supposed to happen, what actually happened, and where the operation differed.`;
 
+  const partialService = presentation.unavailableDomains.find((item) => item.id === "service-partial");
   const serviceRows = presentation.service.cycles.flatMap((cycle) =>
     cycle.milestones.map((milestone, index) => ({
       key: milestone.occurrenceKey ?? `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
@@ -245,7 +246,7 @@ export function CanonicalReview({
                       ) : null}
                     </ReviewCell>
                     <ReviewCell>
-                      <ReviewStatus kind={location.exceptionCount > 0 ? "alert" : "ok"}>
+                      <ReviewStatus kind={location.exceptionCount > 0 ? "alert" : location.observedDeficiencyCount ? "progress" : "ok"}>
                         {location.evidenceLabel ?? location.exceptionSummary}
                       </ReviewStatus>
                     </ReviewCell>
@@ -313,7 +314,10 @@ export function CanonicalReview({
             </p>
           ) : null}
           {presentation.coverage.slots.length === 0 &&
-          presentation.coverage.availability.status === "evaluated" ? (
+          presentation.coverage.availability.status === "evaluated" &&
+          !presentation.unavailableDomains.some((item) => item.id === "coverage-interval") &&
+          !presentation.coverage.unitHistoryUnavailable &&
+          !presentation.coverage.periodTimingUnavailable ? (
             <ReviewMuted>No published coverage expectation for this service day.</ReviewMuted>
           ) : presentation.coverage.slots.length > 0 ? (
             <ReviewTable
@@ -321,12 +325,12 @@ export function CanonicalReview({
               columns={["Location", "Cycle", "Role", "Required", "Assigned", "State"]}
             >
               {presentation.coverage.slots.map((row) => (
-                <ReviewTableRow key={`${row.spaceId}-${row.roleLabel}-${row.cycleLabel ?? "none"}`}>
+                <ReviewTableRow key={row.occurrenceKey ?? `${row.departmentId ?? ""}-${row.spaceId ?? row.locationLabel}-${row.roleKey}-${row.cycleStableKey ?? "none"}`}>
                   <ReviewCell>{row.locationLabel}</ReviewCell>
                   <ReviewCell>{row.cycleLabel ?? "—"}</ReviewCell>
                   <ReviewCell>{row.roleLabel}</ReviewCell>
                   <ReviewCell>{row.requiredCount}</ReviewCell>
-                  <ReviewCell>{row.assignedCount}</ReviewCell>
+                  <ReviewCell>{row.state === "unavailable" ? "Unknown" : row.assignedCount}</ReviewCell>
                   <ReviewCell>
                     <ReviewStatus kind={coverageStatusKind(row.state)}>{row.stateLabel}</ReviewStatus>
                   </ReviewCell>
@@ -334,13 +338,20 @@ export function CanonicalReview({
               ))}
             </ReviewTable>
           ) : null}
+          {presentation.coverage.observedEpisodes.map((episode) => (
+            <p key={episode.id} className="mt-3 text-sm text-zinc-700">
+              {episode.note}
+            </p>
+          ))}
         </ReviewCard>
 
         <ReviewCard title="Presence" subtitle="Schedule and call-off context only. This is not an attendance record.">
           {presentation.presence.scheduled.length === 0 &&
-          presentation.presence.exceptions.length === 0 ? (
+          presentation.presence.exceptions.length === 0 &&
+          !presentation.coverage.scheduleReadUnavailable &&
+          !(spaceId && presentation.coverage.assignmentReadUnavailable) ? (
             <ReviewMuted>No schedule or call-off entries for this service day.</ReviewMuted>
-          ) : (
+          ) : presentation.presence.scheduled.length > 0 || presentation.presence.exceptions.length > 0 ? (
             <ReviewTable caption="Presence context" columns={["Kind", "Person"]}>
               {presentation.presence.scheduled.map((row) => (
                 <ReviewTableRow key={row.scheduleEntryId}>
@@ -355,8 +366,8 @@ export function CanonicalReview({
                 </ReviewTableRow>
               ))}
             </ReviewTable>
-          )}
-          {presentation.coverage.assignments.length > 0 ? (
+          ) : null}
+          {presentation.coverage.assignments.length === 0 && presentation.coverage.assignmentReadUnavailable ? null : presentation.coverage.assignments.length > 0 ? (
             <div className="mt-4">
               <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
                 Assigned responsibility
@@ -390,8 +401,9 @@ export function CanonicalReview({
         {presentation.service.unavailableMessage ? (
           <UnavailableBanner message={presentation.service.unavailableMessage} />
         ) : null}
+        {partialService ? <p role="status" className="text-sm text-amber-800">{partialService.label}</p> : null}
         {presentation.service.availability.status === "unavailable" ||
-        (timingResult === "unavailable" && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
+        ((timingResult === "unavailable" || partialService) && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
           <ReviewMuted>No service cycles were effective for this date.</ReviewMuted>
         ) : serviceRows.length === 0 ? (
           <ReviewMuted>No milestones configured for this cycle.</ReviewMuted>
