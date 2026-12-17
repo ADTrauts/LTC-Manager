@@ -245,7 +245,7 @@ export function CanonicalReview({
                       ) : null}
                     </ReviewCell>
                     <ReviewCell>
-                      <ReviewStatus kind={location.exceptionCount > 0 ? "alert" : "ok"}>
+                      <ReviewStatus kind={location.exceptionCount > 0 ? "alert" : location.observedDeficiencyCount ? "progress" : "ok"}>
                         {location.evidenceLabel ?? location.exceptionSummary}
                       </ReviewStatus>
                     </ReviewCell>
@@ -314,6 +314,7 @@ export function CanonicalReview({
           ) : null}
           {presentation.coverage.slots.length === 0 &&
           presentation.coverage.availability.status === "evaluated" &&
+          !presentation.unavailableDomains.some((item) => item.id === "coverage-interval") &&
           !presentation.coverage.unitHistoryUnavailable &&
           !presentation.coverage.periodTimingUnavailable ? (
             <ReviewMuted>No published coverage expectation for this service day.</ReviewMuted>
@@ -346,7 +347,8 @@ export function CanonicalReview({
         <ReviewCard title="Presence" subtitle="Schedule and call-off context only. This is not an attendance record.">
           {presentation.presence.scheduled.length === 0 &&
           presentation.presence.exceptions.length === 0 &&
-          !presentation.coverage.scheduleReadUnavailable ? (
+          !presentation.coverage.scheduleReadUnavailable &&
+          !(spaceId && presentation.coverage.assignmentReadUnavailable) ? (
             <ReviewMuted>No schedule or call-off entries for this service day.</ReviewMuted>
           ) : presentation.presence.scheduled.length > 0 || presentation.presence.exceptions.length > 0 ? (
             <ReviewTable caption="Presence context" columns={["Kind", "Person"]}>

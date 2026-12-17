@@ -12,6 +12,7 @@ import {
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import {
   assignmentVisibleForReviewSpace,
+  observedCoverageSummary,
   evidenceForReviewSpace,
   shiftVisibleForReviewSpace,
   formatServiceDateLabel,
@@ -97,7 +98,7 @@ function filterDayToSpace(
           ...day.coverage,
           slots: day.coverage.slots.filter((row) => row.spaceId === spaceId),
           assignments: day.coverage.assignments.filter((row) =>
-            assignmentVisibleForReviewSpace(row, spaceId, locations[0]?.parentUnitId ?? null),
+            assignmentVisibleForReviewSpace(row, locations[0]!),
           ),
           observedEpisodes: (day.coverage.observedEpisodes ?? []).filter((row) => row.spaceId === spaceId),
         }
@@ -426,17 +427,8 @@ export function presentOperationalReviewRange(
       label: "Unit history is incomplete. Verified room coverage stays.",
     });
   }
-  const observedNotes = [
-    ...new Set(presentedDays.flatMap((day) => day.coverage.observedEpisodes.map((episode) => episode.note))),
-  ];
-  if (observedNotes.length > 0) {
-    summaryItems.push({
-      id: "coverage-observed",
-      name: "Observed coverage deficiency",
-      count: observedNotes.length,
-      label: observedNotes[0] ?? "An observed coverage deficiency is separate from the reconstructed count.",
-    });
-  }
+  const observed = observedCoverageSummary(presentedDays.flatMap((day) => day.coverage.observedEpisodes));
+  if (observed) summaryItems.push(observed);
   if (totals.serviceUnavailableDays > 0) {
     unavailableItems.push({
       id: "service-unavailable-days",

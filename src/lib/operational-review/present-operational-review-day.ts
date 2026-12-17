@@ -34,6 +34,18 @@ export type ReviewSummaryItem = {
   count: number;
 };
 
+/** Each recorded deficiency has its own id, even when two end for the same reason. */
+export function observedCoverageSummary(episodes: readonly { id: string }[]): ReviewSummaryItem | null {
+  const count = new Set(episodes.map((episode) => episode.id)).size;
+  if (!count) return null;
+  return {
+    id: "coverage-observed",
+    name: "Observed coverage deficiencies",
+    count,
+    label: count === 1 ? "1 observed coverage deficiency" : `${count} observed coverage deficiencies`,
+  };
+}
+
 export type PresentedEvidenceRow = {
   requirementKey: string;
   spaceId: string | null;
@@ -67,10 +79,15 @@ export type PresentedCoverageRow = {
 };
 
 export function assignmentVisibleForReviewSpace(
-  assignment: Pick<ReviewAssignmentActual, "id" | "roleKey" | "status" | "unitId" | "coveredSpaceIds">,
-  spaceId: string,
-  unitId: string | null,
+  assignment: ReviewAssignmentActual,
+  room: Pick<ReviewLocationEntry, "spaceId" | "parentUnitId" | "responsibleDepartmentIds">,
 ): boolean {
+  if (
+    room.responsibleDepartmentIds &&
+    (!assignment.departmentId || !room.responsibleDepartmentIds.includes(assignment.departmentId))
+  ) {
+    return false;
+  }
   return assignmentCoversLocation(
     {
       id: assignment.id,
@@ -81,8 +98,8 @@ export function assignmentVisibleForReviewSpace(
       startsAt: null,
       endsAt: null,
     },
-    spaceId,
-    unitId,
+    room.spaceId,
+    room.parentUnitId,
   );
 }
 
@@ -96,7 +113,7 @@ export function shiftVisibleForReviewSpace(input: {
   plannedEnd: string | null;
   assignments: readonly ReviewAssignmentActual[];
   spaceId: string | null;
-  locations: readonly Pick<ReviewLocationEntry, "spaceId" | "parentUnitId">[];
+  locations: readonly Pick<ReviewLocationEntry, "spaceId" | "parentUnitId" | "responsibleDepartmentIds">[];
   serviceDate: string;
   timeZone: string;
 }): boolean {
@@ -107,7 +124,7 @@ export function shiftVisibleForReviewSpace(input: {
     if (!ELIGIBLE_ASSIGNMENT_STATUSES.has(assignment.status)) return false;
     if (!assignment.employeeId || assignment.employeeId !== input.employeeId) return false;
     if (!input.departmentId || assignment.departmentId !== input.departmentId) return false;
-    if (!assignmentVisibleForReviewSpace(assignment, input.spaceId!, location.parentUnitId)) return false;
+    if (!assignmentVisibleForReviewSpace(assignment, location)) return false;
     return calledOffShiftExcludesAssignment({
       shift: {
         employeeId: input.employeeId,
@@ -158,6 +175,7 @@ export type PresentedLocationRow = {
   contextLabel: string | null;
   currentLocationHref: string | null;
   exceptionCount: number;
+  observedDeficiencyCount?: number;
   exceptionSummary: string;
   availabilityNotes: string[];
   paceLabel?: string | null;
@@ -517,7 +535,7 @@ export function presentOperationalReviewDay(
   const locations = spaceId
     ? model.locations.filter((row) => row.spaceId === spaceId)
     : [...model.locations].sort((a, b) => compareLabel(a.displayLabel, b.displayLabel));
-  const roomUnitId = spaceId ? locations[0]?.parentUnitId ?? null : null;
+  const room = spaceId ? locations[0] : undefined;
 
   const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
   const shiftInRoom = (row: {
@@ -576,7 +594,7 @@ export function presentOperationalReviewDay(
 
   const assignments = verifiedRoom
     ? model.coverage.assignments.filter((row) =>
-        spaceId ? assignmentVisibleForReviewSpace(row, spaceId, roomUnitId) : true,
+        !room || assignmentVisibleForReviewSpace(row, room),
       )
     : [];
   const observedEpisodes = verifiedRoom
@@ -716,6 +734,8 @@ export function presentOperationalReviewDay(
       label: `${evidenceUnavailable} evidence expectation${evidenceUnavailable === 1 ? "" : "s"} unavailable`,
     });
   }
+  const observed = observedCoverageSummary(observedEpisodes);
+  if (observed) summaryItems.push(observed);
   if (coverageGaps > 0) {
     summaryItems.push({
       id: "coverage-gaps",
@@ -835,6 +855,9 @@ export function presentOperationalReviewDay(
     const locationCoverage = coverageSlots.filter((row) => row.spaceId === location.spaceId);
     const locationAssets = assets.filter((row) => row.spaceId === location.spaceId);
     const locationMenu = menuRows.filter((row) => row.spaceId === location.spaceId);
+    const observedHere = observedCoverageSummary(
+      (model.coverage.observedEpisodes ?? []).filter((episode) => episode.spaceId === location.spaceId),
+    );
     const exceptionCount =
       countBy(locationEvidence, (row) => row.attention) +
       countBy(locationCoverage, (row) => row.attention) +
@@ -857,8 +880,13 @@ export function presentOperationalReviewDay(
         ? `/unit/${location.parentUnitId}?space=${location.spaceId}`
         : null,
       exceptionCount,
-      exceptionSummary:
-        exceptionCount === 0
+      observedDeficiencyCount: observedHere?.count,
+      exceptionSummary: observedHere
+        ? [
+            exceptionCount ? `${exceptionCount} exception${exceptionCount === 1 ? "" : "s"}` : "",
+            observedHere.label,
+          ].filter(Boolean).join(" · ")
+        : exceptionCount === 0
           ? "No exceptions"
           : `${exceptionCount} exception${exceptionCount === 1 ? "" : "s"}`,
       availabilityNotes: notes,
@@ -869,6 +897,7 @@ export function presentOperationalReviewDay(
     presentedLocations.length > 0 ||
     evidenceRows.length > 0 ||
     coverageSlots.length > 0 ||
+    observedEpisodes.length > 0 ||
     cycles.length > 0 ||
     model.presence.scheduled.filter((row) => shiftInRoom(row)).length > 0 ||
     model.presence.exceptions.filter((row) => shiftInRoom(row)).length > 0 ||

@@ -505,6 +505,24 @@ test("historical coverage reads reuse the owner and do not write", { skip }, asy
             expected[key] = [["2C", "covered"]];
           }
         }
+
+        // Fall back to the parent Unit for a called-off employee. Only 2C belongs to Dietary.
+        await tx.operationalAssignmentLocation.deleteMany({ where: { assignmentId: frontAssignment.id } });
+        for (const [label, room, visible] of [
+          ["2C", room2C.id, true],
+          ["2D", room2D.id, false],
+          ["all", null, true],
+        ] as const) {
+          for (const [view, shown] of Object.entries(await report(null, room))) {
+            const key = "unit staff " + label + " " + view;
+            actual[key] = {
+              assignment: shown.coverage.assignments.some((row) => row.id === frontAssignment.id),
+              shift: shown.presence.scheduled.some((row) => row.employeeId === front.id),
+              absence: shown.presence.exceptions.some((row) => row.employeeId === front.id),
+            };
+            expected[key] = { assignment: visible, shift: visible, absence: visible };
+          }
+        }
         throw rollback;
       }, { timeout: 30000 }),
       (error: unknown) => error === rollback,

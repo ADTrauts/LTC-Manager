@@ -948,3 +948,448 @@ test("a failed Unit or period read keeps the verified room and does not claim an
   assert.equal(markup.includes("No published coverage expectation"), false);
   assert.equal(markup.includes("Assigned 0"), false);
 });
+
+const PRIOR = "2026-12-13";
+
+function restoredEpisode(id: string, spaceId: string, serviceDate = DAY): ReviewCoverageEpisodeFact {
+  return {
+    id,
+    departmentId: "d",
+    spaceId,
+    responsibility: "SERVER",
+    cycleStableKey: "lunch",
+    serviceDateKey: serviceDate,
+    closeReason: "RESTORED",
+    openingState: "UNCOVERED",
+  };
+}
+
+function rangeFrom(days: OperationalReviewDayFacts[]) {
+  return presentOperationalReviewRange(composeOperationalReviewRange({
+    days: days.map((day) => composeOperationalReviewDay(day)),
+    startServiceDate: days[0]?.serviceDate ?? DAY,
+    endServiceDate: days[days.length - 1]?.serviceDate ?? DAY,
+    todayKey: "2026-12-16",
+  }));
+}
+
+test("two restored episodes with the same note stay separate from a full count", () => {
+  const filled = [assignment({ id: "a" })];
+  const dayFacts = facts({
+    assignments: filled,
+    coverageEpisodes: [
+      restoredEpisode("early", "2C"),
+      restoredEpisode("late", "2C"),
+      restoredEpisode("other", "2D"),
+    ],
+  });
+  const direct = presentOperationalReviewDay(composeOperationalReviewDay(dayFacts), { spaceId: "2C", todayKey: "2026-12-16" });
+  const ranged = rangeFrom([dayFacts]);
+  const rangedDay = ranged.presentedDays[0]!;
+  assert.deepEqual(direct.coverage.observedEpisodes.map((episode) => episode.id).sort(), ["early", "late"]);
+  assert.equal(direct.coverage.observedEpisodes[0]?.note, direct.coverage.observedEpisodes[1]?.note);
+  assert.equal(direct.coverage.slots[0]?.state, "covered");
+  assert.equal(direct.coverage.slots[0]?.assignedCount, 1);
+  assert.equal(direct.quiet, false);
+  assert.equal(direct.summaryItems.find((item) => item.id === "coverage-observed")?.count, 2);
+  assert.equal(direct.summaryItems.find((item) => item.id === "coverage-gaps"), undefined);
+  assert.equal(rangedDay.quiet, false);
+  assert.equal(ranged.summaryItems.find((item) => item.id === "coverage-observed")?.count, 3);
+  assert.equal(ranged.summaryItems.find((item) => item.id === "coverage-gaps"), undefined);
+  const markup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: direct, spaceId: "2C", todayKey: "2026-12-16" }),
+  );
+  assert.equal(markup.includes("No operational exceptions"), false);
+  assert.match(markup, /Observed coverage deficiencies/);
+
+  const twoDates = rangeFrom([
+    facts({ serviceDate: PRIOR, assignments: filled, coverageEpisodes: [restoredEpisode("prior", "2C", PRIOR)] }),
+    facts({ assignments: filled, coverageEpisodes: [restoredEpisode("current", "2C")] }),
+  ]);
+  assert.equal(twoDates.summaryItems.find((item) => item.id === "coverage-observed")?.count, 2);
+  assert.equal(twoDates.summaryItems.find((item) => item.id === "coverage-gaps"), undefined);
+});
+
+test("a Unit assignment stays out of a room another department serves", () => {
+  const dayFacts = facts({
+    departmentId: null,
+    departmentIds: ["d", "evs"],
+    spaces: [
+      {
+        spaceId: "2C",
+        displayLabel: "2C Front Park",
+        parentUnitId: "north",
+        parentUnitLabel: "North",
+        unitType: "RESIDENT_AREA",
+        responsibleDepartmentIds: ["d"],
+      },
+      {
+        spaceId: "2D",
+        displayLabel: "2D Delaware Park",
+        parentUnitId: "north",
+        parentUnitLabel: "North",
+        unitType: "RESIDENT_AREA",
+        responsibleDepartmentIds: ["evs"],
+      },
+    ],
+    assignments: [assignment({ id: "a", coveredSpaceIds: [], employeeDisplayName: "Morning Server" })],
+    scheduledPresence: [{
+      id: "shift",
+      employeeId: "a-person",
+      employeeDisplayName: "Morning Server",
+      unitId: null,
+      departmentId: "d",
+      shift: "FULL_DAY",
+      plannedStart: "07:00",
+      plannedEnd: "15:00",
+    }],
+    presenceExceptions: [{
+      id: "shift",
+      employeeId: "a-person",
+      employeeDisplayName: "Morning Server",
+      departmentId: "d",
+      kind: "called_off",
+      reason: "Sick",
+      oldUnitId: null,
+      newUnitId: "",
+      recordedCallOff: true,
+      plannedStart: "07:00",
+      plannedEnd: "15:00",
+    }],
+  });
+  const model = composeOperationalReviewDay(dayFacts);
+  const room = (spaceId: string) => presentOperationalReviewDay(model, { spaceId, todayKey: "2026-12-16" });
+  const front = room("2C");
+  const other = room("2D");
+  const all = presentOperationalReviewDay(model, { todayKey: "2026-12-16" });
+  assert.deepEqual(front.coverage.assignments.map((row) => row.id), ["a"]);
+  assert.deepEqual(front.presence.scheduled.map((row) => row.scheduleEntryId), ["shift"]);
+  assert.deepEqual(front.presence.exceptions.map((row) => row.overrideId), ["shift"]);
+  assert.deepEqual(other.coverage.assignments, []);
+  assert.deepEqual(other.presence.scheduled, []);
+  assert.deepEqual(other.presence.exceptions, []);
+  assert.deepEqual(all.coverage.assignments.map((row) => row.id), ["a"]);
+  const ranged = presentOperationalReviewRange(composeOperationalReviewRange({
+    days: [model],
+    startServiceDate: DAY,
+    endServiceDate: DAY,
+    todayKey: "2026-12-16",
+  }), { spaceId: "2D" });
+  assert.equal(ranged.presence.scheduledCount, 0);
+  assert.equal(ranged.presence.exceptionCount, 0);
+  const markup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: other, spaceId: "2D", todayKey: "2026-12-16" }),
+  );
+  assert.equal(markup.includes("Morning Server"), false);
+});
+
+test("empty staffing messages appear only for a verified empty result", () => {
+  const failedRead = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    assignmentReadUnavailable: true,
+    assignments: [],
+    coverageTemplates: [],
+    scheduledPresence: [{
+      id: "shift",
+      employeeId: "a-person",
+      employeeDisplayName: "Morning Server",
+      unitId: null,
+      departmentId: "d",
+      shift: "FULL_DAY",
+      plannedStart: "07:00",
+      plannedEnd: "15:00",
+    }],
+    presenceExceptions: [{
+      id: "shift",
+      employeeId: "a-person",
+      employeeDisplayName: "Morning Server",
+      departmentId: "d",
+      kind: "called_off",
+      reason: "Sick",
+      oldUnitId: null,
+      newUnitId: "",
+      recordedCallOff: true,
+      plannedStart: "07:00",
+      plannedEnd: "15:00",
+    }],
+  })), { spaceId: "2C", todayKey: "2026-12-16" });
+  const failedMarkup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: failedRead, spaceId: "2C", todayKey: "2026-12-16" }),
+  );
+  assert.equal(failedMarkup.includes("No schedule or call-off entries"), false);
+  const unfiltered = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    assignmentReadUnavailable: true,
+    assignments: [],
+    scheduledPresence: [{
+      id: "shift",
+      employeeId: "a-person",
+      employeeDisplayName: "Morning Server",
+      unitId: null,
+      departmentId: "d",
+      shift: "FULL_DAY",
+      plannedStart: "07:00",
+      plannedEnd: "15:00",
+    }],
+  })), { todayKey: "2026-12-16" });
+  assert.deepEqual(unfiltered.presence.scheduled.map((row) => row.scheduleEntryId), ["shift"]);
+
+  const ambiguous = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    departmentId: null,
+    departmentIds: ["d", "evs"],
+    assignments: [],
+    coverageTemplates: [
+      template({ id: "t", departmentId: "d" }),
+      template({ id: "t2", departmentId: "d", version: 2 }),
+    ],
+  })), { spaceId: "2C", todayKey: "2026-12-16" });
+  const ambiguousMarkup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: ambiguous, spaceId: "2C", todayKey: "2026-12-16" }),
+  );
+  assert.equal(ambiguous.unavailableDomains.some((item) => item.id === "coverage-interval"), true);
+  assert.equal(ambiguousMarkup.includes("No published coverage expectation"), false);
+
+  const empty = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    assignments: [],
+    coverageTemplates: [],
+    cycles: [],
+    scheduledPresence: [],
+    presenceExceptions: [],
+  })), { spaceId: "2C", todayKey: "2026-12-16" });
+  const emptyMarkup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: empty, spaceId: "2C", todayKey: "2026-12-16" }),
+  );
+  assert.equal(emptyMarkup.includes("No published coverage expectation"), true);
+  assert.equal(emptyMarkup.includes("No schedule or call-off entries"), true);
+});
+
+test("a period conflict follows the rooms each version can reach", () => {
+  const old = {
+    ...cycle({ stableKey: "lunch", label: "Lunch", locationMode: "EXPLICIT_UNITS", spaceIds: ["2C"] }),
+    id: "old",
+    version: 1,
+    status: "RETIRED" as const,
+    departmentId: "d",
+    effectiveFrom: new Date(`${PRIOR}T00:00:00.000Z`),
+    effectiveTo: new Date(`${DAY}T00:00:00.000Z`),
+  };
+  const live = { ...old, id: "live", version: 2, status: "PUBLISHED" as const, effectiveFrom: new Date(`${DAY}T00:00:00.000Z`), effectiveTo: null };
+  const unitNeed = facts({
+    coverageTemplates: [template({
+      id: "t",
+      departmentId: "d",
+      items: [{
+        id: "unit",
+        roleKey: "SERVER",
+        roleLabel: "Server",
+        requiredCount: 1,
+        unitId: "north",
+        spaceId: null,
+        applicableOperationalCycleStableKeys: ["lunch"],
+      }],
+    })],
+    assignments: [assignment({ id: "a" })],
+  });
+  const excluded = composeOperationalReviewDay(facts({
+    ...unitNeed,
+    cycles: [old, { ...live, label: "Updated Lunch" }],
+  })).coverage.slots.map((row) => [row.spaceId, row.state]);
+  assert.deepEqual(excluded, [["2C", "unavailable"]]);
+
+  const incompatible = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    ...unitNeed,
+    cycles: [old, { ...live, spaceIds: ["2D"] }],
+  })), { todayKey: "2026-12-16" });
+  assert.equal(incompatible.coverage.slots.every((row) => row.state === "unavailable"), true);
+  assert.equal(incompatible.coverage.slots.some((row) => row.state === "uncovered"), false);
+  assert.equal(incompatible.summaryItems.find((item) => item.id === "coverage-gaps"), undefined);
+
+  const agreed = composeOperationalReviewDay(facts({ ...unitNeed, cycles: [old, live] })).coverage.slots;
+  assert.deepEqual(agreed.map((row) => [row.spaceId, row.state, row.filledCount]), [["2C", "covered", 1]]);
+});
+
+function lunchCycleRow() {
+  return {
+    id: "lunch",
+    stableKey: "lunch",
+    version: 1,
+    label: "Lunch",
+    description: null,
+    cycleType: "SERVICE",
+    nodeKind: "PERIOD",
+    displaySequence: 1,
+    startLocal: "12:00",
+    endLocal: "13:00",
+    overnight: false,
+    applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    effectiveFrom: new Date("2026-12-01T00:00:00.000Z"),
+    effectiveTo: null,
+    mealType: "LUNCH",
+    locationMode: "ALL_DEPARTMENT_UNITS",
+    locationInheritFromParent: false,
+    expectedMilestones: [],
+    status: "PUBLISHED",
+    parentStableKey: null,
+    locations: [],
+    milestoneTimes: [],
+    keyTimeGroups: [],
+  };
+}
+
+function selectiveCycleClient(fail: (departmentId: string, serviceDate: string, reviewRead: boolean) => boolean) {
+  const client = new Proxy({}, {
+    get(_target, model: string) {
+      return new Proxy({}, {
+        get(_inner, method: string) {
+          return async (args: {
+            where?: { id?: string; departmentId?: string; effectiveFrom?: { lte?: Date } };
+            include?: { keyTimeGroups?: unknown };
+          }) => {
+            if (method === "findUnique" || method === "findFirst") {
+              if (model === "facility") return { id: "f", displayName: "Front Park", timezone: ZONE, organizationId: "org" };
+              return null;
+            }
+            if (method !== "findMany") return null;
+            if (model === "department") {
+              const departments = [
+                { id: "d", name: "Dietary", key: "DIETARY" },
+                { id: "evs", name: "Environmental Services", key: "ENVIRONMENTAL_SERVICES" },
+              ];
+              return args.where?.id ? departments.filter((row) => row.id === args.where?.id) : departments;
+            }
+            if (model === "unitSpace") {
+              return [{
+                id: "2C",
+                name: "2C",
+                unitId: "north",
+                unit: { id: "north", name: "North", unitType: "RESIDENT_AREA" },
+                responsibilities: [{ departmentId: "d" }, { departmentId: "evs" }],
+              }];
+            }
+            if (model === "operationalAssignmentTemplate") {
+              return [template({ id: "t", departmentId: "d" })];
+            }
+            if (model === "operationalAssignmentPlan") {
+              return [{ departmentId: "d", status: "CONFIRMED", serviceDate: new Date(`${DAY}T00:00:00.000Z`) }];
+            }
+            if (model !== "departmentOperationalCycle") return [];
+            const serviceDate = args.where?.effectiveFrom?.lte?.toISOString().slice(0, 10) ?? "";
+            const departmentId = args.where?.departmentId ?? "";
+            const reviewRead = Boolean(args.include?.keyTimeGroups);
+            if (fail(departmentId, serviceDate, reviewRead)) throw new Error("synthetic period source");
+            return [lunchCycleRow()];
+          };
+        },
+      });
+    },
+  });
+  return client as never;
+}
+
+test("a December 13 period outage keeps December 14 uncovered", async () => {
+  const loaded = await loadOperationalReviewRangeFacts({
+    client: selectiveCycleClient((departmentId, serviceDate, reviewRead) =>
+      reviewRead && departmentId === "d" && serviceDate === PRIOR,
+    ),
+    facilityId: "f",
+    startServiceDate: PRIOR,
+    endServiceDate: DAY,
+    keys: [PRIOR, DAY],
+    departmentId: "d",
+    now: new Date("2026-12-16T17:08:00.000Z"),
+    recordsProvided: true,
+  });
+  const presented = rangeFrom([...loaded.factsByDate.values()].sort((a, b) => a.serviceDate.localeCompare(b.serviceDate)));
+  const earlier = presented.presentedDays.find((day) => day.serviceDate === PRIOR)!;
+  const later = presented.presentedDays.find((day) => day.serviceDate === DAY)!;
+  assert.equal(earlier.coverage.periodTimingUnavailable, true);
+  assert.equal(later.coverage.periodTimingUnavailable, false);
+  assert.deepEqual(later.coverage.slots.map((row) => [row.spaceId, row.state]), [["2C", "uncovered"]]);
+  assert.equal(presented.summaryItems.find((item) => item.id === "coverage-gaps")?.count, 1);
+  assert.equal(presented.unavailableItems.find((item) => item.id === "coverage-timing")?.count, 1);
+  assert.equal(presented.unavailableItems.find((item) => item.id === "service-unavailable-days")?.count, 1);
+  assert.equal(later.service.availability.status, "evaluated");
+});
+
+test("another department's failed period leaves Dietary staffing and service usable", async () => {
+  const loaded = await loadOperationalReviewDayFacts({
+    client: selectiveCycleClient((departmentId, _serviceDate, reviewRead) => reviewRead && departmentId === "evs"),
+    facilityId: "f",
+    serviceDate: DAY,
+    now: new Date("2026-12-16T17:08:00.000Z"),
+    recordsProvided: true,
+  });
+  const presented = presentOperationalReviewDay(composeOperationalReviewDay(loaded), { todayKey: "2026-12-16" });
+  assert.equal(loaded.periodTimingUnavailable, true);
+  assert.deepEqual(presented.coverage.slots.map((row) => [row.departmentId, row.spaceId, row.state]), [["d", "2C", "uncovered"]]);
+  assert.equal(presented.summaryItems.find((item) => item.id === "coverage-gaps")?.count, 1);
+  assert.equal(presented.service.availability.status, "evaluated");
+});
+
+test("a failed log schedule keeps the saved record, its key, and both clocks", () => {
+  const occurredAt = new Date("2026-12-14T16:57:00.000Z");
+  const recordedAt = new Date("2026-12-14T17:04:00.000Z");
+  const requirementKey = "cooler-2C|cooler_temperature|OPERATIONAL_CYCLE|lunch|-|-|-|2C|-|2026-12-14|dept:d|kind:SPACE";
+  const presented = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+    logCycleFailures: ["d"],
+    periodTimingUnavailable: false,
+    assignments: [],
+    attachmentSegments: [{
+      id: "att-2C",
+      stableKey: "cooler-2C",
+      facilityId: "f",
+      departmentId: "d",
+      catalogStableKey: "cooler_temperature",
+      catalogVersion: 1,
+      status: "ACTIVE",
+      effectiveFrom: new Date("2026-12-01T00:00:00.000Z"),
+      effectiveTo: null,
+      timingMode: "OPERATIONAL_CYCLE",
+      allowAdHoc: false,
+      calendarCadence: null,
+      calendarDaysOfWeek: [],
+      calendarDayOfMonth: null,
+      calendarDueTimeLocal: null,
+      localDisplayLabel: null,
+      localInstructions: null,
+      targetKind: "SPACE",
+      assetId: null,
+      spaceId: "2C",
+      unitId: null,
+      targetDepartmentId: null,
+      operationalTypeKey: null,
+      dailyWindows: [],
+      cycleSelections: [{ cycleStableKey: "lunch", displaySequence: 10 }],
+      catalogDefinition: {
+        id: "cat",
+        name: "Cooler Temperature",
+        purposeType: "LOG",
+        instructions: null,
+        status: "PUBLISHED",
+        fields: [],
+      },
+      createdAt: new Date("2026-12-01T14:00:00.000Z"),
+      updatedAt: new Date("2026-12-01T14:00:00.000Z"),
+    }],
+    evidenceRecords: [{
+      id: "rec-2C",
+      requirementKey,
+      logRequirementKey: requirementKey,
+      status: "COMPLETED",
+      followsRecordId: null,
+      operationalDateKey: DAY,
+      departmentId: "d",
+      logAttachmentId: "att-2C",
+      attachmentStableKey: "cooler-2C",
+      catalogStableKey: "cooler_temperature",
+      spaceId: "2C",
+      unitId: null,
+      occurredAt,
+      recordedAt,
+    }],
+  })), { spaceId: "2C", todayKey: "2026-12-16" });
+  assert.deepEqual(presented.coverage.slots.map((row) => [row.spaceId, row.state]), [["2C", "uncovered"]]);
+  assert.equal(presented.coverage.periodTimingUnavailable, false);
+  assert.deepEqual(
+    presented.evidence.attention.map((row) => [row.recordId, row.state, row.requirementKey, row.occurredAtLabel, row.recordedAtLabel]),
+    [["rec-2C", "unavailable", requirementKey, "11:57 AM", "12:04 PM"]],
+  );
+});

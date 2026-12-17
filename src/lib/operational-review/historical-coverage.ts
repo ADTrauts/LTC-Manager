@@ -132,6 +132,11 @@ function placesForDepartment(
   return [...rooms, ...childless];
 }
 
+function sameTargets(a: readonly string[], b: readonly string[]): boolean {
+  const targets = new Set(a);
+  return targets.size === new Set(b).size && b.every((id) => targets.has(id));
+}
+
 /**
  * One period per department and stable key.
  * Disagreeing versions that are both effective cannot be mixed.
@@ -162,7 +167,11 @@ function governPeriods(cycles: readonly ReviewCycleFact[]): {
         row.endLocal === first.endLocal &&
         row.overnight === first.overnight &&
         row.label === first.label &&
-        row.locationMode === first.locationMode,
+        row.locationMode === first.locationMode &&
+        row.parentStableKey === first.parentStableKey &&
+        row.locationInheritFromParent === first.locationInheritFromParent &&
+        sameTargets(row.spaceIds, first.spaceIds) &&
+        sameTargets(row.unitIds, first.unitIds),
     );
     if (!agrees) {
       uncertainKeys.add(key);
@@ -333,17 +342,24 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
     );
 
     for (const place of places) {
-      const applicable = coverageCyclesForPlace(cycles, {
+      const target = {
         id: place.spaceId,
         unitId: place.unitId,
         unit: place.unitId && place.unitType ? { unitType: place.unitType as never } : null,
-      });
+      };
+      const applicable = coverageCyclesForPlace(cycles, target);
+      // A conflict makes a period uncertain only in places at least one version can reach.
+      const uncertain = governed.uncertainKeys.size
+        ? new Set(coverageCyclesForPlace(loadedCycles, target)
+            .map((cycle) => cycle.stableKey)
+            .filter((key) => governed.uncertainKeys.has(key)))
+        : new Set<string>();
       const expectations = resolveCoverageExpectationsForLocation({
         items,
         context: { departmentId, spaceId: place.spaceId, unitId: place.unitId },
         cycles: [
           ...applicable.map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label })),
-          ...[...governed.uncertainKeys].map((stableKey) => ({ stableKey, label: "Unresolved period" })),
+          ...[...uncertain].map((stableKey) => ({ stableKey, label: "Unresolved period" })),
         ],
       });
       const resolvable = [];
@@ -353,7 +369,7 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
           resolvable.push(expectation);
           continue;
         }
-        if (governed.uncertainKeys.has(expectation.cycleStableKey) || facts.periodTimingUnavailable) {
+        if (uncertain.has(expectation.cycleStableKey)) {
           unresolvable.push({ ...expectation, cycleLabel: expectation.cycleLabel || "Unresolved period" });
           continue;
         }

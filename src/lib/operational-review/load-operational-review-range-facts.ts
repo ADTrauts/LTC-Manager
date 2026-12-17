@@ -490,10 +490,11 @@ export async function loadOperationalReviewRangeFacts(input: {
   const assetsByDate = groupByDateKey(assetIssues, (row) => toServiceDateKey(row.observedAt));
   const legacyByDate = groupByDateKey(legacyRows, (row) => toServiceDateKey(row.submittedAt));
 
-  let periodTimingUnavailable = false;
   const cycleLoads = await Promise.all(
     input.keys.flatMap((serviceDate) =>
       departmentIds.map(async (departmentId) => {
+        let periodFailed = false;
+        let logFailed = false;
         let cycles: Array<OperationalCycleDefinition & { departmentId: string }> = [];
         try {
           cycles = (
@@ -506,7 +507,7 @@ export async function loadOperationalReviewRangeFacts(input: {
             )
           ).map((cycle) => ({ ...cycle, departmentId }));
         } catch {
-          periodTimingUnavailable = true;
+          periodFailed = true;
         }
         let publishedCyclesForLogs: Array<PublishedCycleForLogs & { departmentId: string }> = [];
         if (!input.recordsProvided) {
@@ -521,10 +522,10 @@ export async function loadOperationalReviewRangeFacts(input: {
               })
             ).map((cycle) => ({ ...cycle, departmentId }));
           } catch {
-            periodTimingUnavailable = true;
+            logFailed = true;
           }
         }
-        return { serviceDate, cycles, publishedCyclesForLogs };
+        return { serviceDate, departmentId, cycles, publishedCyclesForLogs, periodFailed, logFailed };
       }),
     ),
   );
@@ -543,6 +544,8 @@ export async function loadOperationalReviewRangeFacts(input: {
     const dayAssignments = assignmentsByDate.get(serviceDate) ?? [];
     const dayServery = serveryByDate.get(serviceDate) ?? [];
     const dayCycles = cyclesByDate.get(serviceDate) ?? [];
+    const verifiedCycles = dayCycles.filter((row) => !row.periodFailed);
+    const keyPointUnavailable = timingUnavailable || (dayCycles.length > 0 && !verifiedCycles.length);
     const adjacentDates = new Set(coverageCallOffQueryDates(serviceDate).map((date) => toServiceDateKey(date)));
     factsByDate.set(serviceDate, {
       facilityId: facility.id,
@@ -587,7 +590,8 @@ export async function loadOperationalReviewRangeFacts(input: {
       assignmentHistoryUnavailable,
       episodeHistoryUnavailable,
       unitHistoryUnavailable,
-      periodTimingUnavailable,
+      periodTimingUnavailable: verifiedCycles.length !== dayCycles.length,
+      logCycleFailures: dayCycles.filter((row) => row.logFailed).map((row) => row.departmentId),
       scheduleReadUnavailable: scheduleRead.failed,
       assignmentReadUnavailable: assignmentRead.failed,
       assignments: mapReviewAssignments(dayAssignments, changedAssignmentIds),
@@ -601,11 +605,11 @@ export async function loadOperationalReviewRangeFacts(input: {
         mapReviewServeryEvents(dayServery),
         dayCycles.flatMap((row) => row.cycles),
       ),
-      keyPointHistory: timingUnavailable || periodTimingUnavailable ? "unavailable" : "reconstructed",
-      keyTimeActuals: timingUnavailable || periodTimingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+      keyPointHistory: keyPointUnavailable ? "unavailable" : "reconstructed",
+      keyTimeActuals: keyPointUnavailable ? [] : verifiedCycles.flatMap(({ departmentId, cycles }) =>
         reconstructReviewKeyPoints({
           visibleSpaceIds,
-          cycles: dayCycles.flatMap((row) => row.cycles).filter((cycle) => cycle.departmentId === departmentId),
+          cycles,
           expectations: keyTimesByDate.get(serviceDate) ?? [],
           actuals: keyPointActualsByDate.get(serviceDate) ?? [],
           adjustments: adjustmentsByDate.get(serviceDate) ?? [],

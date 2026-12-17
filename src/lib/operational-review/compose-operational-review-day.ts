@@ -103,6 +103,7 @@ export function composeOperationalReviewDay(
       spaceId: space.spaceId,
       parentUnitId: space.parentUnitId,
       parentUnitLabel: space.parentUnitLabel,
+      responsibleDepartmentIds: space.responsibleDepartmentIds,
       displayLabel: space.displayLabel,
       displayLabelIsHistorical: false,
     };
@@ -124,29 +125,47 @@ export function composeOperationalReviewDay(
       timezone: facts.timezone,
     });
     if (reliability.status === "none") continue;
-    if (reliability.status === "unavailable") {
+    const scheduleMissing =
+      reliability.status !== "unavailable" &&
+      reliability.covering.timingMode === "OPERATIONAL_CYCLE" &&
+      facts.logCycleFailures?.includes(reliability.covering.departmentId);
+    if (reliability.status === "unavailable" || scheduleMissing) {
       anyUnreliableEvidence = true;
-      const covering = lineageSegments[0]!;
-      occurrences.push({
-        spaceId: covering.spaceId,
-        parentUnitId: covering.unitId,
-        departmentId: covering.departmentId,
-        requirementKey: `${covering.stableKey}:unavailable`,
-        attachmentId: covering.id,
-        attachmentStableKey: covering.stableKey,
-        catalogStableKey: covering.catalogStableKey,
-        catalogVersion: covering.catalogVersion,
-        slotLabel: covering.localDisplayLabel ?? covering.catalogDefinition.name,
-        cycleStableKey: null,
-        windowStartLocal: null,
-        windowEndLocal: null,
-        expected: true,
-        state: "unavailable",
-        recordId: null,
-        occurredAt: null,
-        recordedAt: null,
-        operationalDateKey: facts.serviceDate,
-      });
+      const covering = reliability.status === "unavailable" ? lineageSegments[0]! : reliability.covering;
+      // Keep evidence associated with this exact attachment when only its cycle lookup failed.
+      const saved = scheduleMissing
+        ? facts.evidenceRecords.filter((record) =>
+            record.departmentId === covering.departmentId &&
+            record.logAttachmentId === covering.id &&
+            record.spaceId === covering.spaceId,
+          )
+        : [];
+      for (const record of saved.length ? saved : [null]) {
+        if (record?.requirementKey) {
+          if (seenRequirementKeys.has(record.requirementKey)) continue;
+          seenRequirementKeys.add(record.requirementKey);
+        }
+        occurrences.push({
+          spaceId: covering.spaceId,
+          parentUnitId: covering.unitId,
+          departmentId: covering.departmentId,
+          requirementKey: record?.requirementKey ?? `${covering.stableKey}:unavailable`,
+          attachmentId: covering.id,
+          attachmentStableKey: covering.stableKey,
+          catalogStableKey: covering.catalogStableKey,
+          catalogVersion: covering.catalogVersion,
+          slotLabel: covering.localDisplayLabel ?? covering.catalogDefinition.name,
+          cycleStableKey: null,
+          windowStartLocal: null,
+          windowEndLocal: null,
+          expected: true,
+          state: "unavailable",
+          recordId: record?.id ?? null,
+          occurredAt: record?.occurredAt.toISOString() ?? null,
+          recordedAt: record?.recordedAt.toISOString() ?? null,
+          operationalDateKey: facts.serviceDate,
+        });
+      }
       continue;
     }
 

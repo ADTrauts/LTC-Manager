@@ -548,7 +548,8 @@ export async function loadOperationalReviewDayFacts(input: {
 
   const cycleRows: Array<OperationalCycleDefinition & { departmentId: string }> = [];
   const publishedCyclesForLogs = [];
-  let periodTimingUnavailable = false;
+  const failedPeriods = new Set<string>();
+  const logCycleFailures: string[] = [];
   for (const departmentId of departmentIds) {
     try {
       cycleRows.push(
@@ -559,7 +560,7 @@ export async function loadOperationalReviewDayFacts(input: {
         ).map((cycle) => ({ ...cycle, departmentId })),
       );
     } catch {
-      periodTimingUnavailable = true;
+      failedPeriods.add(departmentId);
     }
     if (input.recordsProvided) continue;
     try {
@@ -575,9 +576,10 @@ export async function loadOperationalReviewDayFacts(input: {
         ).map((cycle) => ({ ...cycle, departmentId })),
       );
     } catch {
-      periodTimingUnavailable = true;
+      logCycleFailures.push(departmentId);
     }
   }
+  const keyPointUnavailable = timingUnavailable || (departmentIds.length > 0 && failedPeriods.size === departmentIds.length);
 
   const menuFacts = await loadReviewMenuFacts({
     client: input.client,
@@ -693,7 +695,8 @@ export async function loadOperationalReviewDayFacts(input: {
     assignmentHistoryUnavailable,
     episodeHistoryUnavailable,
     unitHistoryUnavailable,
-    periodTimingUnavailable,
+    periodTimingUnavailable: failedPeriods.size > 0,
+    logCycleFailures,
     scheduleReadUnavailable: scheduleRead.failed,
     assignmentReadUnavailable: assignmentRead.failed,
     assignments: assignmentFacts,
@@ -706,8 +709,8 @@ export async function loadOperationalReviewDayFacts(input: {
     ),
     publishedCyclesForLogs,
     serveryMilestoneActuals,
-    keyPointHistory: timingUnavailable || periodTimingUnavailable ? "unavailable" : "reconstructed",
-    keyTimeActuals: timingUnavailable || periodTimingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+    keyPointHistory: keyPointUnavailable ? "unavailable" : "reconstructed",
+    keyTimeActuals: keyPointUnavailable ? [] : departmentIds.filter((id) => !failedPeriods.has(id)).flatMap((departmentId) =>
       reconstructReviewKeyPoints({
         visibleSpaceIds,
         cycles: cycleRows.filter((cycle) => cycle.departmentId === departmentId),

@@ -56,6 +56,7 @@ export type ReviewCoverageState =
   | "unavailable";
 
 export type ReviewLocationEntry = {
+  responsibleDepartmentIds?: string[];
   spaceId: string;
   parentUnitId: string | null;
   parentUnitLabel: string | null;
@@ -486,7 +487,9 @@ export type OperationalReviewDayFacts = {
   episodeHistoryUnavailable?: boolean;
   /** The Unit read failed. Room facts stay. Do not invent a Unit result. */
   unitHistoryUnavailable?: boolean;
-  /** A Review period read failed. Do not time Coverage or infer a missed check. */
+  /** Affected departments on this service date only. */
+  logCycleFailures?: string[];
+  /** Some period reads failed. Cycles from successful reads remain usable. */
   periodTimingUnavailable?: boolean;
   scheduleReadUnavailable?: boolean;
   assignmentReadUnavailable?: boolean;
