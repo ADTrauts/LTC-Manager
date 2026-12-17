@@ -11,6 +11,7 @@ import {
 
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import {
+  assignmentVisibleForReviewSpace,
   evidenceForReviewSpace,
   formatServiceDateLabel,
   milestoneInRoom,
@@ -68,6 +69,12 @@ function filterDayToSpace(
   spaceId: string,
 ): OperationalReviewDayViewModel {
   const locations = day.locations.filter((row) => row.spaceId === spaceId);
+  const unitId = locations[0]?.parentUnitId ?? null;
+  const visibleEmployees = new Set(
+    day.coverage.assignments
+      .filter((row) => row.employeeId && assignmentVisibleForReviewSpace(row, spaceId, unitId))
+      .map((row) => row.employeeId as string),
+  );
   return {
     ...day,
     locations,
@@ -75,11 +82,15 @@ function filterDayToSpace(
     coverage: {
       ...day.coverage,
       slots: day.coverage.slots.filter((row) => row.spaceId === spaceId),
-      assignments: day.coverage.assignments.filter(
-        (row) =>
-          row.coveredSpaceIds.includes(spaceId) ||
-          locations.some((location) => location.parentUnitId === row.unitId),
+      assignments: day.coverage.assignments.filter((row) =>
+        assignmentVisibleForReviewSpace(row, spaceId, unitId),
       ),
+      observedEpisodes: (day.coverage.observedEpisodes ?? []).filter((row) => row.spaceId === spaceId),
+    },
+    presence: {
+      ...day.presence,
+      scheduled: day.presence.scheduled.filter((row) => visibleEmployees.has(row.employeeId)),
+      exceptions: day.presence.exceptions.filter((row) => visibleEmployees.has(row.employeeId)),
     },
     cycles: {
       ...day.cycles,
@@ -340,6 +351,15 @@ export function presentOperationalReviewRange(
       name: "Coverage unavailable",
       count: totals.coverageUnavailableDays,
       label: `Historical coverage unavailable on ${totals.coverageUnavailableDays} service day${totals.coverageUnavailableDays === 1 ? "" : "s"}`,
+    });
+  }
+  const historyDays = presentedDays.filter((day) => day.coverage.assignmentHistoryUnavailable).length;
+  if (historyDays > 0) {
+    unavailableItems.push({
+      id: "assignment-history",
+      name: "Assignment history incomplete",
+      count: historyDays,
+      label: "Assignment history is incomplete. Verified coverage counts stay.",
     });
   }
   if (totals.serviceUnavailableDays > 0) {

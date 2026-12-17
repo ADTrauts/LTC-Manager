@@ -5,6 +5,7 @@
 
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { milestoneVarianceLabel } from "@/lib/operational-review/milestone-variance";
+import { assignmentCoversLocation } from "@/lib/scheduling/coverage-expectations";
 
 import {
   occurrenceFromReviewEvidenceState,
@@ -49,9 +50,13 @@ export type PresentedEvidenceRow = {
 };
 
 export type PresentedCoverageRow = {
-  spaceId: string;
+  spaceId: string | null;
+  departmentId: string | null;
   locationLabel: string;
   cycleLabel: string | null;
+  roleKey: string;
+  cycleStableKey: string | null;
+  occurrenceKey: string | null;
   roleLabel: string;
   requiredCount: number;
   assignedCount: number;
@@ -59,6 +64,26 @@ export type PresentedCoverageRow = {
   stateLabel: string;
   attention: boolean;
 };
+
+export function assignmentVisibleForReviewSpace(
+  assignment: Pick<ReviewAssignmentActual, "id" | "roleKey" | "status" | "unitId" | "coveredSpaceIds">,
+  spaceId: string,
+  unitId: string | null,
+): boolean {
+  return assignmentCoversLocation(
+    {
+      id: assignment.id,
+      roleKey: assignment.roleKey,
+      status: assignment.status,
+      unitId: assignment.unitId,
+      coveredSpaceIds: assignment.coveredSpaceIds,
+      startsAt: null,
+      endsAt: null,
+    },
+    spaceId,
+    unitId,
+  );
+}
 
 export type PresentedMilestoneRow = {
   kindLabel: string;
@@ -153,6 +178,8 @@ export type OperationalReviewDayPresentation = {
     slots: PresentedCoverageRow[];
     assignments: ReviewAssignmentActual[];
     assignmentEditLimitation: string | null;
+    assignmentHistoryUnavailable: boolean;
+    observedEpisodes: Array<{ id: string; note: string }>;
   };
   presence: OperationalReviewDayViewModel["presence"];
   service: {
@@ -182,6 +209,8 @@ export function unavailableExplanation(reason: ReviewUnavailableReason | null): 
       return "Key Point history is unavailable. Service totals are incomplete.";
     case "records_source_unavailable":
       return "Record evidence is unavailable.";
+    case "coverage_source_unavailable":
+      return "Coverage is unavailable. Assignment and staffing results are incomplete.";
     case "legacy_only_date":
       return "Historical expectation unavailable for this date.";
     case "unsupported_work_history":
@@ -207,6 +236,10 @@ export function coverageStateLabel(state: ReviewCoverageState): string {
       return "At risk";
     case "uncovered":
       return "Uncovered";
+    case "not_confirmed":
+      return "Not confirmed";
+    case "not_yet_assigned":
+      return "Not yet assigned";
     case "unavailable":
       return "Unavailable";
   }
@@ -436,8 +469,14 @@ export function presentOperationalReviewDay(
   const locations = spaceId
     ? model.locations.filter((row) => row.spaceId === spaceId)
     : [...model.locations].sort((a, b) => compareLabel(a.displayLabel, b.displayLabel));
+  const roomUnitId = spaceId ? locations[0]?.parentUnitId ?? null : null;
 
   const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
+  const personCoversRoom = (employeeId: string) => {
+    if (!spaceId) return true;
+    const rows = model.coverage.assignments.filter((row) => row.employeeId === employeeId);
+    return rows.some((row) => assignmentVisibleForReviewSpace(row, spaceId, roomUnitId));
+  };
 
   const evidence = evidenceForReviewSpace(model.evidence, spaceId);
   const evidenceRows = evidence.occurrences
@@ -453,8 +492,12 @@ export function presentOperationalReviewDay(
     .filter((row) => matchesSpace(row.spaceId))
     .map((row): PresentedCoverageRow => ({
       spaceId: row.spaceId,
-      locationLabel: locationLabelFor(row.spaceId, model.locations),
+      departmentId: row.departmentId ?? null,
+      locationLabel: row.spaceId ? locationLabelFor(row.spaceId, model.locations) : row.placeLabel ?? "Unit",
       cycleLabel: row.cycleLabel,
+      roleKey: row.roleKey,
+      cycleStableKey: row.cycleStableKey,
+      occurrenceKey: row.occurrenceKey ?? null,
       roleLabel: row.roleLabel,
       requiredCount: row.requiredCount,
       assignedCount: row.filledCount,
@@ -469,10 +512,12 @@ export function presentOperationalReviewDay(
       return compareLabel(a.roleLabel, b.roleLabel);
     });
 
-  const assignments = model.coverage.assignments.filter((row) => {
-    if (!spaceId) return true;
-    return row.coveredSpaceIds.includes(spaceId) || locations.some((loc) => loc.parentUnitId === row.unitId);
-  });
+  const assignments = model.coverage.assignments.filter((row) =>
+    spaceId ? assignmentVisibleForReviewSpace(row, spaceId, roomUnitId) : true,
+  );
+  const observedEpisodes = (model.coverage.observedEpisodes ?? [])
+    .filter((row) => matchesSpace(row.spaceId))
+    .map((row) => ({ id: row.id, note: row.note }));
 
   const milestoneItems = model.milestones.items.filter((row) => !spaceId || milestoneInRoom(row, locations));
   const cycles = [...model.cycles.versions]
@@ -672,6 +717,33 @@ export function presentOperationalReviewDay(
   };
   pushUnavailable("evidence-domain", "Evidence", evidence.availability);
   pushUnavailable("coverage-domain", "Coverage", model.coverage.availability);
+  if (
+    model.coverage.availability.status === "evaluated" &&
+    coverageSlots.some((row) => row.state === "unavailable")
+  ) {
+    unavailableDomains.push({
+      id: "coverage-timing",
+      name: "Coverage timing incomplete",
+      count: coverageSlots.filter((row) => row.state === "unavailable").length,
+      label: "A coverage period could not be timed. Those needs are not counted as covered or uncovered.",
+    });
+  }
+  if (model.coverage.partialIntervalAmbiguity) {
+    unavailableDomains.push({
+      id: "coverage-interval",
+      name: "Coverage interval incomplete",
+      count: 1,
+      label: "One department's coverage interval is ambiguous and cannot prove a gap.",
+    });
+  }
+  if (model.coverage.episodeHistoryUnavailable) {
+    unavailableDomains.push({
+      id: "coverage-episodes",
+      name: "Coverage episode history unavailable",
+      count: 1,
+      label: "Coverage episode history is unavailable. Reconstructed counts stay.",
+    });
+  }
   pushUnavailable("service-domain", "Service", model.milestones.availability);
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
 
@@ -715,8 +787,8 @@ export function presentOperationalReviewDay(
     evidenceRows.length > 0 ||
     coverageSlots.length > 0 ||
     cycles.length > 0 ||
-    model.presence.scheduled.length > 0 ||
-    model.presence.exceptions.length > 0 ||
+    model.presence.scheduled.filter((row) => personCoversRoom(row.employeeId)).length > 0 ||
+    model.presence.exceptions.filter((row) => personCoversRoom(row.employeeId)).length > 0 ||
     assets.length > 0 ||
     menuRows.length > 0 ||
     unavailableDomains.length > 0;
@@ -749,11 +821,19 @@ export function presentOperationalReviewDay(
       unavailableMessage: domainUnavailable(model.coverage.availability),
       slots: coverageSlots,
       assignments,
-      assignmentEditLimitation: assignments.some((row) => row.locationChangedDuringEdits)
-        ? "Some assignments were edited during this service day. Assigned locations shown are the latest recorded state, not a minute-by-minute history."
-        : null,
+      assignmentHistoryUnavailable: model.coverage.assignmentHistoryUnavailable === true,
+      observedEpisodes,
+      assignmentEditLimitation: model.coverage.assignmentHistoryUnavailable
+        ? "Assignment history is incomplete, so earlier locations are unverified."
+        : assignments.some((row) => row.locationChangedDuringEdits)
+          ? "Some assignments were edited during this service day. Assigned locations shown are the latest recorded state, not a minute-by-minute history."
+          : null,
     },
-    presence: model.presence,
+    presence: {
+      scheduled: model.presence.scheduled.filter((row) => personCoversRoom(row.employeeId)),
+      exceptions: model.presence.exceptions.filter((row) => personCoversRoom(row.employeeId)),
+      attendanceClaimed: false,
+    },
     service: {
       availability: model.milestones.availability,
       unavailableMessage: domainUnavailable(model.milestones.availability),

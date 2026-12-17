@@ -11,21 +11,13 @@ import {
 import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
 import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
-import {
-  evaluateCoverageSlots,
-  flattenCoverageTemplateItems,
-  planLifecycleFromStatus,
-  resolveCoverageExpectationsForLocation,
-  selectHistoricalCoverageTemplates,
-  type CanonicalCoverageState,
-  type CoverageCycleRef,
-} from "@/lib/scheduling/coverage-expectations";
 
 import {
   attachmentHistoryReliability,
   catalogDefinitionForHistory,
   groupAttachmentLineages,
 } from "./historical-attachment";
+import { composeHistoricalCoverage } from "./historical-coverage";
 import { composeReviewMenuDomain } from "./compose-menu-review";
 import { reviewEvidenceStateFromOccurrence } from "@/lib/operational-occurrence/classify-operational-requirement";
 
@@ -33,8 +25,6 @@ import type {
   OperationalReviewDayFacts,
   OperationalReviewDayViewModel,
   ReviewAssignmentActual,
-  ReviewCoverageSlot,
-  ReviewCoverageState,
   ReviewDomainAvailability,
   ReviewEvidenceOccurrence,
   ReviewEvidenceState,
@@ -56,24 +46,14 @@ function mapEvidenceState(state: LogExpectationHistorySlot["state"]): ReviewEvid
   return reviewEvidenceStateFromOccurrence(state);
 }
 
-function mapCoverageState(state: CanonicalCoverageState): ReviewCoverageState {
-  switch (state) {
-    case "COVERED":
-      return "covered";
-    case "AT_RISK":
-    case "NOT_CONFIRMED":
-      return "at_risk";
-    case "UNCOVERED":
-    case "NOT_YET_ASSIGNED":
-      return "uncovered";
-    default:
-      return "uncovered";
-  }
-}
-
-function overrideKind(reason: string, oldUnitId: string | null, newUnitId: string): ReviewPresenceException["kind"] {
-  if (/call(?:ed)?[\s-]*off/i.test(reason)) return "called_off";
-  if (oldUnitId && oldUnitId !== newUnitId) return "reassigned";
+function overrideKind(row: {
+  reason: string;
+  oldUnitId: string | null;
+  newUnitId: string;
+  recordedCallOff?: boolean;
+}): ReviewPresenceException["kind"] {
+  if (row.recordedCallOff || /call(?:ed)?[\s-]*off/i.test(row.reason)) return "called_off";
+  if (row.oldUnitId && row.oldUnitId !== row.newUnitId) return "reassigned";
   return "presence_exception";
 }
 
@@ -261,74 +241,7 @@ export function composeOperationalReviewDay(
       ? evaluated()
       : evaluated();
 
-  const coverageSelection = selectHistoricalCoverageTemplates(
-    facts.coverageTemplates,
-    facts.serviceDate,
-  );
-  let coverageAvailability: ReviewDomainAvailability = evaluated();
-  const coverageSlots: ReviewCoverageSlot[] = [];
-  if (coverageSelection.status === "unavailable") {
-    coverageAvailability = unavailable("coverage_interval_ambiguous");
-  } else {
-    const items = flattenCoverageTemplateItems(coverageSelection.templates);
-    const cycleRefs: CoverageCycleRef[] = facts.cycles
-      .filter((cycle) => cycle.nodeKind === "PERIOD")
-      .map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label }));
-    const cycleWindows = new Map(
-      facts.publishedCyclesForLogs.map((cycle) => [
-        cycle.stableKey,
-        { startsAt: cycle.startsAt, endsAt: cycle.endsAt },
-      ]),
-    );
-    const assignments = facts.assignments.map((row) => ({
-      id: row.id,
-      employeeId: row.employeeId,
-      roleKey: row.roleKey,
-      status: row.status,
-      unitId: row.unitId,
-      coveredSpaceIds: row.coveredSpaceIds,
-      startsAt: row.startsAt,
-      endsAt: row.endsAt,
-      hasCallDown: row.hasCallDown,
-    }));
-
-    for (const location of locations) {
-      const contextDepartmentId = facts.departmentId ?? facts.departmentIds[0] ?? "";
-      const plan = facts.plans.find((row) => row.departmentId === contextDepartmentId);
-      const evaluatedSlots = evaluateCoverageSlots({
-        expectations: resolveCoverageExpectationsForLocation({
-          items,
-          context: {
-            departmentId: contextDepartmentId,
-            spaceId: location.spaceId,
-            unitId: location.parentUnitId,
-          },
-          cycles: cycleRefs,
-        }),
-        assignments,
-        spaceId: location.spaceId,
-        unitId: location.parentUnitId,
-        plan: planLifecycleFromStatus(plan?.status),
-        cycleWindows,
-      });
-      for (const slot of evaluatedSlots) {
-        coverageSlots.push({
-          spaceId: location.spaceId,
-          roleKey: slot.expectation.roleKey,
-          roleLabel: slot.expectation.roleLabel,
-          requiredCount: slot.expectation.requiredCount,
-          filledCount: slot.filledCount,
-          state: mapCoverageState(slot.state),
-          templateId: slot.expectation.templateId,
-          templateStableKey: slot.expectation.templateStableKey,
-          templateVersion: slot.expectation.templateVersion,
-          cycleStableKey: slot.expectation.cycleStableKey,
-          cycleLabel: slot.expectation.cycleLabel,
-          fillingAssignmentIds: slot.fillingAssignmentIds,
-        });
-      }
-    }
-  }
+  const historicalCoverage = composeHistoricalCoverage(facts);
 
   const assignments: ReviewAssignmentActual[] = facts.assignments.map((row) => ({
     id: row.id,
@@ -452,9 +365,13 @@ export function composeOperationalReviewDay(
       occurrences,
     },
     coverage: {
-      availability: coverageAvailability,
-      slots: coverageSlots,
+      availability: historicalCoverage.availability,
+      slots: historicalCoverage.slots,
       assignments,
+      observedEpisodes: historicalCoverage.observedEpisodes,
+      partialIntervalAmbiguity: historicalCoverage.partialIntervalAmbiguity,
+      assignmentHistoryUnavailable: facts.assignmentHistoryUnavailable === true,
+      episodeHistoryUnavailable: facts.episodeHistoryUnavailable === true,
     },
     cycles: {
       availability: cyclesAvailability,
@@ -477,7 +394,7 @@ export function composeOperationalReviewDay(
         overrideId: row.id,
         employeeId: row.employeeId,
         employeeDisplayName: row.employeeDisplayName,
-        kind: overrideKind(row.reason, row.oldUnitId, row.newUnitId),
+        kind: overrideKind(row),
         reason: row.reason,
         oldUnitId: row.oldUnitId,
         newUnitId: row.newUnitId,

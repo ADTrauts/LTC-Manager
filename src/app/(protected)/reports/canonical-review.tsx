@@ -36,7 +36,7 @@ function evidenceStatusKind(state: PresentedEvidenceRow["state"]) {
 function coverageStatusKind(state: PresentedCoverageRow["state"]) {
   if (state === "uncovered") return "alert" as const;
   if (state === "at_risk") return "progress" as const;
-  if (state === "unavailable") return "neutral" as const;
+  if (state === "unavailable" || state === "not_confirmed" || state === "not_yet_assigned") return "neutral" as const;
   return "ok" as const;
 }
 
@@ -321,7 +321,7 @@ export function CanonicalReview({
               columns={["Location", "Cycle", "Role", "Required", "Assigned", "State"]}
             >
               {presentation.coverage.slots.map((row) => (
-                <ReviewTableRow key={`${row.spaceId}-${row.roleLabel}-${row.cycleLabel ?? "none"}`}>
+                <ReviewTableRow key={`${row.departmentId ?? ""}-${row.spaceId ?? "unit"}-${row.roleKey}-${row.cycleStableKey ?? "none"}`}>
                   <ReviewCell>{row.locationLabel}</ReviewCell>
                   <ReviewCell>{row.cycleLabel ?? "—"}</ReviewCell>
                   <ReviewCell>{row.roleLabel}</ReviewCell>
@@ -334,6 +334,11 @@ export function CanonicalReview({
               ))}
             </ReviewTable>
           ) : null}
+          {presentation.coverage.observedEpisodes.map((episode) => (
+            <p key={episode.id} className="mt-3 text-sm text-zinc-700">
+              {episode.note}
+            </p>
+          ))}
         </ReviewCard>
 
         <ReviewCard title="Presence" subtitle="Schedule and call-off context only. This is not an attendance record.">

@@ -27,7 +27,10 @@ import {
   mapReviewCoverageTemplates,
   mapReviewEvidenceRecords,
   mapReviewServeryEvents,
+  readReviewRows,
 } from "./review-fact-maps";
+import { coverageCallOffQueryDates, nextServiceDateKey, previousServiceDateKey } from "@/lib/scheduling/call-off-window";
+
 import { reconstructReviewKeyPoints, reviewCyclesForServiceDate } from "./key-point-history";
 import { operationalReviewSpaceWhere } from "./review-space-scope";
 import { addServiceDateKey } from "./service-date-range";
@@ -73,8 +76,12 @@ export async function loadOperationalReviewRangeFacts(input: {
   const todayKey = toServiceDateKey(getFacilityServiceDate(timezone, now));
   const startDate = facilityLocalDateToServiceDate(input.startServiceDate);
   const endExclusive = facilityLocalDateToServiceDate(addServiceDateKey(input.endServiceDate, 1));
+  const callOffFrom = facilityLocalDateToServiceDate(previousServiceDateKey(input.startServiceDate));
+  const callOffToExclusive = facilityLocalDateToServiceDate(
+    addServiceDateKey(nextServiceDateKey(input.endServiceDate), 1),
+  );
 
-  const [facility, departments, spaces] = await Promise.all([
+  const [facility, departments, spaces, units] = await Promise.all([
     input.client.facility.findFirst({
       where: { id: input.facilityId },
       select: { id: true, displayName: true, timezone: true },
@@ -94,10 +101,20 @@ export async function loadOperationalReviewRangeFacts(input: {
         id: true,
         name: true,
         unitId: true,
-        unit: { select: { id: true, name: true } },
+        unit: { select: { id: true, name: true, unitType: true } },
       },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     }),
+    input.client.unit.findMany({
+      where: {
+        facilityId: input.facilityId,
+        isActive: true,
+        ...(input.departmentId
+          ? { departmentResponsibilities: { some: { departmentId: input.departmentId } } }
+          : {}),
+      },
+      select: { id: true, name: true, unitType: true },
+    }).catch(() => []),
   ]);
 
   if (!facility) {
@@ -118,9 +135,13 @@ export async function loadOperationalReviewRangeFacts(input: {
     displayLabel: space.name,
     parentUnitId: space.unitId,
     parentUnitLabel: space.unit?.name ?? null,
+    unitType: space.unit?.unitType ?? null,
   }));
+  const childlessUnits = units
+    .filter((unit) => !spaces.some((space) => space.unitId === unit.id))
+    .map((unit) => ({ id: unit.id, name: unit.name, unitType: unit.unitType ?? null }));
 
-  const [attachments, evidenceRead, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
+  const [attachments, evidenceRead, templateRead, planRead, assignmentRead, scheduleRead, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
     await Promise.all([
       input.recordsProvided ? [] : input.client.logAttachment.findMany({
         where: {
@@ -173,8 +194,8 @@ export async function loadOperationalReviewRangeFacts(input: {
         },
       })),
       departmentIds.length === 0
-        ? Promise.resolve([])
-        : input.client.operationalAssignmentTemplate.findMany({
+        ? Promise.resolve({ rows: [], failed: false })
+        : readReviewRows(() => input.client.operationalAssignmentTemplate.findMany({
             where: {
               facilityId: input.facilityId,
               departmentId: { in: departmentIds },
@@ -194,18 +215,18 @@ export async function loadOperationalReviewRangeFacts(input: {
                 },
               },
             },
-          }),
+          })),
       departmentIds.length === 0
-        ? Promise.resolve([])
-        : input.client.operationalAssignmentPlan.findMany({
+        ? Promise.resolve({ rows: [], failed: false })
+        : readReviewRows(() => input.client.operationalAssignmentPlan.findMany({
             where: {
               facilityId: input.facilityId,
               departmentId: { in: departmentIds },
               serviceDate: { gte: startDate, lt: endExclusive },
             },
             select: { departmentId: true, status: true, serviceDate: true },
-          }),
-      input.client.operationalAssignment.findMany({
+          })),
+      readReviewRows(() => input.client.operationalAssignment.findMany({
         where: {
           facilityId: input.facilityId,
           serviceDate: { gte: startDate, lt: endExclusive },
@@ -224,10 +245,10 @@ export async function loadOperationalReviewRangeFacts(input: {
           employee: { select: { firstName: true, lastName: true } },
           locations: { select: { unitSpaceId: true } },
         },
-      }),
-      input.client.scheduleEntry.findMany({
+      })),
+      readReviewRows(() => input.client.scheduleEntry.findMany({
         where: {
-          date: { gte: startDate, lt: endExclusive },
+          date: { gte: callOffFrom, lt: callOffToExclusive },
           employee: { facilityId: input.facilityId },
           ...(input.departmentId ? { departmentId: input.departmentId } : {}),
         },
@@ -237,11 +258,13 @@ export async function loadOperationalReviewRangeFacts(input: {
           employeeId: true,
           departmentId: true,
           shift: true,
+          plannedStart: true,
+          plannedEnd: true,
           calledOffAt: true,
           callOffReason: true,
           employee: { select: { firstName: true, lastName: true } },
         },
-      }),
+      })),
       input.omitFacilityWideFacts
         ? Promise.resolve([])
         : Promise.resolve([] as Array<{
@@ -336,19 +359,69 @@ export async function loadOperationalReviewRangeFacts(input: {
         : Promise.resolve([] as Array<{ submittedAt: Date }>),
     ]);
 
+  const templates = templateRead.rows;
+  const plans = planRead.rows;
+  const assignments = assignmentRead.rows;
+  const scheduleEntries = scheduleRead.rows;
+  const coverageSourcesUnavailable =
+    templateRead.failed || planRead.failed || assignmentRead.failed || scheduleRead.failed;
   const assignmentIds = assignments.map((row) => row.id);
-  const locationEvents =
-    assignmentIds.length === 0
-      ? []
-      : await input.client.operationalAssignmentEvent.findMany({
-          where: {
-            facilityId: input.facilityId,
-            assignmentId: { in: assignmentIds },
-            eventType: { in: ["UPDATED", "REASSIGNED"] },
-          },
-          select: { assignmentId: true, priorValuesJson: true, newValuesJson: true },
-        });
+  let assignmentHistoryUnavailable = false;
+  let locationEvents: Array<{ assignmentId: string | null; priorValuesJson: string | null; newValuesJson: string | null }> = [];
+  if (assignmentIds.length > 0) {
+    try {
+      locationEvents = await input.client.operationalAssignmentEvent.findMany({
+        where: {
+          facilityId: input.facilityId,
+          assignmentId: { in: assignmentIds },
+          eventType: { in: ["UPDATED", "REASSIGNED"] },
+        },
+        select: { assignmentId: true, priorValuesJson: true, newValuesJson: true },
+      });
+    } catch {
+      assignmentHistoryUnavailable = true;
+      locationEvents = [];
+    }
+  }
   const changedAssignmentIds = detectLocationChangedAssignmentIds(locationEvents);
+  let episodeHistoryUnavailable = false;
+  let episodeRows: Array<{
+    id: string;
+    departmentId: string;
+    spaceId: string;
+    responsibility: string;
+    cycleStableKey: string;
+    serviceDate: Date;
+    closeReason: "RESTORED" | "SERVICE_WINDOW_ENDED" | "REQUIREMENT_REMOVED" | null;
+    openingState: string;
+  }> = [];
+  const episodeReader = (input.client as {
+    coverageEpisode?: { findMany: (query: unknown) => Promise<typeof episodeRows> };
+  }).coverageEpisode?.findMany;
+  if (episodeReader) {
+    try {
+      episodeRows = await episodeReader({
+        where: {
+          facilityId: input.facilityId,
+          serviceDate: { gte: startDate, lt: endExclusive },
+          ...(input.departmentId ? { departmentId: input.departmentId } : {}),
+        },
+        select: {
+          id: true,
+          departmentId: true,
+          spaceId: true,
+          responsibility: true,
+          cycleStableKey: true,
+          serviceDate: true,
+          closeReason: true,
+          openingState: true,
+        },
+      });
+    } catch {
+      episodeHistoryUnavailable = true;
+      episodeRows = [];
+    }
+  }
 
   const attachmentSegments = mapReviewAttachmentSegments(attachments);
   const coverageTemplates = mapReviewCoverageTemplates(templates);
@@ -425,6 +498,7 @@ export async function loadOperationalReviewRangeFacts(input: {
     const dayAssignments = assignmentsByDate.get(serviceDate) ?? [];
     const dayServery = serveryByDate.get(serviceDate) ?? [];
     const dayCycles = cyclesByDate.get(serviceDate) ?? [];
+    const adjacentDates = new Set(coverageCallOffQueryDates(serviceDate).map((date) => toServiceDateKey(date)));
     factsByDate.set(serviceDate, {
       facilityId: facility.id,
       facilityLabel: facility.displayName,
@@ -435,11 +509,37 @@ export async function loadOperationalReviewRangeFacts(input: {
       now,
       todayKey,
       spaces: spaceFacts,
+      childlessUnits,
       attachmentSegments,
       evidenceRecords: evidenceByDate.get(serviceDate) ?? [],
       recordsSourceUnavailable: evidenceRead.unavailable,
       waivers: waiversByDate.get(serviceDate) ?? [],
       coverageTemplates,
+      coverageCallOffs: scheduleEntries
+        .filter((row) => row.calledOffAt && adjacentDates.has(toServiceDateKey(row.date)))
+        .map((row) => ({
+          id: row.id,
+          employeeId: row.employeeId,
+          departmentId: row.departmentId,
+          serviceDateKey: toServiceDateKey(row.date),
+          plannedStart: row.plannedStart,
+          plannedEnd: row.plannedEnd,
+        })),
+      coverageEpisodes: episodeRows
+        .filter((row) => toServiceDateKey(row.serviceDate) === serviceDate)
+        .map((row) => ({
+          id: row.id,
+          departmentId: row.departmentId,
+          spaceId: row.spaceId,
+          responsibility: row.responsibility,
+          cycleStableKey: row.cycleStableKey,
+          serviceDateKey: serviceDate,
+          closeReason: row.closeReason,
+          openingState: row.openingState,
+        })),
+      coverageSourcesUnavailable,
+      assignmentHistoryUnavailable,
+      episodeHistoryUnavailable,
       assignments: mapReviewAssignments(dayAssignments, changedAssignmentIds),
       plans: (plansByDate.get(serviceDate) ?? []).map((row) => ({
         departmentId: row.departmentId,
@@ -481,6 +581,7 @@ export async function loadOperationalReviewRangeFacts(input: {
         reason: row.callOffReason ?? "Call-off",
         oldUnitId: null,
         newUnitId: "",
+        recordedCallOff: true,
       })),
       assetImpacts: (assetsByDate.get(serviceDate) ?? [])
         .filter(

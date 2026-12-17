@@ -21,6 +21,7 @@ export type ReviewUnavailableReason =
   | "attachment_history_not_reliable"
   | "legacy_only_date"
   | "coverage_interval_ambiguous"
+  | "coverage_source_unavailable"
   | "unsupported_work_history"
   | "historical_catalog_unresolvable"
   | "no_historical_cycle_version"
@@ -46,7 +47,13 @@ export type ReviewEvidenceState =
   | "unavailable"
   | "not_required";
 
-export type ReviewCoverageState = "covered" | "at_risk" | "uncovered" | "unavailable";
+export type ReviewCoverageState =
+  | "covered"
+  | "at_risk"
+  | "uncovered"
+  | "not_confirmed"
+  | "not_yet_assigned"
+  | "unavailable";
 
 export type ReviewLocationEntry = {
   spaceId: string;
@@ -85,7 +92,8 @@ export type ReviewEvidenceOccurrence = {
 };
 
 export type ReviewCoverageSlot = {
-  spaceId: string;
+  spaceId: string | null;
+  departmentId?: string;
   roleKey: string;
   roleLabel: string;
   requiredCount: number;
@@ -97,6 +105,9 @@ export type ReviewCoverageSlot = {
   cycleStableKey: string | null;
   cycleLabel: string | null;
   fillingAssignmentIds: string[];
+  sourceItemIds?: string[];
+  occurrenceKey?: string | null;
+  placeLabel?: string | null;
 };
 
 export type ReviewCycleVersion = {
@@ -208,6 +219,11 @@ export type OperationalReviewDayViewModel = {
     availability: ReviewDomainAvailability;
     slots: ReviewCoverageSlot[];
     assignments: ReviewAssignmentActual[];
+    observedEpisodes?: ReviewObservedCoverage[];
+    /** One department's interval is ambiguous. Its rows are omitted and do not prove a gap. */
+    partialIntervalAmbiguity?: boolean;
+    assignmentHistoryUnavailable?: boolean;
+    episodeHistoryUnavailable?: boolean;
   };
   cycles: {
     availability: ReviewDomainAvailability;
@@ -287,6 +303,7 @@ export type ReviewSpaceFact = {
   displayLabel: string;
   parentUnitId: string | null;
   parentUnitLabel: string | null;
+  unitType?: string | null;
 };
 
 export type ReviewAttachmentSegmentFact = LogAttachmentForResolve & {
@@ -317,7 +334,9 @@ export type ReviewEvidenceRecordFact = LogHistorySubmission & {
   } | null;
 };
 
-export type ReviewCoverageTemplateFact = CoverageTemplateVersionRow;
+export type ReviewCoverageTemplateFact = CoverageTemplateVersionRow & {
+  departmentId?: string;
+};
 
 export type ReviewAssignmentFact = CoverageAssignmentActual & {
   departmentId: string;
@@ -378,6 +397,42 @@ export type ReviewOverrideFact = {
   reason: string;
   oldUnitId: string | null;
   newUnitId: string;
+  /** Set from the Shift's calledOffAt fact, independent of the free-text reason. */
+  recordedCallOff?: boolean;
+};
+
+export type ReviewCallOffFact = {
+  id: string;
+  employeeId: string;
+  departmentId: string | null;
+  serviceDateKey: string;
+  plannedStart: string | null;
+  plannedEnd: string | null;
+};
+
+export type ReviewCoverageEpisodeFact = {
+  id: string;
+  departmentId: string;
+  spaceId: string;
+  responsibility: string;
+  cycleStableKey: string;
+  serviceDateKey: string;
+  closeReason: "RESTORED" | "SERVICE_WINDOW_ENDED" | "REQUIREMENT_REMOVED" | null;
+  openingState: string;
+};
+
+export type ReviewObservedCoverage = {
+  id: string;
+  departmentId: string;
+  spaceId: string;
+  closeReason: ReviewCoverageEpisodeFact["closeReason"];
+  note: string;
+};
+
+export type ReviewChildlessUnit = {
+  id: string;
+  name: string;
+  unitType: string | null;
 };
 
 export type ReviewAssetImpactFact = {
@@ -404,6 +459,15 @@ export type OperationalReviewDayFacts = {
   /** Sparse administrative excuses. Evidence on the same requirement wins. */
   waivers?: ReviewWaiverFact[];
   coverageTemplates: ReviewCoverageTemplateFact[];
+  /** Previous, current, and next service dates. Presence lists stay on the viewed day. */
+  coverageCallOffs?: ReviewCallOffFact[];
+  coverageEpisodes?: ReviewCoverageEpisodeFact[];
+  /** A template, plan, assignment, or shift read failed. Do not infer a coverage result. */
+  coverageSourcesUnavailable?: boolean;
+  assignmentHistoryUnavailable?: boolean;
+  episodeHistoryUnavailable?: boolean;
+  /** Units with no responsible child room. They are not synthetic rooms. */
+  childlessUnits?: ReviewChildlessUnit[];
   assignments: ReviewAssignmentFact[];
   plans: ReviewPlanFact[];
   cycles: ReviewCycleFact[];
