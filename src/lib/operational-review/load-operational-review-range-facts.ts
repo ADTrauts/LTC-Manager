@@ -56,6 +56,8 @@ export async function loadOperationalReviewRangeFacts(input: {
   now?: Date;
   /** Partner Review omits facts that have no Department owner. */
   omitFacilityWideFacts?: boolean;
+  /** A complete department audit supplies the Records domain for this request. */
+  recordsProvided?: boolean;
 }): Promise<{
   todayKey: string;
   timezone: string;
@@ -120,14 +122,14 @@ export async function loadOperationalReviewRangeFacts(input: {
 
   const [attachments, evidenceRead, templates, plans, assignments, scheduleEntries, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
     await Promise.all([
-      input.client.logAttachment.findMany({
+      input.recordsProvided ? [] : input.client.logAttachment.findMany({
         where: {
           facilityId: input.facilityId,
           ...(input.departmentId ? { departmentId: input.departmentId } : {}),
         },
         include: REVIEW_ATTACHMENT_INCLUDE,
       }),
-      readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
+      input.recordsProvided ? { rows: [], unavailable: false } : readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
         where: {
           facilityId: input.facilityId,
           operationalDate: { gte: startDate, lt: endExclusive },
@@ -351,7 +353,7 @@ export async function loadOperationalReviewRangeFacts(input: {
   const attachmentSegments = mapReviewAttachmentSegments(attachments);
   const coverageTemplates = mapReviewCoverageTemplates(templates);
   const evidenceByDate = groupByDateKey(mapReviewEvidenceRecords(evidenceRead.rows), (row) => row.operationalDateKey);
-  const waiverRows = await input.client.operationalRecordWaiver.findMany({
+  const waiverRows = input.recordsProvided ? [] : await input.client.operationalRecordWaiver.findMany({
     where: {
       facilityId: input.facilityId,
       operationalDate: { gte: startDate, lt: endExclusive },
@@ -396,7 +398,7 @@ export async function loadOperationalReviewRangeFacts(input: {
             { includeKeyTimes: true },
           )
         ).map((cycle) => ({ ...cycle, departmentId })),
-        publishedCyclesForLogs: (
+        publishedCyclesForLogs: input.recordsProvided ? [] : (
           await loadPublishedCyclesForLogsOnDate({
             client: input.client as PrismaClient,
             facilityId: input.facilityId,

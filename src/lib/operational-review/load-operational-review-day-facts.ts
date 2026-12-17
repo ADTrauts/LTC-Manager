@@ -48,6 +48,8 @@ export async function loadOperationalReviewDayFacts(input: {
   now?: Date;
   /** Partner Review omits facts that have no Department owner. */
   omitFacilityWideFacts?: boolean;
+  /** A complete department audit supplies the Records domain for this request. */
+  recordsProvided?: boolean;
 }): Promise<OperationalReviewDayFacts> {
   if (input.omitFacilityWideFacts && !input.departmentId) {
     throw new Error("Partner Review requires one Department.");
@@ -113,14 +115,14 @@ export async function loadOperationalReviewDayFacts(input: {
     assetIssues,
     legacyCount,
   ] = await Promise.all([
-    input.client.logAttachment.findMany({
+    input.recordsProvided ? [] : input.client.logAttachment.findMany({
       where: {
         facilityId: input.facilityId,
         ...(input.departmentId ? { departmentId: input.departmentId } : {}),
       },
       include: ATTACHMENT_INCLUDE,
     }),
-    readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
+    input.recordsProvided ? { rows: [], unavailable: false } : readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
       where: {
         facilityId: input.facilityId,
         operationalDate: serviceDate,
@@ -470,6 +472,7 @@ export async function loadOperationalReviewDayFacts(input: {
         })
       ).map((cycle) => ({ ...cycle, departmentId })),
     );
+    if (input.recordsProvided) continue;
     publishedCyclesForLogs.push(
       ...(
         await loadPublishedCyclesForLogsOnDate({
@@ -524,7 +527,7 @@ export async function loadOperationalReviewDayFacts(input: {
     cycleRows,
   );
 
-  const waiverRows = await input.client.operationalRecordWaiver.findMany({
+  const waiverRows = input.recordsProvided ? [] : await input.client.operationalRecordWaiver.findMany({
     where: {
       facilityId: input.facilityId,
       operationalDate: serviceDate,

@@ -8,7 +8,7 @@
 
 import { presentRecordForm } from "@/lib/canonical-logs/record-engine";
 import { attachmentLineageKey } from "@/lib/canonical-logs/attachment-update-policy";
-import type { LogExpectationHistorySegment } from "@/lib/canonical-logs/expectation-history";
+import { segmentCoversDate, type LogExpectationHistorySegment } from "@/lib/canonical-logs/expectation-history";
 import {
   attachmentHistoryReliability,
   catalogDefinitionForHistory,
@@ -28,6 +28,9 @@ export type AuditSlotState = LogHistorySlotState | "WAIVED" | "UNAVAILABLE";
 
 export type AuditRecordFact = {
   id: string;
+  departmentId?: string | null;
+  logAttachmentId?: string | null;
+  attachmentStableKey?: string | null;
   requirementKey: string;
   logRequirementKey: string | null;
   followsRecordId: string | null;
@@ -73,6 +76,7 @@ export type AuditRecordSlot = {
   catalogStableKey: string;
   catalogVersion: number;
   definitionLabel: string;
+  slotLabel?: string;
   recordForm: string;
   requirementSegmentId: string;
   attachmentStableKey: string;
@@ -110,6 +114,7 @@ export type AuditRecordSlot = {
     percentage: number | null;
     outcome: string | null;
     criticalFailureCount: number;
+    exceptionCount?: number;
     questions: Array<{
       field: string;
       response: string;
@@ -262,13 +267,14 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
       });
       if (reliability.status === "none") continue;
       if (reliability.status === "unavailable") {
-        const segment = historyGroup[0];
-        if (!segment) continue;
-        if (input.catalogStableKey && segment.catalogStableKey !== input.catalogStableKey) continue;
-        const saved = attributableRecords(input.records, historyGroup, serviceDate);
-        const rows = saved.length > 0 ? saved : [null];
-        for (const record of rows) {
-          const requirementKey = record?.requirementKey || `${segment.stableKey}:unavailable:${serviceDate}`;
+        const covering = historyGroup.filter((row) => segmentCoversDate(row, serviceDate));
+        const marker = covering.slice().sort((left, right) => left.id.localeCompare(right.id))[0];
+        if (!marker || (input.catalogStableKey && marker.catalogStableKey !== input.catalogStableKey)) continue;
+        const saved = attributableRecords(input, covering, serviceDate);
+        // A marker marks only a gap in the schedule. Each actual keeps its own source.
+        const rows = saved.length ? saved : [{ segment: marker, record: null }];
+        for (const { segment, record } of rows) {
+          const requirementKey = record?.logRequirementKey || record?.requirementKey || `${segment.stableKey}:unavailable:${serviceDate}`;
           if (seenRequirementKeys.has(requirementKey)) continue;
           seenRequirementKeys.add(requirementKey);
           slots.push(auditSlot({
@@ -280,8 +286,14 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver: null,
             waiverAllowed: false,
-            followUps: [],
-            spaceId: record?.spaceId ?? segment.spaceId,
+            followUps: record
+              ? input.records.filter((row) =>
+                  row.followsRecordId === record.id &&
+                  row.operationalDateKey === serviceDate &&
+                  (row.departmentId == null || row.departmentId === segment.departmentId),
+                )
+              : [],
+            spaceId: segment.targetKind === "SPACE" ? segment.spaceId : null,
             cycleStableKey: null,
             windowStartLocal: null,
             windowEndLocal: null,
@@ -357,6 +369,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             waiverAllowed: waiverBySegment.get(segment.id) === true,
             followUps,
             spaceId: target.spaceId,
+            slotLabel: bound.cycleLabel?.trim() || bound.cycleStableKey || "",
             cycleStableKey: bound.cycleStableKey,
             windowStartLocal: bound.windowStartLocal,
             windowEndLocal: bound.windowEndLocal,
@@ -382,28 +395,52 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
 }
 
 function attributableRecords(
-  records: readonly AuditRecordFact[],
-  segments: readonly LogExpectationHistorySegment[],
+  input: AuditOperationalRecordsInput,
+  segments: readonly ReviewAttachmentSegmentFact[],
   serviceDate: string,
-): AuditRecordFact[] {
+): Array<{ segment: ReviewAttachmentSegmentFact; record: AuditRecordFact }> {
+  // A unit and one of its rooms can share a catalog. Never infer attachment
+  // identity from the catalog name, a token in a key, or a device's bound room.
+  const saved: Array<{ segment: ReviewAttachmentSegmentFact; record: AuditRecordFact }> = [];
   const seen = new Set<string>();
-  return records.filter((record) => {
-    if (record.followsRecordId || record.operationalDateKey !== serviceDate || seen.has(record.id)) return false;
-    const key = record.requirementKey || record.logRequirementKey || "";
-    const parts = key.split("|");
-    const matches = segments.some((segment) => {
-      if (segment.spaceId && record.spaceId !== segment.spaceId) return false;
-      return parts.includes(segment.catalogStableKey);
+  const keys = new Map<string, Set<string>>();
+  for (const record of input.records) {
+    if (record.followsRecordId || record.operationalDateKey !== serviceDate || seen.has(record.id)) continue;
+    if (record.departmentId != null && record.departmentId !== input.departmentId) continue;
+    const matches = segments.filter((segment) => {
+      if (segment.targetKind === "SPACE" && segment.spaceId !== record.spaceId) return false;
+      if (record.logAttachmentId != null && segment.id !== record.logAttachmentId) return false;
+      if (record.attachmentStableKey != null && segment.stableKey !== record.attachmentStableKey) return false;
+      if (record.logAttachmentId != null || record.attachmentStableKey != null) return true;
+
+      // Older facts may have no attachment references. Require a complete owner
+      // key match. These keys are only for attribution, never for inferring a miss.
+      let ownerKeys = keys.get(segment.id);
+      if (!ownerKeys) {
+        const requirements = resolveLogRequirementsForAttachment({
+          attachment: catalogDefinitionForHistory(segment),
+          operationalDateKey: serviceDate,
+          now: input.now,
+          facilityTimezone: input.facilityTimezone,
+          publishedCycles: input.publishedCyclesByDate?.[serviceDate] ?? [],
+          existingRecords: [],
+        });
+        ownerKeys = new Set(requirements.map((row) => row.requirementKey));
+        keys.set(segment.id, ownerKeys);
+      }
+      return ownerKeys.has(record.logRequirementKey || record.requirementKey);
     });
-    if (!matches) return false;
+    if (matches.length !== 1) continue;
     seen.add(record.id);
-    return true;
-  });
+    saved.push({ segment: matches[0]!, record });
+  }
+  return saved;
 }
 
 function auditSlot(args: {
   input: AuditOperationalRecordsInput;
   segment: LogExpectationHistorySegment;
+  slotLabel?: string;
   serviceDate: string;
   requirementKey: string;
   slotState: AuditSlotState;
@@ -436,6 +473,7 @@ function auditSlot(args: {
     departmentId: args.segment.departmentId,
     catalogStableKey: args.segment.catalogStableKey,
     catalogVersion: args.segment.catalogVersion,
+    slotLabel: args.slotLabel,
     definitionLabel: args.segment.localDisplayLabel?.trim() || args.segment.catalogDefinition.name,
     recordForm: auditRecordFormLabel(args.segment),
     requirementSegmentId: args.segment.id,

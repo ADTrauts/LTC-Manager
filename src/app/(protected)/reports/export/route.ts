@@ -81,6 +81,12 @@ export async function GET(request: Request): Promise<Response> {
     loaded.flatMap((result) => result.slots),
     spaceId || null,
   );
+  if (format === "csv" && mode === "responses" && slots.some((row) => row.slotState === "UNAVAILABLE")) {
+    return new Response("Record history is incomplete. Use CSV records to review saved evidence and unavailable schedules.", {
+      status: 409,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
   const recordIds = slots.map((slot) => slot.record?.id).filter((id): id is string => Boolean(id));
   const [attachmentRows, issueRows] = await Promise.all([
     recordIds.length === 0

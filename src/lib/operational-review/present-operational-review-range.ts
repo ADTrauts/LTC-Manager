@@ -11,6 +11,7 @@ import {
 
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import {
+  evidenceForReviewSpace,
   formatServiceDateLabel,
   milestoneInRoom,
   presentOperationalReviewDay,
@@ -70,10 +71,7 @@ function filterDayToSpace(
   return {
     ...day,
     locations,
-    evidence: {
-      ...day.evidence,
-      occurrences: day.evidence.occurrences.filter((row) => row.spaceId === spaceId),
-    },
+    evidence: evidenceForReviewSpace(day.evidence, spaceId),
     coverage: {
       ...day.coverage,
       slots: day.coverage.slots.filter((row) => row.spaceId === spaceId),

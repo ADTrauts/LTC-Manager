@@ -423,6 +423,102 @@ test("uncertain schedule keeps the saved reading and does not invent a miss", ()
   assert.deepEqual(sibling.map((row) => [row.slotState, row.record?.id]), [["COMPLETE", "rec-2D"]]);
 });
 
+test("a shared catalog keeps the room reading and the unit gap in either order", () => {
+  const room = segment({
+    id: "att-2C",
+    stableKey: "cooler-2C",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+  });
+  const unit = segment({
+    id: "unit-a",
+    stableKey: "unit-key",
+    targetKind: "UNIT",
+    spaceId: null,
+    unitId: "north",
+    localDisplayLabel: "Unit check",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-09-16T16:30:00.000Z"),
+  });
+  const roomKey = audit({ segments: [room] }).slots[0]!.requirementKey;
+  const saved = record(roomKey, {
+    logAttachmentId: "att-2C",
+    attachmentStableKey: "cooler-2C",
+    departmentId: "dietary",
+    valueNumber: 37,
+  });
+  for (const segments of [
+    [unit, room],
+    [room, unit],
+  ]) {
+    const result = audit({ segments, records: [saved] });
+    assert.deepEqual(
+      result.slots
+        .map((row) => [row.requirementSegmentId, row.slotState, row.record?.id ?? null, row.record?.valueNumber ?? null])
+        .sort(),
+      [
+        ["att-2C", "COMPLETE", "rec-2C", 37],
+        ["unit-a", "UNAVAILABLE", null, null],
+      ],
+    );
+    assert.deepEqual(
+      scopeAuditSlots(result.slots, "2C").map((row) => [row.requirementSegmentId, row.slotState]),
+      [["att-2C", "COMPLETE"]],
+    );
+  }
+});
+
+test("an unavailable schedule keeps the linked follow-up and the saved response labels", () => {
+  const edited = segment({
+    id: "att-2C",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-09-16T16:30:00.000Z"),
+  });
+  const saved = record("room-key", {
+    logAttachmentId: "att-2C",
+    attachmentStableKey: "cooler-2C",
+    departmentId: "dietary",
+    valueNumber: 37,
+    scalarResponses: [{ column: "Temperature", value: "37", unit: "°F", outOfStandard: false }],
+    repeatResponses: [{ group: "trays", row: "1", column: "Follow check", value: "38", unit: "", outOfStandard: false }],
+  });
+  const followUp = record("followup|rec-2C|case", {
+    id: "rec-follow",
+    followsRecordId: saved.id,
+    logRequirementKey: null,
+    departmentId: "dietary",
+    valueNumber: 36,
+  });
+  const result = audit({ segments: [edited], records: [saved, followUp] });
+  assert.equal(result.slots.length, 1);
+  assert.equal(result.slots[0]?.slotState, "UNAVAILABLE");
+  assert.equal(result.slots[0]?.record?.valueNumber, 37);
+  assert.equal(result.slots[0]?.waiverAllowed, false);
+  assert.deepEqual(result.slots[0]?.followUps.map((row) => row.id), ["rec-follow"]);
+  assert.equal(result.slots[0]?.scalarResponses?.[0]?.column, "Temperature");
+  assert.deepEqual(
+    result.slots[0]?.repeatResponses?.map((row) => [row.column, row.row]),
+    [["Follow check", "1"]],
+  );
+});
+
+test("the same evaluation instant classifies a noon window once", () => {
+  const row = segment({
+    id: "att-2C",
+    effectiveFrom: new Date("2026-12-01T00:00:00.000Z"),
+  });
+  const input = {
+    fromDateKey: "2026-12-14",
+    toDateKey: "2026-12-14",
+    todayKey: "2026-12-14",
+    segments: [row],
+  };
+  const beforeNoon = audit({ ...input, now: new Date("2026-12-14T16:59:00.000Z") });
+  const afterNoon = audit({ ...input, now: new Date("2026-12-14T17:01:00.000Z") });
+  assert.equal(beforeNoon.slots[0]?.slotState, "DUE");
+  assert.equal(afterNoon.slots[0]?.slotState, "OVERDUE");
+  assert.equal(beforeNoon.slots[0]?.requirementKey, afterNoon.slots[0]?.requirementKey);
+});
+
 function slot(room: string, serviceDate: string): AuditRecordSlot {
   return {
     serviceDate,

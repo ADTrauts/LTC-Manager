@@ -315,6 +315,23 @@ test(
           departmentId: dietary.id,
           now: NOW,
         });
+        const reportDay = await loadOperationalReviewDay({
+          client: db,
+          facilityId: facility.id,
+          serviceDate: DAY,
+          departmentId: dietary.id,
+          now: NOW,
+          includeRecordAudit: true,
+        });
+        const reportRange = await loadOperationalReviewRange({
+          client: db,
+          facilityId: facility.id,
+          startServiceDate: PRIOR,
+          endServiceDate: DAY,
+          departmentId: dietary.id,
+          now: NOW,
+          includeRecordAudit: true,
+        });
         const dietaryAudit = await loadAuditOperationalRecords(db, {
           facilityId: facility.id,
           departmentId: dietary.id,
@@ -331,7 +348,7 @@ test(
           catalogStableKey: catalog.stableKey,
           now: NOW,
         });
-        return { dietaryDay, evsDay, combined, range, dietaryAudit, evsAudit };
+        return { dietaryDay, evsDay, combined, range, reportDay, reportRange, dietaryAudit, evsAudit };
       }
 
       for (let pass = 0; pass < 2; pass += 1) {
@@ -382,9 +399,135 @@ test(
         assert.equal(read.evsAudit.slots.every((row) => row.departmentId === evs.id), true);
         assert.equal(read.evsAudit.slots.some((row) => row.record?.id), false);
         assert.equal(dietary2D.stableKey.length > 0, true);
+        assert.deepEqual(
+          read.reportDay.model.evidence.occurrences.map((row) => [row.spaceId, row.state]).sort(),
+          dietaryStates.sort(),
+        );
+        assert.equal(read.reportDay.auditSlots?.some((row) => row.record?.valueNumber === 37), true);
+        assert.equal(read.reportRange.ok, true);
+        if (read.reportRange.ok) {
+          const reportStates = read.reportRange.model.days
+            .flatMap((day) => day.evidence.occurrences)
+            .filter((row) => row.spaceId === room2C.id && row.operationalDateKey === DAY)
+            .map((row) => row.state);
+          assert.deepEqual(reportStates, ["completed"]);
+        }
       }
 
       assert.deepEqual(await counts(), before);
+
+      const unitAttachment = await db.logAttachment.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          stableKey: `unit-cooler-${suffix}`,
+          catalogDefinitionId: catalog.id,
+          catalogStableKey: catalog.stableKey,
+          catalogVersion: 1,
+          effectiveFrom: serviceDate("2026-12-01"),
+          targetKind: "UNIT",
+          unitId: unit.id,
+          timingMode: "DAILY_WINDOWS",
+          waiverAllowed: true,
+          localDisplayLabel: "Unit check",
+          dailyWindows: {
+            create: { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 10 },
+          },
+        },
+        select: { id: true },
+      });
+      await db.logAttachment.update({
+        where: { id: unitAttachment.id },
+        data: {
+          createdAt: serviceDate("2026-12-01"),
+          updatedAt: new Date("2026-12-15T16:30:00.000Z"),
+        },
+      });
+      const parent = await db.operationalEvidenceRecord.findFirstOrThrow({
+        where: { facilityId: facility.id, spaceId: room2C.id, followsRecordId: null },
+        select: { id: true },
+      });
+      await db.operationalEvidenceRecord.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          logAttachmentId: dietary2C.id,
+          attachmentStableKey: dietary2C.stableKey,
+          catalogDefinitionId: catalog.id,
+          templateStableKey: catalog.stableKey,
+          templateVersion: 1,
+          templateName: "Cooler Temperature",
+          purposeType: "LOG",
+          requirementKey: `followup|${parent.id}|case`,
+          logRequirementKey: null,
+          followsRecordId: parent.id,
+          operationalDate: serviceDate(DAY),
+          scheduleKind: "FIXED_DAILY_WINDOW",
+          spaceId: room2C.id,
+          occurredAt: new Date("2026-12-14T17:10:00.000Z"),
+          recordedAt: new Date("2026-12-14T17:12:00.000Z"),
+          recordedByLabel: "Server 2C",
+          templateSnapshotJson: { name: "Cooler Temperature" },
+          values: {
+            create: {
+              fieldKey: "temperature",
+              label: "Temperature",
+              fieldType: "TEMPERATURE",
+              valueNumber: 36,
+            },
+          },
+        },
+      });
+      const key2D = preview.slots.find((row) => row.spaceId === room2D.id)?.requirementKey;
+      assert.ok(key2D);
+      await db.operationalRecordWaiver.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          requirementKey: key2D,
+          operationalDate: serviceDate(DAY),
+          logAttachmentId: dietary2D.id,
+          reason: "Approved",
+          recordedByLabel: "Manager",
+          recordedAt: new Date("2026-12-14T20:00:00.000Z"),
+        },
+      });
+      const shared = await counts();
+      assert.deepEqual(shared, { records: 2, attachments: 4, waivers: 1, windows: 4, catalogs: 1 });
+      for (let pass = 0; pass < 2; pass += 1) {
+        const report = await loadOperationalReviewDay({
+          client: db,
+          facilityId: facility.id,
+          serviceDate: DAY,
+          departmentId: dietary.id,
+          now: NOW,
+          includeRecordAudit: true,
+        });
+        const slots = report.auditSlots ?? [];
+        const room = slots.find((row) => row.requirementSegmentId === dietary2C.id);
+        const unitSlot = slots.find((row) => row.requirementSegmentId === unitAttachment.id);
+        const otherRoom = slots.find((row) => row.requirementSegmentId === dietary2D.id);
+        assert.equal(room?.slotState, "COMPLETE");
+        assert.equal(room?.record?.valueNumber, 37);
+        assert.deepEqual(room?.followUps.map((row) => row.valueNumber), [36]);
+        assert.equal(unitSlot?.slotState, "UNAVAILABLE");
+        assert.equal(unitSlot?.record, null);
+        assert.equal(unitSlot?.waiverAllowed, false);
+        assert.equal(otherRoom?.slotState, "WAIVED");
+        const summaryState: Record<string, string> = {
+          COMPLETE: "completed",
+          UNAVAILABLE: "unavailable",
+          WAIVED: "waived",
+          NOT_COMPLETE: "not_complete",
+        };
+        assert.deepEqual(
+          report.model.evidence.occurrences
+            .map((row) => [row.attachmentStableKey, row.state])
+            .sort(),
+          slots.map((row) => [row.attachmentStableKey, summaryState[row.slotState]]).sort(),
+        );
+      }
+      assert.deepEqual(await counts(), shared);
       assert.equal(databaseName.startsWith("ltc_"), true);
       if (keepSeed) {
         writeFileSync(

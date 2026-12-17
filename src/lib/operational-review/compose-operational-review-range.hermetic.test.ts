@@ -5,6 +5,7 @@ import { daypartWindowsForCadence } from "@/lib/logs-architecture/timing";
 
 import { composeOperationalReviewDay } from "./compose-operational-review-day";
 import { composeOperationalReviewRange } from "./compose-operational-review-range";
+import { presentOperationalReviewDay } from "./present-operational-review-day";
 import { presentOperationalReviewRange } from "./present-operational-review-range";
 import { enumerateServiceDateKeys } from "./service-date-range";
 import type {
@@ -741,4 +742,23 @@ test("an unavailable schedule warns after the room filter", () => {
   assert.equal(selected.summaryItems.find((item) => item.id === "evidence-missed")?.count ?? 0, 0);
   const sibling = presentOperationalReviewRange(range, { spaceId: "space-2d" });
   assert.equal(sibling.unavailableItems.some((item) => item.id === "evidence-partial"), false);
+});
+
+test("a room with no Records ignores a sibling schedule gap but keeps evidence outages", () => {
+  const input = facts({
+    attachmentSegments: [coolerAttachment({ updatedAt: new Date("2026-09-10T16:00:00Z") })],
+  });
+  input.spaces.push({ ...input.spaces[0]!, spaceId: "space-2", displayLabel: "Second room" });
+  for (const recordsSourceUnavailable of [false, true]) {
+    const model = rangeOf([{ ...input, recordsSourceUnavailable }], input.serviceDate, input.serviceDate);
+    for (const spaceId of [null, "space-1", "space-2"]) {
+      const expected = recordsSourceUnavailable || spaceId !== "space-2";
+      const day = presentOperationalReviewDay(model.days[0]!, { spaceId });
+      const range = presentOperationalReviewRange(model, { spaceId });
+      assert.equal(day.evidence.availability.status === "unavailable", expected);
+      assert.equal(day.unavailableDomains.some((row) => row.id === "evidence-domain"), expected);
+      assert.equal(range.unavailableItems.some((row) => row.id === "evidence-unavailable-days"), expected);
+      assert.equal(range.presentedDays[0]!.evidence.availability.status, day.evidence.availability.status);
+    }
+  }
 });

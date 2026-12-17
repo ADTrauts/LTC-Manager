@@ -11,7 +11,6 @@ import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-sco
 import { loadPublishedCyclesForLogsDateRange } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
 import { parseRepeatingGroups, evaluateCalculations, parseCalculations, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
-import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
 import { mapReviewAttachmentSegments } from "@/lib/operational-review/review-fact-maps";
 import {
   facilityLocalDateToServiceDate,
@@ -45,7 +44,7 @@ export async function loadAuditOperationalRecords(
   const startDate = facilityLocalDateToServiceDate(input.fromDateKey);
   const endExclusive = facilityLocalDateToServiceDate(shiftDate(input.toDateKey, 1));
 
-  const [attachments, evidenceRead, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
+  const [attachments, records, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
     client.logAttachment.findMany({
       where: { facilityId: input.facilityId, departmentId: input.departmentId },
       include: {
@@ -54,17 +53,17 @@ export async function loadAuditOperationalRecords(
         catalogDefinition: { include: { fields: { orderBy: { displaySequence: "asc" } } } },
       },
     }),
-    readOperationalEvidence(() => client.operationalEvidenceRecord.findMany({
+    client.operationalEvidenceRecord.findMany({
       where: {
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         operationalDate: { gte: startDate, lt: endExclusive },
       },
       include: {
-        values: true,
+        values: { orderBy: { fieldKey: "asc" } },
         corrections: { orderBy: { createdAt: "asc" } },
       },
-    })),
+    }),
     client.operationalRecordWaiver.findMany({
       where: {
         facilityId: input.facilityId,
@@ -97,10 +96,6 @@ export async function loadAuditOperationalRecords(
     effectiveFromKey: toServiceDateKey(row.effectiveFrom),
   }));
 
-  if (evidenceRead.unavailable) {
-    return { fromDateKey: input.fromDateKey, toDateKey: input.toDateKey, slots: [], legacyDates: [] };
-  }
-  const records = evidenceRead.rows;
   const recordFacts: AuditRecordFact[] = records.map((row) => {
     const scalar = row.values.find((value) => !value.groupKey);
     const csvValue = scalar
@@ -114,6 +109,9 @@ export async function loadAuditOperationalRecords(
       : "";
     return {
       id: row.id,
+      departmentId: row.departmentId,
+      logAttachmentId: row.logAttachmentId,
+      attachmentStableKey: row.attachmentStableKey,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
       followsRecordId: row.followsRecordId,
@@ -314,6 +312,7 @@ function inspectionExport(
     percentage: score.percentage,
     outcome: score.outcome,
     criticalFailureCount: score.criticalFailures.length,
+    exceptionCount: score.exceptions.length,
     questions,
     sectionScores: score.sectionScores,
   };
@@ -344,4 +343,25 @@ function previousValueLabel(value: Prisma.JsonValue): string | null {
     return field.valueSelections.filter((item): item is string => typeof item === "string").join(", ");
   }
   return null;
+}
+
+/** One authorized, unfiltered department result for the report. Apply the
+ * definition and room only when choosing detail rows for the reader. */
+export async function loadDepartmentReportRecords(
+  client: Db,
+  input: {
+    facilityId: string;
+    departmentId: string;
+    fromDateKey: string;
+    toDateKey: string;
+    now: Date;
+  },
+): Promise<AuditRecordResult | null> {
+  try {
+    return await loadAuditOperationalRecords(client, input);
+  } catch (error) {
+    // Propagate framework control flow. A data outage leaves other report domains intact.
+    if (error && typeof error === "object" && "digest" in error) throw error;
+    return null;
+  }
 }

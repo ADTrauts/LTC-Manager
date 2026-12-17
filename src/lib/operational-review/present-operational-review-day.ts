@@ -411,6 +411,23 @@ export function milestoneInRoom(row: ReviewMilestoneItem, locations: readonly Re
   return locations.some((location) => location.spaceId === row.spaceId);
 }
 
+/** Only an attachment-specific gap can be ruled out by selecting another room. */
+export function evidenceForReviewSpace(
+  evidence: OperationalReviewDayViewModel["evidence"],
+  spaceId: string | null,
+): OperationalReviewDayViewModel["evidence"] {
+  if (!spaceId) return evidence;
+  const occurrences = evidence.occurrences.filter((row) => row.spaceId === spaceId);
+  if (
+    evidence.availability.reason === "attachment_history_not_reliable" &&
+    evidence.occurrences.some((row) => row.state === "unavailable") &&
+    !occurrences.some((row) => row.state === "unavailable")
+  ) {
+    return { occurrences, availability: { status: "evaluated", reason: null } };
+  }
+  return { occurrences, availability: evidence.availability };
+}
+
 export function presentOperationalReviewDay(
   model: OperationalReviewDayViewModel,
   options?: { spaceId?: string | null; todayKey?: string | null },
@@ -422,8 +439,8 @@ export function presentOperationalReviewDay(
 
   const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
 
-  const evidenceRows = model.evidence.occurrences
-    .filter((row) => matchesSpace(row.spaceId))
+  const evidence = evidenceForReviewSpace(model.evidence, spaceId);
+  const evidenceRows = evidence.occurrences
     .map((row) => presentEvidence(row, model.locations, model.timezone))
     .sort((a, b) => {
       if (a.attention !== b.attention) return a.attention ? -1 : 1;
@@ -653,7 +670,7 @@ export function presentOperationalReviewDay(
       label: `${domain}: ${unavailableExplanation(availability.reason)}`,
     });
   };
-  pushUnavailable("evidence-domain", "Evidence", model.evidence.availability);
+  pushUnavailable("evidence-domain", "Evidence", evidence.availability);
   pushUnavailable("coverage-domain", "Coverage", model.coverage.availability);
   pushUnavailable("service-domain", "Service", model.milestones.availability);
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
@@ -719,8 +736,8 @@ export function presentOperationalReviewDay(
     unavailableDomains,
     locations: presentedLocations,
     evidence: {
-      availability: model.evidence.availability,
-      unavailableMessage: domainUnavailable(model.evidence.availability),
+      availability: evidence.availability,
+      unavailableMessage: domainUnavailable(evidence.availability),
       attention: evidenceRows.filter((row) => row.attention),
       scheduled: evidenceRows.filter((row) => row.state === "upcoming" || row.state === "due"),
       completed: evidenceRows.filter(

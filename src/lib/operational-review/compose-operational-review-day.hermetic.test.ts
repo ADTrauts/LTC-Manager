@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
 import { daypartWindowsForCadence } from "@/lib/logs-architecture/timing";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
@@ -808,3 +809,56 @@ test("a selected inactive room still counts its historical miss", () => {
   );
   assert.equal(presented.summaryItems.find((item) => item.id === "evidence-missed")?.count, 1);
 });
+
+test("the summary uses the supplied audit result instead of a later clock", () => {
+  const shared: AuditRecordResult = {
+    fromDateKey: "2026-12-14",
+    toDateKey: "2026-12-14",
+    legacyDates: [],
+    slots: [sharedSlot("DUE")],
+  };
+  const later = facts({
+    serviceDate: "2026-12-14",
+    todayKey: "2026-12-14",
+    now: new Date("2026-12-14T17:01:00.000Z"),
+    attachmentSegments: [coolerAttachment()],
+  });
+  const due = composeOperationalReviewDay(later, shared);
+  assert.deepEqual(due.evidence.occurrences.map((row) => row.state), ["due"]);
+  const waived = composeOperationalReviewDay(later, {
+    ...shared,
+    slots: [sharedSlot("WAIVED")],
+  });
+  assert.deepEqual(waived.evidence.occurrences.map((row) => row.state), ["waived"]);
+});
+
+function sharedSlot(slotState: AuditRecordSlot["slotState"]): AuditRecordSlot {
+  return {
+    serviceDate: "2026-12-14",
+    departmentId: "d1",
+    catalogStableKey: "cooler_temperature",
+    catalogVersion: 1,
+    definitionLabel: "Cooler",
+    recordForm: "Reading",
+    requirementSegmentId: "att-2C",
+    attachmentStableKey: "cooler-2C",
+    spaceId: "space-1",
+    assetId: null,
+    unitId: null,
+    cycleStableKey: null,
+    windowStartLocal: "11:00",
+    windowEndLocal: "12:00",
+    requirementKey: "room-key",
+    slotState,
+    placeLabel: "Front Park",
+    placeLabelCertainty: "CURRENT_LABEL",
+    record: null,
+    followUps: [],
+    corrections: [],
+    waiver: slotState === "WAIVED"
+      ? { reason: "Approved", actorLabel: "Manager", recordedAt: "2026-12-14T17:00:00.000Z" }
+      : null,
+    waiverAllowed: slotState !== "UNAVAILABLE",
+    source: "CANONICAL_RECORD",
+  };
+}

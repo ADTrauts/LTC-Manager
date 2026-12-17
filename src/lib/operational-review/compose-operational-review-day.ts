@@ -8,6 +8,7 @@ import {
   projectLogExpectationHistory,
   type LogExpectationHistorySlot,
 } from "@/lib/canonical-logs/expectation-history";
+import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
 import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
 import {
@@ -81,8 +82,41 @@ function spaceIdsForAttachment(segment: LogAttachmentForResolve): string[] {
   return [];
 }
 
+/** A saved reading whose schedule is uncertain is evidence, never a missed slot. */
+function reviewOccurrence(slot: AuditRecordSlot): ReviewEvidenceOccurrence {
+  const score = slot.inspection;
+  const outcome = score?.outcome;
+  return {
+    spaceId: slot.spaceId,
+    parentUnitId: slot.unitId,
+    departmentId: slot.departmentId,
+    requirementKey: slot.requirementKey,
+    attachmentId: slot.requirementSegmentId,
+    attachmentStableKey: slot.attachmentStableKey,
+    catalogStableKey: slot.catalogStableKey,
+    catalogVersion: slot.record?.templateVersion ?? slot.catalogVersion,
+    slotLabel: slot.slotLabel ?? slot.definitionLabel,
+    cycleStableKey: slot.cycleStableKey,
+    windowStartLocal: slot.windowStartLocal,
+    windowEndLocal: slot.windowEndLocal,
+    expected: true,
+    state: slot.slotState === "UNAVAILABLE" ? "unavailable" : mapEvidenceState(slot.slotState),
+    recordId: slot.record?.id ?? null,
+    occurredAt: slot.record?.occurredAt ?? null,
+    recordedAt: slot.record?.recordedAt ?? null,
+    operationalDateKey: slot.serviceDate,
+    inspection: score ? {
+      percentage: score.percentage,
+      outcome: outcome === "PASS" || outcome === "PASS_WITH_EXCEPTIONS" || outcome === "FAIL" ? outcome : null,
+      criticalFailureCount: score.criticalFailureCount,
+      exceptionCount: score.exceptionCount ?? 0,
+    } : null,
+  };
+}
+
 export function composeOperationalReviewDay(
   facts: OperationalReviewDayFacts,
+  audit?: AuditRecordResult | null,
 ): OperationalReviewDayViewModel {
   const locations: ReviewLocationEntry[] = facts.spaces.map((space) => {
     return {
@@ -94,11 +128,11 @@ export function composeOperationalReviewDay(
     };
   });
 
-  const lineages = groupAttachmentLineages(facts.attachmentSegments);
-  const occurrences: ReviewEvidenceOccurrence[] = [];
-  let anyReliableEvidence = false;
-  let anyUnreliableEvidence = false;
-  const anyHarborSegment = facts.attachmentSegments.length > 0;
+  const lineages = groupAttachmentLineages(audit === undefined ? facts.attachmentSegments : []);
+  const occurrences = audit?.slots.map(reviewOccurrence) ?? [];
+  let anyReliableEvidence = occurrences.some((row) => row.state !== "unavailable");
+  let anyUnreliableEvidence = occurrences.some((row) => row.state === "unavailable");
+  const anyHarborSegment = audit ? audit.slots.length > 0 : facts.attachmentSegments.length > 0;
 
   const seenRequirementKeys = new Set<string>();
   for (const lineageSegments of lineages.values()) {
@@ -204,7 +238,7 @@ export function composeOperationalReviewDay(
   }
 
   let evidenceAvailability: ReviewDomainAvailability = evaluated();
-  if (facts.recordsSourceUnavailable) {
+  if (audit === null || facts.recordsSourceUnavailable) {
     evidenceAvailability = unavailable("records_source_unavailable");
   } else if (!anyHarborSegment && facts.legacySubmissionPresent) {
     evidenceAvailability = unavailable("legacy_only_date");
