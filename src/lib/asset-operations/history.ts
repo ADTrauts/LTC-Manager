@@ -5,9 +5,9 @@
 import { prisma } from "@/lib/prisma";
 
 import { isAssetStatusHistoryLifecycleEvent } from "./ownership";
+import { recordedWorkOrderEvents } from "./work-order-activity";
 import {
   assetStatusLabel,
-  workOrderStatusLabel,
   type AssetHistoryEvent,
 } from "./types";
 
@@ -190,59 +190,27 @@ export async function loadAssetTimeline(
   }
 
   for (const repair of repairs) {
-    events.push({
-      id: `wo-open:${repair.id}`,
-      kind: "WORK_ORDER_OPENED",
-      at: repair.requestedAt,
-      title: `Work Order opened — ${repair.title}`,
-      detail: [
-        repair.repairCode,
-        repair.maintenanceCategory?.label,
-        repair.procedureVersion
-          ? `Procedure v${repair.procedureVersion.version}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      href: `/repairs/${repair.id}`,
-      status: repair.status,
-    });
-
-    if (repair.vendorId) {
+    const openingDetail = [
+      repair.repairCode,
+      repair.maintenanceCategory?.label,
+      repair.procedureVersion ? `Procedure v${repair.procedureVersion.version}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    for (const activity of recordedWorkOrderEvents({ repair, updates: repair.updates })) {
       events.push({
-        id: `wo-vendor:${repair.id}`,
-        kind: "VENDOR_ASSIGNED",
-        at: repair.requestedAt,
-        title: `Vendor assigned on Work Order ${repair.repairCode}`,
-        detail: null,
+        id: activity.id,
+        kind: activity.historyKind,
+        at: activity.at,
+        title: activity.title,
+        detail:
+          activity.activity === "requested"
+            ? openingDetail
+            : activity.activity === "completed"
+              ? repair.workPerformed ?? repair.repairCode
+              : activity.detail,
         href: `/repairs/${repair.id}`,
-        status: repair.status,
-      });
-    }
-
-    if (repair.status === "COMPLETED" || repair.completedAt) {
-      events.push({
-        id: `wo-complete:${repair.id}`,
-        kind: "WORK_COMPLETED",
-        at: repair.completedAt ?? repair.requestedAt,
-        title: `Work Order completed — ${repair.title}`,
-        detail: repair.workPerformed ?? repair.repairCode,
-        href: `/repairs/${repair.id}`,
-        status: repair.status,
-      });
-    }
-
-    for (const update of repair.updates) {
-      if (!update.statusAfterUpdate) continue;
-      if (update.statusAfterUpdate === "OPEN") continue;
-      events.push({
-        id: `wo-update:${update.id}`,
-        kind: "WORK_ORDER_STATUS_CHANGED",
-        at: update.updatedAt,
-        title: `Work Order ${repair.repairCode} — ${workOrderStatusLabel(update.statusAfterUpdate)}`,
-        detail: update.updateText,
-        href: `/repairs/${repair.id}`,
-        status: update.statusAfterUpdate,
+        status: activity.status,
       });
     }
   }

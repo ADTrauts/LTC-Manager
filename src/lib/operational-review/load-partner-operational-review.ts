@@ -18,12 +18,15 @@ function rewriteEvidenceHref<T extends { recordId: string | null; recordHref: st
   };
 }
 
-/** Partner Review never links into internal Audit, Locations, or Assets. */
+/** Partner Review never links into internal Audit, Locations, Assets, or Work Orders. */
 export function presentPartnerReviewDay(
   day: OperationalReviewDayPresentation,
 ): OperationalReviewDayPresentation {
   return {
     ...day,
+    workOrders: null,
+    summaryItems: day.summaryItems.filter((item) => item.id !== "work-orders"),
+    unavailableDomains: day.unavailableDomains.filter((item) => item.id !== "work-orders-unavailable"),
     locations: day.locations.map((location) => ({ ...location, currentLocationHref: null })),
     evidence: {
       ...day.evidence,
@@ -41,6 +44,9 @@ export function presentPartnerReviewRange(
 ): OperationalReviewRangePresentation {
   return {
     ...range,
+    workOrders: null,
+    summaryItems: range.summaryItems.filter((item) => item.id !== "work-orders"),
+    unavailableItems: range.unavailableItems.filter((item) => item.id !== "work-orders-unavailable"),
     days: range.days.map((day) => ({
       ...day,
       href: `/partner/reports?date=${day.serviceDate}`,

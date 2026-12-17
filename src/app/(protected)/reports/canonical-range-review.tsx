@@ -3,6 +3,8 @@ import Link from "next/link";
 import { recordExportSearchParams, type AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { EmptyState, PageHeader } from "@/components/design-system";
+import { WORK_ORDER_ACTIVITY_EMPTY } from "@/lib/operational-review/historical-work-orders";
+import { workOrderActivityLabel } from "@/lib/operational-review/present-operational-review-day";
 import type { OperationalReviewRangePresentation } from "@/lib/operational-review/present-operational-review-range";
 
 import {
@@ -273,6 +275,53 @@ export function CanonicalRangeReview({
                 <ReviewMuted>No operational asset impacts in this range.</ReviewMuted>
               </ReviewCard>
             )}
+            {presentation.workOrders ? (
+              <ReviewCard
+                title="Work Orders"
+                subtitle="Recorded activity across these service days. Daily counts are not added together."
+                testId="review-range-work-orders"
+              >
+                {presentation.workOrders.status === "unavailable" && presentation.workOrders.message ? (
+                  <p role="status" className="text-sm text-amber-800">{presentation.workOrders.message}</p>
+                ) : null}
+                {presentation.workOrders.status === "withheld" && presentation.workOrders.message ? (
+                  <ReviewMuted>{presentation.workOrders.message}</ReviewMuted>
+                ) : null}
+                {presentation.workOrders.distinctCount > 0 ? (
+                  <p className="text-sm text-zinc-800">{workOrderActivityLabel(presentation.workOrders)}</p>
+                ) : null}
+                {presentation.workOrders.status === "evaluated" && presentation.workOrders.rows.length === 0 ? (
+                  <ReviewMuted>{WORK_ORDER_ACTIVITY_EMPTY}</ReviewMuted>
+                ) : null}
+                {presentation.presentedDays.some((day) => (day.workOrders?.rows.length ?? 0) > 0) ? (
+                  <ul className="mt-3 space-y-2 text-sm text-zinc-800">
+                    {presentation.presentedDays.flatMap((day) => {
+                      const dayHref = presentation.days.find((row) => row.serviceDate === day.serviceDate)?.href
+                        ?? `/reports?date=${day.serviceDate}`;
+                      return (day.workOrders?.rows ?? []).map((row) => (
+                        <li key={`${day.serviceDate}:${row.id}`}>
+                          <Link href={dayHref} className="font-medium hover:underline">
+                            {day.serviceDateLabel}
+                          </Link>
+                          {": "}
+                          {row.href ? (
+                            <Link href={row.href} className="underline underline-offset-2">
+                              {row.repairCode}
+                            </Link>
+                          ) : (
+                            <span className="font-medium">{row.repairCode}</span>
+                          )}
+                          {` ${row.title} ${row.kindLabel}${row.atLabel ? ` ${row.atLabel}` : ""}`}
+                        </li>
+                      ));
+                    })}
+                  </ul>
+                ) : null}
+                {presentation.workOrders.limitation ? (
+                  <p className="mt-3 text-xs text-zinc-500">{presentation.workOrders.limitation}</p>
+                ) : null}
+              </ReviewCard>
+            ) : null}
           </section>
         </>
       ) : null}

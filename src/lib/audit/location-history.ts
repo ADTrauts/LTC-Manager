@@ -7,6 +7,7 @@
  * Repair stores unitId and optional spaceId. Historical rows may have spaceId null.
  */
 
+import { recordedWorkOrderEvents } from "@/lib/asset-operations/work-order-activity";
 import { prisma } from "@/lib/prisma";
 
 import {
@@ -283,44 +284,15 @@ export async function loadLocationHistory(
     if (!matchesSpaceFilter(repair.spaceId, spaceId)) {
       continue;
     }
-    events.push({
-      id: `wo-open:${repair.id}`,
-      kind: "WORK_ORDER_OPENED",
-      at: repair.requestedAt,
-      title: `Work Order opened — ${repair.title}`,
-      detail: repair.repairCode,
-      href: `/repairs/${repair.id}`,
-      status: repair.status,
-      source: "Repair",
-      sourceId: repair.id,
-      unitId: repair.unitId,
-      spaceId: repair.spaceId,
-    });
-    if (repair.status === "COMPLETED" || repair.completedAt) {
+    for (const activity of recordedWorkOrderEvents({ repair, updates: repair.updates })) {
       events.push({
-        id: `wo-complete:${repair.id}`,
-        kind: "WORK_COMPLETED",
-        at: repair.completedAt ?? repair.requestedAt,
-        title: `Work Order completed — ${repair.title}`,
-        detail: repair.repairCode,
+        id: activity.id,
+        kind: activity.historyKind,
+        at: activity.at,
+        title: activity.title,
+        detail: activity.activity === "status_observed" ? activity.detail : repair.repairCode,
         href: `/repairs/${repair.id}`,
-        status: repair.status,
-        source: "Repair",
-        sourceId: repair.id,
-        unitId: repair.unitId,
-        spaceId: repair.spaceId,
-      });
-    }
-    for (const update of repair.updates) {
-      if (!update.statusAfterUpdate || update.statusAfterUpdate === "OPEN") continue;
-      events.push({
-        id: `wo-update:${update.id}`,
-        kind: "WORK_ORDER_STATUS_CHANGED",
-        at: update.updatedAt,
-        title: `Work Order ${repair.repairCode} — ${update.statusAfterUpdate}`,
-        detail: update.updateText,
-        href: `/repairs/${repair.id}`,
-        status: update.statusAfterUpdate,
+        status: activity.status,
         source: "Repair",
         sourceId: repair.id,
         unitId: repair.unitId,

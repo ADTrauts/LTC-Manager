@@ -25,6 +25,7 @@ import type {
   ReviewMenuFinding,
   ReviewMilestoneItem,
   ReviewUnavailableReason,
+  ReviewWorkOrderEvent,
 } from "./types";
 
 export type ReviewSummaryItem = {
@@ -260,7 +261,75 @@ export type OperationalReviewDayPresentation = {
     unavailableMessage: string | null;
     rows: PresentedMenuRow[];
   };
+  workOrders: PresentedWorkOrders | null;
 };
+
+export type PresentedWorkOrderRow = {
+  id: string;
+  occurrenceKey: string;
+  repairId: string;
+  repairCode: string;
+  title: string;
+  spaceId: string | null;
+  locationLabel: string;
+  kind: ReviewWorkOrderEvent["kind"];
+  kindLabel: string;
+  atLabel: string;
+  href: string | null;
+  ownerDetail: boolean;
+  detail: string | null;
+  pmOccurrenceId: string | null;
+  attribution: string | null;
+};
+
+export type PresentedWorkOrders = {
+  status: "evaluated" | "unavailable" | "withheld";
+  message: string | null;
+  limitation: string | null;
+  distinctCount: number;
+  requestCount: number;
+  cancellationCount: number;
+  completionCount: number;
+  rows: PresentedWorkOrderRow[];
+};
+
+export function workOrderKindLabel(kind: ReviewWorkOrderEvent["kind"]): string {
+  switch (kind) {
+    case "requested":
+      return "requested";
+    case "cancelled":
+      return "canceled";
+    case "completed":
+      return "completed";
+    case "status_observed":
+      return "status recorded";
+  }
+}
+
+export function countOwnerWorkOrderActivity(rows: readonly { occurrenceKey: string; kind: ReviewWorkOrderEvent["kind"]; ownerDetail: boolean }[]): {
+  distinctCount: number;
+  requestCount: number;
+  cancellationCount: number;
+  completionCount: number;
+} {
+  const owner = rows.filter((row) => row.ownerDetail);
+  return {
+    distinctCount: new Set(owner.map((row) => row.occurrenceKey)).size,
+    requestCount: owner.filter((row) => row.kind === "requested").length,
+    cancellationCount: owner.filter((row) => row.kind === "cancelled").length,
+    completionCount: owner.filter((row) => row.kind === "completed").length,
+  };
+}
+
+export function workOrderActivityLabel(counts: {
+  distinctCount: number;
+  requestCount: number;
+  cancellationCount: number;
+  completionCount: number;
+}): string {
+  const noun = counts.distinctCount === 1 ? "Work Order" : "Work Orders";
+  return `${counts.distinctCount} ${noun} with activity · ${counts.requestCount} requested · ${counts.cancellationCount} canceled · ${counts.completionCount} completed`;
+}
 
 const SERVICE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -675,6 +744,37 @@ export function presentOperationalReviewDay(
     .filter((row) => matchesSpace(row.spaceId))
     .map((row) => presentMenuFinding(row, model.locations));
 
+  const workOrderSource = model.workOrders;
+  const workOrderRows = (workOrderSource?.events ?? [])
+    .filter((row) => matchesSpace(row.spaceId))
+    .map((row): PresentedWorkOrderRow => ({
+      id: row.id,
+      occurrenceKey: row.occurrenceKey,
+      repairId: row.repairId,
+      repairCode: row.repairCode,
+      title: row.title,
+      spaceId: row.spaceId,
+      locationLabel: row.spaceId ? locationLabelFor(row.spaceId, model.locations) : "Unit",
+      kind: row.kind,
+      kindLabel: workOrderKindLabel(row.kind),
+      atLabel: formatInstant(row.at, model.timezone) ?? "",
+      href: row.ownerDetail ? `/repairs/${row.repairId}` : null,
+      ownerDetail: row.ownerDetail,
+      detail: row.detail,
+      pmOccurrenceId: row.pmOccurrenceId,
+      attribution: row.attribution,
+    }));
+  const workOrderCounts = countOwnerWorkOrderActivity(workOrderRows);
+  const workOrders: PresentedWorkOrders | null = workOrderSource
+    ? {
+        status: workOrderSource.status,
+        message: workOrderSource.message,
+        limitation: workOrderSource.status === "evaluated" ? workOrderSource.limitation : null,
+        ...workOrderCounts,
+        rows: workOrderRows,
+      }
+    : null;
+
   const daySummary = summarizeOperationalOccurrences(
     evidenceRows
       .map((row) => occurrenceFromReviewEvidenceState(row.state))
@@ -781,6 +881,14 @@ export function presentOperationalReviewDay(
       label: `${menuRows.length} menu exception${menuRows.length === 1 ? "" : "s"}`,
     });
   }
+  if (workOrders && workOrders.distinctCount > 0) {
+    summaryItems.push({
+      id: "work-orders",
+      name: "Work Orders with activity",
+      count: workOrders.distinctCount,
+      label: workOrderActivityLabel(workOrders),
+    });
+  }
 
   const unavailableDomains: ReviewSummaryItem[] = [];
   const conflicts = milestoneItems.filter((row) => row.deadlineUncertain).length;
@@ -857,6 +965,14 @@ export function presentOperationalReviewDay(
     });
   }
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
+  if (workOrders?.status === "unavailable" && workOrders.message) {
+    unavailableDomains.push({
+      id: "work-orders-unavailable",
+      name: "Work Orders unavailable",
+      count: 1,
+      label: workOrders.message,
+    });
+  }
 
   const presentedLocations: PresentedLocationRow[] = locations.map((location) => {
     const locationEvidence = evidenceRows.filter((row) => row.spaceId === location.spaceId);
@@ -911,6 +1027,7 @@ export function presentOperationalReviewDay(
     model.presence.exceptions.filter((row) => shiftInRoom(row)).length > 0 ||
     assets.length > 0 ||
     menuRows.length > 0 ||
+    workOrders != null ||
     unavailableDomains.length > 0;
 
   return {
@@ -969,6 +1086,7 @@ export function presentOperationalReviewDay(
       unavailableMessage: domainUnavailable(model.menu.availability),
       rows: menuRows,
     },
+    workOrders,
   };
 }
 
