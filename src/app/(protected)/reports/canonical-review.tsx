@@ -122,6 +122,7 @@ export function CanonicalReview({
     ? `${presentation.serviceDateLabel}. This is Audit / Reports for the current service day — live work continues in Run.`
     : `${presentation.serviceDateLabel}. What was supposed to happen, what actually happened, and where the operation differed.`;
 
+  const partialService = presentation.unavailableDomains.find((item) => item.id === "service-partial");
   const serviceRows = presentation.service.cycles.flatMap((cycle) =>
     cycle.milestones.map((milestone, index) => ({
       key: milestone.occurrenceKey ?? `${cycle.stableKey}-${milestone.kindLabel}-${index}`,
@@ -400,8 +401,9 @@ export function CanonicalReview({
         {presentation.service.unavailableMessage ? (
           <UnavailableBanner message={presentation.service.unavailableMessage} />
         ) : null}
+        {partialService ? <p role="status" className="text-sm text-amber-800">{partialService.label}</p> : null}
         {presentation.service.availability.status === "unavailable" ||
-        (timingResult === "unavailable" && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
+        ((timingResult === "unavailable" || partialService) && serviceRows.length === 0) ? null : presentation.service.cycles.length === 0 ? (
           <ReviewMuted>No service cycles were effective for this date.</ReviewMuted>
         ) : serviceRows.length === 0 ? (
           <ReviewMuted>No milestones configured for this cycle.</ReviewMuted>

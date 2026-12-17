@@ -429,6 +429,17 @@ export function presentOperationalReviewRange(
   }
   const observed = observedCoverageSummary(presentedDays.flatMap((day) => day.coverage.observedEpisodes));
   if (observed) summaryItems.push(observed);
+  const partialServiceDays = presentedDays.filter((day) =>
+    day.unavailableDomains.some((item) => item.id === "service-partial"),
+  ).length;
+  if (partialServiceDays) {
+    unavailableItems.push({
+      id: "service-partial",
+      name: "Service timing incomplete",
+      count: partialServiceDays,
+      label: `Service timing is incomplete on ${partialServiceDays} service day${partialServiceDays === 1 ? "" : "s"}.`,
+    });
+  }
   if (totals.serviceUnavailableDays > 0) {
     unavailableItems.push({
       id: "service-unavailable-days",

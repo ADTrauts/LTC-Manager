@@ -118,6 +118,7 @@ export function mapReviewEvidenceRecords(
     id: string;
     requirementKey: string;
     logRequirementKey: string | null;
+    followsRecordId?: string | null;
     status: ReviewEvidenceRecordFact["status"];
     operationalDate: Date;
     templateVersion: number;
@@ -160,6 +161,7 @@ export function mapReviewEvidenceRecords(
       id: row.id,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
+      followsRecordId: row.followsRecordId ?? null,
       status: row.status,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       catalogVersion: row.templateVersion,

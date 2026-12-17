@@ -848,6 +848,14 @@ export function presentOperationalReviewDay(
     });
   }
   pushUnavailable("service-domain", "Service", model.milestones.availability);
+  if (model.coverage.periodTimingUnavailable && model.milestones.availability.status === "evaluated") {
+    unavailableDomains.push({
+      id: "service-partial",
+      name: "Service timing incomplete",
+      count: 1,
+      label: "Service timing is incomplete. Some departments’ service periods could not be loaded.",
+    });
+  }
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
 
   const presentedLocations: PresentedLocationRow[] = locations.map((location) => {

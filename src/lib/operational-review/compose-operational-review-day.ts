@@ -9,6 +9,7 @@ import {
   type LogExpectationHistorySlot,
 } from "@/lib/canonical-logs/expectation-history";
 import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
+import { isAttachmentBackedRequirementKey } from "@/lib/logs-architecture/requirement-key";
 import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
 
@@ -132,24 +133,28 @@ export function composeOperationalReviewDay(
     if (reliability.status === "unavailable" || scheduleMissing) {
       anyUnreliableEvidence = true;
       const covering = reliability.status === "unavailable" ? lineageSegments[0]! : reliability.covering;
-      // Keep evidence associated with this exact attachment when only its cycle lookup failed.
+      // A recheck or ad hoc reading does not create a scheduled requirement.
+      // Older submissions can carry the attachment key only in requirementKey.
       const saved = scheduleMissing
         ? facts.evidenceRecords.filter((record) =>
             record.departmentId === covering.departmentId &&
             record.logAttachmentId === covering.id &&
-            record.spaceId === covering.spaceId,
+            record.spaceId === covering.spaceId &&
+            !record.followsRecordId &&
+            (record.logRequirementKey || isAttachmentBackedRequirementKey(record.requirementKey)),
           )
         : [];
       for (const record of saved.length ? saved : [null]) {
-        if (record?.requirementKey) {
-          if (seenRequirementKeys.has(record.requirementKey)) continue;
-          seenRequirementKeys.add(record.requirementKey);
+        const key = record?.logRequirementKey || record?.requirementKey;
+        if (key) {
+          if (seenRequirementKeys.has(key)) continue;
+          seenRequirementKeys.add(key);
         }
         occurrences.push({
           spaceId: covering.spaceId,
           parentUnitId: covering.unitId,
           departmentId: covering.departmentId,
-          requirementKey: record?.requirementKey ?? `${covering.stableKey}:unavailable`,
+          requirementKey: key ?? `${covering.stableKey}:unavailable`,
           attachmentId: covering.id,
           attachmentStableKey: covering.stableKey,
           catalogStableKey: covering.catalogStableKey,

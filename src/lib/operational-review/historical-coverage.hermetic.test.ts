@@ -34,11 +34,9 @@ const ZONE = "America/New_York";
 function cycle(partial: Partial<OperationalCycleDefinition> & { stableKey: string; label: string }): OperationalCycleDefinition {
   return {
     id: partial.stableKey,
-    stableKey: partial.stableKey,
     parentStableKey: null,
     nodeKind: "PERIOD",
     version: 1,
-    label: partial.label,
     description: null,
     cycleType: "SERVICE",
     displaySequence: 1,
@@ -391,7 +389,7 @@ test("both DST boundaries stay half-open against the resolved window", () => {
       startLocal: "01:00",
       endLocal: "03:00",
     });
-    assert.ok(window.startsAt && window.endsAt);
+    assert.ok(window?.startsAt && window.endsAt);
     const base = facts({
       serviceDate,
       cycles: [{ ...period, departmentId: "d" }],
@@ -1048,7 +1046,6 @@ test("a Unit assignment stays out of a room another department serves", () => {
       employeeId: "a-person",
       employeeDisplayName: "Morning Server",
       departmentId: "d",
-      kind: "called_off",
       reason: "Sick",
       oldUnitId: null,
       newUnitId: "",
@@ -1103,7 +1100,6 @@ test("empty staffing messages appear only for a verified empty result", () => {
       employeeId: "a-person",
       employeeDisplayName: "Morning Server",
       departmentId: "d",
-      kind: "called_off",
       reason: "Sick",
       oldUnitId: null,
       newUnitId: "",
@@ -1324,11 +1320,11 @@ test("another department's failed period leaves Dietary staffing and service usa
   assert.equal(presented.service.availability.status, "evaluated");
 });
 
-test("a failed log schedule keeps the saved record, its key, and both clocks", () => {
+function failedLogScheduleFacts() {
   const occurredAt = new Date("2026-12-14T16:57:00.000Z");
   const recordedAt = new Date("2026-12-14T17:04:00.000Z");
   const requirementKey = "cooler-2C|cooler_temperature|OPERATIONAL_CYCLE|lunch|-|-|-|2C|-|2026-12-14|dept:d|kind:SPACE";
-  const presented = presentOperationalReviewDay(composeOperationalReviewDay(facts({
+  return facts({
     logCycleFailures: ["d"],
     periodTimingUnavailable: false,
     assignments: [],
@@ -1355,7 +1351,6 @@ test("a failed log schedule keeps the saved record, its key, and both clocks", (
       spaceId: "2C",
       unitId: null,
       targetDepartmentId: null,
-      operationalTypeKey: null,
       dailyWindows: [],
       cycleSelections: [{ cycleStableKey: "lunch", displaySequence: 10 }],
       catalogDefinition: {
@@ -1385,11 +1380,98 @@ test("a failed log schedule keeps the saved record, its key, and both clocks", (
       occurredAt,
       recordedAt,
     }],
-  })), { spaceId: "2C", todayKey: "2026-12-16" });
+  });
+}
+
+test("a failed log schedule keeps the saved record, its key, and both clocks", () => {
+  const day = failedLogScheduleFacts();
+  const requirementKey = day.evidenceRecords[0]!.requirementKey;
+  const presented = presentOperationalReviewDay(composeOperationalReviewDay(day), { spaceId: "2C", todayKey: "2026-12-16" });
   assert.deepEqual(presented.coverage.slots.map((row) => [row.spaceId, row.state]), [["2C", "uncovered"]]);
   assert.equal(presented.coverage.periodTimingUnavailable, false);
   assert.deepEqual(
     presented.evidence.attention.map((row) => [row.recordId, row.state, row.requirementKey, row.occurredAtLabel, row.recordedAtLabel]),
     [["rec-2C", "unavailable", requirementKey, "11:57 AM", "12:04 PM"]],
   );
+});
+
+function renderCoverageRange(day: OperationalReviewDayFacts, spaceId: string | null = null) {
+  const presentation = presentOperationalReviewRange(composeOperationalReviewRange({
+    days: [composeOperationalReviewDay(day)],
+    startServiceDate: DAY,
+    endServiceDate: DAY,
+    todayKey: day.todayKey,
+  }), { spaceId });
+  return renderToStaticMarkup(createElement(CanonicalRangeReview, {
+    presentation, spaceId, start: DAY, end: DAY, todayKey: day.todayKey,
+  }));
+}
+
+test("a partial department read cannot establish an empty service day", () => {
+  const fixture = facts({
+    departmentId: null,
+    departmentIds: ["d", "evs"],
+    cycles: [],
+    periodTimingUnavailable: true,
+    keyPointHistory: "reconstructed",
+  });
+  const dayMarkup = (day: OperationalReviewDayFacts) => renderToStaticMarkup(createElement(CanonicalReview, {
+    presentation: presentOperationalReviewDay(composeOperationalReviewDay(day), { todayKey: day.todayKey }),
+    spaceId: null,
+    todayKey: day.todayKey,
+  }));
+  const missing = dayMarkup(fixture);
+  assert.doesNotMatch(missing, /No service cycles were effective|No milestones configured/);
+  assert.match(missing, /Service timing incomplete/i);
+  const range = renderCoverageRange(fixture);
+  assert.doesNotMatch(range, /Open a service day when this range has no/);
+  assert.match(range, /Service timing incomplete/i);
+  assert.match(dayMarkup({ ...fixture, periodTimingUnavailable: false }), /No service cycles were effective/);
+});
+
+test("a failed assignment link hides room presence only, a failed schedule hides all totals", () => {
+  const failed = facts({
+    coverageSourcesUnavailable: true,
+    assignmentReadUnavailable: true,
+    assignments: [],
+    scheduledPresence: [{
+      id: "shift", employeeId: "a-person", employeeDisplayName: "Morning Server", unitId: null,
+      departmentId: "d", shift: "FULL_DAY", plannedStart: "07:00", plannedEnd: "15:00",
+    }],
+    presenceExceptions: [{
+      id: "shift", employeeId: "a-person", employeeDisplayName: "Morning Server", departmentId: "d",
+      reason: "Sick", oldUnitId: null, newUnitId: "", recordedCallOff: true,
+      plannedStart: "07:00", plannedEnd: "15:00",
+    }],
+  });
+  const all = renderCoverageRange(failed).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(all, /Scheduled presence entries 1/);
+  assert.match(all, /Call-off and override events 1/);
+  const totals = /Scheduled presence entries|Call-off and override events/;
+  assert.doesNotMatch(renderCoverageRange(failed, "2C"), totals);
+  assert.doesNotMatch(renderCoverageRange({ ...failed, scheduleReadUnavailable: true }), totals);
+});
+
+test("a failed log period does not make rechecks or ad hoc readings scheduled requirements", () => {
+  const day = failedLogScheduleFacts();
+  const saved = day.evidenceRecords[0]!;
+  const recheck = {
+    ...saved, id: "recheck", followsRecordId: saved.id, logRequirementKey: null,
+    requirementKey: "followup|rec-2C|01234567",
+  };
+  const extra = {
+    ...saved, id: "extra", logRequirementKey: null, requirementKey: "adhoc|cooler-2C|2026-12-14|87654321",
+  };
+  for (const parent of [{ ...saved, requirementKey: "alternate" }, { ...saved, logRequirementKey: null }]) {
+    const input = { ...day, evidenceRecords: [extra, recheck, parent] };
+    const direct = presentOperationalReviewDay(composeOperationalReviewDay(input));
+    const ranged = rangeFrom([input]).presentedDays[0]!;
+    for (const shown of [direct, ranged]) {
+      assert.equal(shown.summaryItems.find((item) => item.id === "evidence-unavailable")?.count, 1);
+      assert.deepEqual(shown.evidence.attention.map((row) => [row.recordId, row.requirementKey]),
+        [[saved.id, saved.requirementKey]]);
+    }
+  }
+  const onlyExtras = composeOperationalReviewDay({ ...day, evidenceRecords: [extra, recheck] });
+  assert.deepEqual(onlyExtras.evidence.occurrences.map((row) => [row.state, row.recordId]), [["unavailable", null]]);
 });

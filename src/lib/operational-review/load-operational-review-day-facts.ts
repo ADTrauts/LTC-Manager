@@ -501,6 +501,7 @@ export async function loadOperationalReviewDayFacts(input: {
       id: row.id,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
+      followsRecordId: row.followsRecordId,
       status: row.status,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       catalogVersion: row.templateVersion,
