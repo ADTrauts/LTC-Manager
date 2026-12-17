@@ -7,9 +7,8 @@ import { cookies } from "next/headers";
 import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { loadAuditOperationalRecords } from "@/lib/audit/load-audit-records";
+import { scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadOperationalTimingAudit } from "@/lib/audit/load-timing-audit";
-import type { AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
@@ -19,6 +18,7 @@ import {
   presentOperationalReviewDay,
   presentOperationalReviewRange,
 } from "@/lib/operational-review";
+import { runWithSharedEvidenceSnapshot } from "@/lib/operational-review/evidence-snapshot";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
@@ -39,31 +39,6 @@ type ReportsPageProps = {
     definition?: string;
   }>;
 };
-
-async function loadRecordAudit(input: {
-  facilityId: string;
-  departmentId: string | null;
-  fromDateKey: string;
-  toDateKey: string;
-  catalogStableKey: string;
-}): Promise<AuditRecordSlot[] | null> {
-  if (!input.departmentId || !input.catalogStableKey) return null;
-  try {
-    const result = await loadAuditOperationalRecords(prisma, {
-      facilityId: input.facilityId,
-      departmentId: input.departmentId,
-      fromDateKey: input.fromDateKey,
-      toDateKey: input.toDateKey,
-      catalogStableKey: input.catalogStableKey,
-    });
-    return result.slots;
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2021") {
-      return null;
-    }
-    throw error;
-  }
-}
 
 async function loadTimingAudit(input: {
   facilityId: string;
@@ -110,66 +85,103 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const definition = params.definition?.trim() || "";
 
   if (rangeMode) {
-    const loaded = await loadOperationalReviewRange({
-      client: prisma,
+    return runWithSharedEvidenceSnapshot(() => renderRangeReport({
       facilityId,
-      startServiceDate: params.start,
-      endServiceDate: params.end,
       departmentId: deptNav.activeDepartmentId,
+      spaceId,
+      definition,
+      start: params.start,
+      end: params.end,
       now,
-    });
-    if (!loaded.ok) {
-      const fallback = params.start?.trim() || loaded.todayKey;
-      return (
-        <CanonicalRangeReview
-          presentation={null}
-          spaceId={spaceId}
-          start={fallback}
-          end={params.end?.trim() || loaded.todayKey}
-          todayKey={loaded.todayKey}
-          validationMessage={loaded.validation.message}
-          showLegacyReport={false}
-        />
-      );
-    }
-    const [auditSlots, timingRows] = await Promise.all([
-      loadRecordAudit({
-        facilityId,
-        departmentId: deptNav.activeDepartmentId,
-        fromDateKey: loaded.model.startServiceDate,
-        toDateKey: loaded.model.endServiceDate,
-        catalogStableKey: definition,
-      }),
-      loadTimingAudit({
-        facilityId,
-        departmentId: deptNav.activeDepartmentId,
-        fromDateKey: loaded.model.startServiceDate,
-        toDateKey: loaded.model.endServiceDate,
-        locationId: spaceId,
-        now,
-      }),
-    ]);
+    }));
+  }
+
+  return runWithSharedEvidenceSnapshot(() => renderDayReport({
+    facilityId,
+    departmentId: deptNav.activeDepartmentId,
+    spaceId,
+    definition,
+    serviceDate: params.date || start || end || undefined,
+    now,
+  }));
+}
+
+async function renderRangeReport(input: {
+  facilityId: string;
+  departmentId: string | null;
+  spaceId: string | null;
+  definition: string;
+  start: string | undefined;
+  end: string | undefined;
+  now: Date;
+}) {
+  const { facilityId, departmentId, spaceId, definition, now } = input;
+  const loaded = await loadOperationalReviewRange({
+    client: prisma,
+    facilityId,
+    startServiceDate: input.start,
+    endServiceDate: input.end,
+    includeRecordAudit: true,
+    departmentId,
+    now,
+  });
+  if (!loaded.ok) {
+    const fallback = input.start?.trim() || loaded.todayKey;
     return (
       <CanonicalRangeReview
-        presentation={presentOperationalReviewRange(loaded.model, { spaceId })}
+        presentation={null}
         spaceId={spaceId}
-        start={loaded.model.startServiceDate}
-        end={loaded.model.endServiceDate}
-        todayKey={loaded.model.todayKey}
+        start={fallback}
+        end={input.end?.trim() || loaded.todayKey}
+        todayKey={loaded.todayKey}
         definition={definition}
-        auditSlots={auditSlots}
-        timingRows={timingRows}
-        departmentId={deptNav.activeDepartmentId}
+        validationMessage={loaded.validation.message}
         showLegacyReport={false}
       />
     );
   }
+  const { auditSlots } = loaded;
+  const timingRows = await loadTimingAudit({
+    facilityId,
+    departmentId,
+    fromDateKey: loaded.model.startServiceDate,
+    toDateKey: loaded.model.endServiceDate,
+    locationId: spaceId,
+    now,
+  });
+  return (
+    <CanonicalRangeReview
+      presentation={presentOperationalReviewRange(loaded.model, { spaceId, definition })}
+      spaceId={spaceId}
+      start={loaded.model.startServiceDate}
+      end={loaded.model.endServiceDate}
+      todayKey={loaded.model.todayKey}
+      definition={definition}
+      auditSlots={definition && auditSlots
+        ? scopeAuditSlots(auditSlots.filter((row) => row.catalogStableKey === definition), spaceId)
+        : null}
+      timingRows={timingRows}
+      departmentId={departmentId}
+      showLegacyReport={false}
+    />
+  );
+}
 
-  const { facts, model } = await loadOperationalReviewDay({
+async function renderDayReport(input: {
+  facilityId: string;
+  departmentId: string | null;
+  spaceId: string | null;
+  definition: string;
+  serviceDate: string | undefined;
+  now: Date;
+}) {
+  const { facilityId, departmentId: requestedDepartmentId, spaceId, definition, now } = input;
+  const { facts, model, auditSlots } = await loadOperationalReviewDay({
     client: prisma,
     facilityId,
-    serviceDate: params.date || start || end || undefined,
-    departmentId: deptNav.activeDepartmentId,
+    serviceDate: input.serviceDate,
+    includeRecordAudit: true,
+    departmentId: requestedDepartmentId,
     now,
   });
   const presentation = presentOperationalReviewDay(model, {
@@ -200,30 +212,23 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     (state) => !spaceId || state.identity.location.spaceId === spaceId,
   ) ?? [];
 
-  const [auditSlots, timingRows] = await Promise.all([
-    loadRecordAudit({
-      facilityId,
-      departmentId: deptNav.activeDepartmentId,
-      fromDateKey: facts.serviceDate,
-      toDateKey: facts.serviceDate,
-      catalogStableKey: definition,
-    }),
-    loadTimingAudit({
-      facilityId,
-      departmentId: deptNav.activeDepartmentId,
-      fromDateKey: facts.serviceDate,
-      toDateKey: facts.serviceDate,
-      locationId: spaceId,
-      now,
-    }),
-  ]);
+  const timingRows = await loadTimingAudit({
+    facilityId,
+    departmentId: requestedDepartmentId,
+    fromDateKey: facts.serviceDate,
+    toDateKey: facts.serviceDate,
+    locationId: spaceId,
+    now,
+  });
 
   return (
     <CanonicalReview
       definition={definition}
-      auditSlots={auditSlots}
+      auditSlots={definition && auditSlots
+        ? scopeAuditSlots(auditSlots.filter((row) => row.catalogStableKey === definition), spaceId)
+        : null}
       timingRows={timingRows}
-      departmentId={deptNav.activeDepartmentId}
+      departmentId={requestedDepartmentId}
       liveLocationsUnavailable={liveLocationsUnavailable}
       presentation={{
         ...presentation,

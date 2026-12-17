@@ -451,6 +451,61 @@ test("asset impacts appear only when present", () => {
   assert.match(withImpact.summaryItems.find((row) => row.id === "assets")!.label, /1 asset/);
 });
 
+test("upcoming and due stay outside Completed, and overdue or review blocks all-clear", () => {
+  const upcoming = presentOperationalReviewDay(
+    model({
+      evidence: {
+        availability: { status: "evaluated", reason: null },
+        occurrences: [evidence({ requirementKey: "req-upcoming", state: "upcoming" })],
+      },
+    }),
+  );
+  const due = presentOperationalReviewDay(
+    model({
+      evidence: {
+        availability: { status: "evaluated", reason: null },
+        occurrences: [evidence({ requirementKey: "req-due", state: "due" })],
+      },
+    }),
+  );
+  assert.equal(upcoming.evidence.completed.length, 0);
+  assert.equal(upcoming.evidence.scheduled.length, 1);
+  assert.equal(due.evidence.completed.length, 0);
+  assert.equal(due.evidence.scheduled.length, 1);
+  assert.equal(upcoming.quiet, true);
+  assert.equal(due.quiet, true);
+
+  const overdue = presentOperationalReviewDay(
+    model({
+      evidence: {
+        availability: { status: "evaluated", reason: null },
+        occurrences: [evidence({ requirementKey: "req-overdue", state: "overdue" })],
+      },
+    }),
+  );
+  const review = presentOperationalReviewDay(
+    model({
+      evidence: {
+        availability: { status: "evaluated", reason: null },
+        occurrences: [
+          evidence({
+            requirementKey: "req-review",
+            state: "needs_review",
+            recordId: "ev-review",
+            occurredAt: "2026-09-01T16:00:00.000Z",
+            recordedAt: "2026-09-01T16:04:00.000Z",
+          }),
+        ],
+      },
+    }),
+  );
+  assert.equal(overdue.quiet, false);
+  assert.equal(overdue.summaryItems.some((row) => row.id === "evidence-overdue"), true);
+  assert.equal(review.quiet, false);
+  assert.equal(review.evidence.completed.length, 0);
+  assert.equal(review.summaryItems.some((row) => row.id === "evidence-review"), true);
+});
+
 test("review labels stay factual", () => {
   assert.equal(evidenceStateLabel("not_complete"), "Missed");
   assert.equal(evidenceStateLabel("unavailable"), "Unavailable");

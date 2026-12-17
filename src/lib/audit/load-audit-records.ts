@@ -60,7 +60,7 @@ export async function loadAuditOperationalRecords(
         operationalDate: { gte: startDate, lt: endExclusive },
       },
       include: {
-        values: true,
+        values: { orderBy: { fieldKey: "asc" } },
         corrections: { orderBy: { createdAt: "asc" } },
       },
     }),
@@ -97,18 +97,12 @@ export async function loadAuditOperationalRecords(
   }));
 
   const recordFacts: AuditRecordFact[] = records.map((row) => {
-    const scalar = row.values.find((value) => !value.groupKey);
-    const csvValue = scalar
-      ? serializeEvidenceFieldForCsv({
-          fieldType: scalar.fieldType,
-          valueText: scalar.valueText,
-          valueNumber: scalar.valueNumber,
-          valueBoolean: scalar.valueBoolean,
-          valueSelections: scalar.valueSelections,
-        })
-      : "";
+    const { primary, responses } = projectScalarRecordResponses(row.templateSnapshotJson, row.values);
     return {
       id: row.id,
+      departmentId: row.departmentId,
+      logAttachmentId: row.logAttachmentId,
+      attachmentStableKey: row.attachmentStableKey,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
       followsRecordId: row.followsRecordId,
@@ -116,18 +110,18 @@ export async function loadAuditOperationalRecords(
       spaceId: row.spaceId,
       templateVersion: row.templateVersion,
       outOfStandard: row.outOfStandard,
-      valueNumber: scalar?.valueNumber ?? null,
-      valueText: scalar?.valueText ?? (csvValue || null),
+      valueNumber: primary?.valueNumber ?? null,
+      valueText: primary?.valueText ?? (primary ? serializeEvidenceFieldForCsv(primary) || null : null),
       correctiveActionText: row.correctiveActionText,
       inspection: inspectionExport(row.templateSnapshotJson, row.values),
-      scalarResponses: projectScalarRecordResponses(row.templateSnapshotJson, row.values),
+      scalarResponses: responses,
       repeatResponses: projectRepeatResponses(row.templateSnapshotJson, row.values),
       occurredAt: row.occurredAt?.toISOString() ?? null,
       recordedAt: row.recordedAt?.toISOString() ?? null,
       recordedByLabel: row.recordedByLabel,
       placeLabelSnapshot: row.placeLabelSnapshot,
       status: row.status,
-      corrections: row.corrections.map((correction) => ({
+      corrections: (row.corrections ?? []).map((correction) => ({
         previousValue: previousValueLabel(correction.previousValuesJson),
         reason: correction.reason,
         actorLabel: correction.correctedByLabel,
@@ -165,21 +159,32 @@ export async function loadAuditOperationalRecords(
 function projectScalarRecordResponses(
   snapshotJson: Prisma.JsonValue | null,
   values: readonly OperationalEvidenceFieldValue[],
-): NonNullable<AuditRecordFact["scalarResponses"]> {
+): {
+  primary: OperationalEvidenceFieldValue | undefined;
+  responses: NonNullable<AuditRecordFact["scalarResponses"]>;
+} {
   const snapshot = parseLogSubmissionSnapshot(snapshotJson);
   const fields = new Map(snapshot?.catalog.fields.map((field) => [field.fieldKey, field]));
-  return values
+  const scalars = values
     .filter((value) => !value.groupKey)
     .sort((a, b) =>
       (fields.get(a.fieldKey)?.displaySequence ?? Number.MAX_SAFE_INTEGER) -
-      (fields.get(b.fieldKey)?.displaySequence ?? Number.MAX_SAFE_INTEGER),
-    )
-    .map((value) => ({
+      (fields.get(b.fieldKey)?.displaySequence ?? Number.MAX_SAFE_INTEGER) ||
+      a.fieldKey.localeCompare(b.fieldKey),
+    );
+  // A result flag can sort ahead of the actual reading. Use the first saved
+  // measurement in form order for the audit value, retaining all answers.
+  const primary = scalars.find((value) => value.valueNumber != null) ??
+    scalars.find((value) => serializeEvidenceFieldForCsv(value) !== "") ?? scalars[0];
+  return {
+    primary,
+    responses: scalars.map((value) => ({
       column: value.label,
       value: serializeEvidenceFieldForCsv(value),
       unit: fields.get(value.fieldKey)?.unitLabel ?? "",
       outOfStandard: value.outOfStandard,
-    }));
+    })),
+  };
 }
 
 function projectRepeatResponses(
@@ -309,6 +314,7 @@ function inspectionExport(
     percentage: score.percentage,
     outcome: score.outcome,
     criticalFailureCount: score.criticalFailures.length,
+    exceptionCount: score.exceptions.length,
     questions,
     sectionScores: score.sectionScores,
   };
@@ -339,4 +345,25 @@ function previousValueLabel(value: Prisma.JsonValue): string | null {
     return field.valueSelections.filter((item): item is string => typeof item === "string").join(", ");
   }
   return null;
+}
+
+/** One authorized, unfiltered department result for the report. Apply the
+ * definition and room only when choosing detail rows for the reader. */
+export async function loadDepartmentReportRecords(
+  client: Db,
+  input: {
+    facilityId: string;
+    departmentId: string;
+    fromDateKey: string;
+    toDateKey: string;
+    now: Date;
+  },
+): Promise<AuditRecordResult | null> {
+  try {
+    return await loadAuditOperationalRecords(client, input);
+  } catch (error) {
+    // Propagate framework control flow. A data outage leaves other report domains intact.
+    if (error && typeof error === "object" && "digest" in error) throw error;
+    return null;
+  }
 }

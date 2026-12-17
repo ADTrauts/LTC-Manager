@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
 import { daypartWindowsForCadence } from "@/lib/logs-architecture/timing";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
@@ -642,6 +643,111 @@ test("an unvisited day reconstructs Key Points from the published group", () => 
   );
 });
 
+test("two departments that share a room and catalog stay separate in either order", () => {
+  const window = [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 10 }];
+  const dietary = coolerAttachment({
+    id: "att-dietary",
+    stableKey: "cooler-dietary",
+    departmentId: "dietary",
+    dailyWindows: window,
+  });
+  const evs = coolerAttachment({
+    id: "att-evs",
+    stableKey: "cooler-evs",
+    departmentId: "evs",
+    dailyWindows: window,
+  });
+  const savedKey = composeOperationalReviewDay(
+    facts({ departmentId: null, departmentIds: ["dietary", "evs"], attachmentSegments: [dietary] }),
+  ).evidence.occurrences[0]!.requirementKey;
+  const saved = evidence({
+    id: "rec-dietary",
+    requirementKey: savedKey,
+    logRequirementKey: savedKey,
+    departmentId: "dietary",
+    logAttachmentId: "att-dietary",
+    attachmentStableKey: "cooler-dietary",
+  });
+  for (const attachmentSegments of [
+    [dietary, evs],
+    [evs, dietary],
+  ]) {
+    const states = composeOperationalReviewDay(
+      facts({
+        departmentId: null,
+        departmentIds: ["dietary", "evs"],
+        attachmentSegments,
+        evidenceRecords: [saved],
+      }),
+    ).evidence.occurrences.map((row) => [row.attachmentStableKey, row.state]);
+    assert.deepEqual(states.sort(), [
+      ["cooler-dietary", "completed"],
+      ["cooler-evs", "not_complete"],
+    ]);
+  }
+});
+
+test("shared cycle names keep each department's window", () => {
+  const cycleFor = (departmentId: string, startLocal: string, endLocal: string) => ({
+    stableKey: "lunch",
+    label: "Lunch",
+    startLocal,
+    endLocal,
+    overnight: false,
+    startsAt: new Date("2026-09-01T15:00:00.000Z"),
+    endsAt: new Date("2026-09-01T16:00:00.000Z"),
+    departmentId,
+  });
+  const attachment = (departmentId: string) =>
+    coolerAttachment({
+      id: `att-${departmentId}`,
+      stableKey: `cooler-${departmentId}`,
+      departmentId,
+      timingMode: "OPERATIONAL_CYCLE",
+      dailyWindows: [],
+      cycleSelections: [{ cycleStableKey: "lunch", displaySequence: 10 }],
+    });
+  const model = composeOperationalReviewDay(
+    facts({
+      departmentId: null,
+      departmentIds: ["dietary", "evs"],
+      attachmentSegments: [attachment("dietary"), attachment("evs")],
+      publishedCyclesForLogs: [
+        cycleFor("dietary", "11:00", "12:00"),
+        cycleFor("evs", "14:00", "15:00"),
+      ],
+    }),
+  );
+  assert.deepEqual(
+    model.evidence.occurrences
+      .map((row) => [row.attachmentStableKey, row.windowStartLocal, row.windowEndLocal, row.state])
+      .sort(),
+    [
+      ["cooler-dietary", "11:00", "12:00", "not_complete"],
+      ["cooler-evs", "14:00", "15:00", "not_complete"],
+    ],
+  );
+});
+
+test("an empty day stays empty and an overlap stays unavailable", () => {
+  const empty = composeOperationalReviewDay(facts({ attachmentSegments: [] }));
+  assert.equal(empty.evidence.availability.status, "evaluated");
+  assert.equal(empty.evidence.occurrences.length, 0);
+
+  const first = coolerAttachment({ id: "att-a", stableKey: "cooler-a" });
+  const overlap = coolerAttachment({
+    id: "att-b",
+    stableKey: "cooler-b",
+    effectiveFrom: new Date("2026-09-01T00:00:00.000Z"),
+  });
+  const unavailable = composeOperationalReviewDay(
+    facts({ attachmentSegments: [first, overlap] }),
+  );
+  assert.equal(unavailable.evidence.availability.status, "unavailable");
+  assert.equal(unavailable.evidence.occurrences.every((row) => row.state === "unavailable"), true);
+  assert.equal(unavailable.evidence.occurrences.some((row) => row.state === "not_complete"), false);
+});
+
 test("milestone expected stays distinct from actual", () => {
   const model = composeOperationalReviewDay(
     facts({
@@ -662,3 +768,97 @@ test("milestone expected stays distinct from actual", () => {
   assert.equal(ready?.actualOccurredAt, "2026-09-01T11:10:00.000Z");
   assert.equal(ready?.actualRecordedAt, "2026-09-01T11:12:00.000Z");
 });
+
+test("a failed evidence source does not invent misses", () => {
+  const model = composeOperationalReviewDay(
+    facts({
+      recordsSourceUnavailable: true,
+      attachmentSegments: [coolerAttachment()],
+    }),
+  );
+  assert.equal(model.evidence.availability.status, "unavailable");
+  assert.equal(model.evidence.availability.reason, "records_source_unavailable");
+  assert.equal(model.evidence.occurrences.length, 0);
+});
+
+test("duplicate display windows count one occurrence", () => {
+  const attachment = coolerAttachment({
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 },
+      { label: "Duplicate", startLocal: "11:00", endLocal: "12:00", displaySequence: 2 },
+    ],
+  });
+  const open = composeOperationalReviewDay(facts({ attachmentSegments: [attachment] }));
+  assert.equal(open.evidence.occurrences.length, 1);
+});
+
+test("a selected inactive room still counts its historical miss", () => {
+  const attachment = coolerAttachment({
+    spaceId: "space-retired",
+    dailyWindows: [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 1 }],
+  });
+  const model = composeOperationalReviewDay(
+    facts({
+      attachmentSegments: [attachment],
+      spaces: [],
+    }),
+  );
+  const presented = presentOperationalReviewDay(
+    { ...model, locations: [] },
+    { spaceId: "space-retired", todayKey: "2026-09-15" },
+  );
+  assert.equal(presented.summaryItems.find((item) => item.id === "evidence-missed")?.count, 1);
+});
+
+test("the summary uses the supplied audit result instead of a later clock", () => {
+  const shared: AuditRecordResult = {
+    fromDateKey: "2026-12-14",
+    toDateKey: "2026-12-14",
+    legacyDates: [],
+    slots: [sharedSlot("DUE")],
+  };
+  const later = facts({
+    serviceDate: "2026-12-14",
+    todayKey: "2026-12-14",
+    now: new Date("2026-12-14T17:01:00.000Z"),
+    attachmentSegments: [coolerAttachment()],
+  });
+  const due = composeOperationalReviewDay(later, shared);
+  assert.deepEqual(due.evidence.occurrences.map((row) => row.state), ["due"]);
+  const waived = composeOperationalReviewDay(later, {
+    ...shared,
+    slots: [sharedSlot("WAIVED")],
+  });
+  assert.deepEqual(waived.evidence.occurrences.map((row) => row.state), ["waived"]);
+});
+
+function sharedSlot(slotState: AuditRecordSlot["slotState"]): AuditRecordSlot {
+  return {
+    serviceDate: "2026-12-14",
+    departmentId: "d1",
+    catalogStableKey: "cooler_temperature",
+    catalogVersion: 1,
+    definitionLabel: "Cooler",
+    recordForm: "Reading",
+    requirementSegmentId: "att-2C",
+    attachmentStableKey: "cooler-2C",
+    spaceId: "space-1",
+    assetId: null,
+    unitId: null,
+    cycleStableKey: null,
+    windowStartLocal: "11:00",
+    windowEndLocal: "12:00",
+    requirementKey: "room-key",
+    slotState,
+    placeLabel: "Front Park",
+    placeLabelCertainty: "CURRENT_LABEL",
+    record: null,
+    followUps: [],
+    corrections: [],
+    waiver: slotState === "WAIVED"
+      ? { reason: "Approved", actorLabel: "Manager", recordedAt: "2026-12-14T17:00:00.000Z" }
+      : null,
+    waiverAllowed: slotState !== "UNAVAILABLE",
+    source: "CANONICAL_RECORD",
+  };
+}

@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { AuditRecordSlot } from "@/lib/audit/audit-records";
+import { recordExportSearchParams, type AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { EmptyState, PageHeader } from "@/components/design-system";
 import type { OperationalReviewRangePresentation } from "@/lib/operational-review/present-operational-review-range";
@@ -83,11 +83,12 @@ export function CanonicalRangeReview({
           departmentId={departmentId}
           exportHref={
             definition
-              ? `/reports/export?${new URLSearchParams({
+              ? `/reports/export?${recordExportSearchParams({
                   departmentId,
                   definition,
                   from: start,
                   to: end,
+                  spaceId,
                 }).toString()}`
               : null
           }

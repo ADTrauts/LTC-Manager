@@ -2,6 +2,7 @@
  * Shared row → Review fact mappers. Used by day and range loaders.
  */
 
+import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
 
 import { toServiceDateKey } from "@/lib/operational-time";
@@ -121,6 +122,7 @@ export function mapReviewEvidenceRecords(
     operationalDate: Date;
     templateVersion: number;
     outOfStandard: boolean;
+    departmentId?: string | null;
     logAttachmentId: string | null;
     attachmentStableKey: string | null;
     catalogDefinition: { stableKey: string } | null;
@@ -128,11 +130,32 @@ export function mapReviewEvidenceRecords(
     unitId: string | null;
     occurredAt: Date;
     recordedAt: Date;
-    values: Array<{ valueNumber: number | null; fieldKey: string }>;
+    templateSnapshotJson?: unknown;
+    values: Array<{
+      valueNumber: number | null;
+      fieldKey: string;
+      valueText?: string | null;
+      valueBoolean?: boolean | null;
+      valueSelections?: string[];
+      outOfStandard?: boolean;
+    }>;
   }>,
 ): ReviewEvidenceRecordFact[] {
   return evidence.map((row) => {
     const numeric = row.values.find((value) => value.valueNumber != null);
+    const score = row.templateSnapshotJson
+      ? scoreInspectionSnapshotJson({
+          templateSnapshotJson: row.templateSnapshotJson,
+          values: row.values.map((value) => ({
+            fieldKey: value.fieldKey,
+            valueNumber: value.valueNumber,
+            valueText: value.valueText ?? null,
+            valueBoolean: value.valueBoolean ?? null,
+            valueSelections: value.valueSelections ?? [],
+            outOfStandard: value.outOfStandard === true,
+          })),
+        })
+      : null;
     return {
       id: row.id,
       requirementKey: row.requirementKey,
@@ -143,6 +166,7 @@ export function mapReviewEvidenceRecords(
       valueNumber: numeric?.valueNumber ?? null,
       unitLabel: null,
       outOfStandard: row.outOfStandard,
+      departmentId: row.departmentId ?? null,
       logAttachmentId: row.logAttachmentId,
       attachmentStableKey: row.attachmentStableKey,
       catalogStableKey: row.catalogDefinition?.stableKey ?? null,
@@ -150,6 +174,14 @@ export function mapReviewEvidenceRecords(
       unitId: row.unitId,
       occurredAt: row.occurredAt,
       recordedAt: row.recordedAt,
+      inspection: score
+        ? {
+            percentage: score.percentage,
+            outcome: score.outcome,
+            criticalFailureCount: score.criticalFailures.length,
+            exceptionCount: score.exceptions.length,
+          }
+        : null,
     };
   });
 }

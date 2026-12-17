@@ -1,3 +1,5 @@
+import { loadDepartmentReportRecords } from "@/lib/audit/load-audit-records";
+import type { AuditRecordSlot } from "@/lib/audit/audit-records";
 /**
  * Public range Review loader. Validates, batch-loads facts, composes each day, then aggregates.
  */
@@ -28,14 +30,16 @@ export async function loadOperationalReviewRange(input: {
   departmentId?: string | null;
   now?: Date;
   omitFacilityWideFacts?: boolean;
+  includeRecordAudit?: boolean;
 }): Promise<
-  | { ok: true; model: OperationalReviewRangeViewModel }
+  | { ok: true; model: OperationalReviewRangeViewModel; auditSlots?: AuditRecordSlot[] | null }
   | { ok: false; validation: Extract<ReviewRangeValidation, { ok: false }>; todayKey: string }
 > {
+  const now = input.now ?? new Date();
   const timezone = resolveFacilityTimezone(
     await loadFacilityTimezone(input.client as PrismaClient, input.facilityId),
   );
-  const todayKey = toServiceDateKey(getFacilityServiceDate(timezone, input.now ?? new Date()));
+  const todayKey = toServiceDateKey(getFacilityServiceDate(timezone, now));
   const startRaw = input.startServiceDate?.trim() ?? "";
   const endRaw = input.endServiceDate?.trim() ?? "";
   if (
@@ -61,27 +65,48 @@ export async function loadOperationalReviewRange(input: {
     return { ok: false, validation, todayKey };
   }
 
-  const { factsByDate } = await loadOperationalReviewRangeFacts({
-    client: input.client,
-    facilityId: input.facilityId,
-    startServiceDate: validation.start,
-    endServiceDate: validation.end,
-    keys: validation.keys,
-    departmentId: input.departmentId,
-    now: input.now,
-    omitFacilityWideFacts: input.omitFacilityWideFacts,
-  });
+  // The internal department report needs all Record definitions for its summary.
+  // The partner and facility views retain their own established read scope.
+  const auditDepartment = input.includeRecordAudit && !input.omitFacilityWideFacts
+    ? input.departmentId
+    : null;
+  const [{ factsByDate }, audit] = await Promise.all([
+    loadOperationalReviewRangeFacts({
+      client: input.client,
+      facilityId: input.facilityId,
+      startServiceDate: validation.start,
+      endServiceDate: validation.end,
+      keys: validation.keys,
+      departmentId: input.departmentId,
+      now,
+      omitFacilityWideFacts: input.omitFacilityWideFacts,
+      recordsProvided: Boolean(auditDepartment),
+    }),
+    auditDepartment
+      ? loadDepartmentReportRecords(input.client, {
+          facilityId: input.facilityId,
+          departmentId: auditDepartment,
+          fromDateKey: validation.start,
+          toDateKey: validation.end,
+          now,
+        })
+      : undefined,
+  ]);
 
   const days = validation.keys.map((serviceDate) => {
     const facts = factsByDate.get(serviceDate);
     if (!facts) {
       throw new Error(`Missing Review facts for ${serviceDate}.`);
     }
-    return composeOperationalReviewDay(facts);
+    return composeOperationalReviewDay(
+      facts,
+      audit ? { ...audit, slots: audit.slots.filter((slot) => slot.serviceDate === serviceDate) } : audit,
+    );
   });
 
   return {
     ok: true,
+    auditSlots: audit?.slots ?? null,
     model: composeOperationalReviewRange({
       days,
       startServiceDate: validation.start,

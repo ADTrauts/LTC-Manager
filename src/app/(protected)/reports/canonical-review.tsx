@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { AuditRecordSlot } from "@/lib/audit/audit-records";
+import { recordExportSearchParams, type AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { EmptyState, PageHeader } from "@/components/design-system";
 import {
@@ -163,11 +163,12 @@ export function CanonicalReview({
           departmentId={departmentId}
           exportHref={
             definition
-              ? `/reports/export?${new URLSearchParams({
+              ? `/reports/export?${recordExportSearchParams({
                   departmentId,
                   definition,
                   from: presentation.serviceDate,
                   to: presentation.serviceDate,
+                  spaceId,
                 }).toString()}`
               : null
           }
@@ -278,8 +279,12 @@ export function CanonicalReview({
         {presentation.evidence.attention.length > 0 ? (
           <EvidenceTable rows={presentation.evidence.attention} caption="Records requiring attention" />
         ) : presentation.evidence.availability.status === "evaluated" &&
-          presentation.evidence.completed.length === 0 ? (
+          presentation.evidence.completed.length === 0 &&
+          presentation.evidence.scheduled.length === 0 ? (
           <ReviewMuted>No record expectations for this service day.</ReviewMuted>
+        ) : null}
+        {presentation.evidence.scheduled.length > 0 ? (
+          <EvidenceTable rows={presentation.evidence.scheduled} caption="Scheduled records" />
         ) : null}
         {presentation.evidence.completed.length > 0 ? (
           <details className={presentation.evidence.attention.length > 0 ? "mt-4" : undefined}>

@@ -3,12 +3,13 @@
  * It is not stored.
  */
 
-import type { AuditRecordSlot } from "@/lib/audit/audit-records";
+import type { AuditRecordSlot, AuditSlotState } from "@/lib/audit/audit-records";
 import {
   formatOccurrenceSummaryLine,
   occurrenceContributesInspectionScore,
   operationalOccurrenceLabel,
   summarizeOperationalOccurrences,
+  type OperationalOccurrenceState,
 } from "@/lib/operational-occurrence/classify-operational-requirement";
 
 import type {
@@ -78,6 +79,25 @@ function responseRows(slot: AuditRecordSlot): ComplianceResponseRow[] {
   ];
 }
 
+function countedOccurrenceState(state: AuditSlotState): OperationalOccurrenceState | null {
+  return state === "UNAVAILABLE" ? null : state;
+}
+
+function countedOccurrenceStates(states: readonly AuditSlotState[]): OperationalOccurrenceState[] {
+  return states.flatMap((state) => {
+    const counted = countedOccurrenceState(state);
+    return counted ? [counted] : [];
+  });
+}
+
+function recordStatusLabel(state: AuditSlotState): string {
+  return state === "UNAVAILABLE" ? "Unavailable" : operationalOccurrenceLabel(state);
+}
+
+function recordContributesInspectionScore(state: AuditSlotState): boolean {
+  return state !== "UNAVAILABLE" && occurrenceContributesInspectionScore(state);
+}
+
 export function composeComplianceReport(input: {
   metadata: ComplianceReportMetadata;
   slots: readonly AuditRecordSlot[];
@@ -89,11 +109,12 @@ export function composeComplianceReport(input: {
       ? input.issuesByRecordId
       : new Map(Object.entries(input.issuesByRecordId ?? {}));
   const records = input.slots.map((slot) => {
-    const one = summarizeOperationalOccurrences([slot.slotState]);
+    const counted = countedOccurrenceState(slot.slotState);
+    const one = summarizeOperationalOccurrences(counted ? [counted] : []);
     return {
       slot,
       recordId: slot.record?.id ?? null,
-      statusLabel: operationalOccurrenceLabel(slot.slotState),
+      statusLabel: recordStatusLabel(slot.slotState),
       countedAsScheduled: one.expected === 1,
       countedAsCompleted: one.completed === 1,
       countedAsMissed: one.missed === 1,
@@ -101,10 +122,10 @@ export function composeComplianceReport(input: {
       issueLabel: slot.record ? (issues.get(slot.record.id) ?? null) : null,
     };
   });
-  const occurrenceSummary = summarizeOperationalOccurrences(records.map((row) => row.slot.slotState));
+  const occurrenceSummary = summarizeOperationalOccurrences(countedOccurrenceStates(records.map((row) => row.slot.slotState)));
   const scored = records.filter(
     (row) =>
-      occurrenceContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.percentage != null,
+      recordContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.percentage != null,
   );
   const averageInspectionScore =
     scored.length === 0
@@ -149,11 +170,11 @@ export function composeComplianceReport(input: {
       averageInspectionScore,
       failedInspections: records.filter(
         (row) =>
-          occurrenceContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.outcome === "FAIL",
+          recordContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.outcome === "FAIL",
       ).length,
       criticalFailures: records.reduce(
         (sum, row) =>
-          occurrenceContributesInspectionScore(row.slot.slotState)
+          recordContributesInspectionScore(row.slot.slotState)
             ? sum + (row.slot.inspection?.criticalFailureCount ?? 0)
             : sum,
         0,
@@ -161,10 +182,10 @@ export function composeComplianceReport(input: {
     },
     templateLines: [...byTemplate.entries()]
       .map(([templateKey, group]) => {
-        const summary = summarizeOperationalOccurrences(group.states.map((row) => row.slot.slotState));
+        const summary = summarizeOperationalOccurrences(countedOccurrenceStates(group.states.map((row) => row.slot.slotState)));
         const scoredRows = group.states.filter(
           (row) =>
-            occurrenceContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.percentage != null,
+            recordContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.percentage != null,
         );
         return {
           templateKey,
@@ -186,11 +207,11 @@ export function composeComplianceReport(input: {
                 ) / 10,
           failedInspections: group.states.filter(
             (row) =>
-              occurrenceContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.outcome === "FAIL",
+              recordContributesInspectionScore(row.slot.slotState) && row.slot.inspection?.outcome === "FAIL",
           ).length,
           criticalFailures: group.states.reduce(
             (sum, row) =>
-              occurrenceContributesInspectionScore(row.slot.slotState)
+              recordContributesInspectionScore(row.slot.slotState)
                 ? sum + (row.slot.inspection?.criticalFailureCount ?? 0)
                 : sum,
             0,

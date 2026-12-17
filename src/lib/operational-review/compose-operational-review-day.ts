@@ -8,6 +8,7 @@ import {
   projectLogExpectationHistory,
   type LogExpectationHistorySlot,
 } from "@/lib/canonical-logs/expectation-history";
+import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
 import { canonicalTimingOwnsMoment } from "@/lib/dietary/meal-timing";
 import type { LogAttachmentForResolve } from "@/lib/canonical-logs/resolve-log-requirements";
 import {
@@ -81,8 +82,41 @@ function spaceIdsForAttachment(segment: LogAttachmentForResolve): string[] {
   return [];
 }
 
+/** A saved reading whose schedule is uncertain is evidence, never a missed slot. */
+function reviewOccurrence(slot: AuditRecordSlot): ReviewEvidenceOccurrence {
+  const score = slot.inspection;
+  const outcome = score?.outcome;
+  return {
+    spaceId: slot.spaceId,
+    parentUnitId: slot.unitId,
+    departmentId: slot.departmentId,
+    requirementKey: slot.requirementKey,
+    attachmentId: slot.requirementSegmentId,
+    attachmentStableKey: slot.attachmentStableKey,
+    catalogStableKey: slot.catalogStableKey,
+    catalogVersion: slot.record?.templateVersion ?? slot.catalogVersion,
+    slotLabel: slot.slotLabel ?? slot.definitionLabel,
+    cycleStableKey: slot.cycleStableKey,
+    windowStartLocal: slot.windowStartLocal,
+    windowEndLocal: slot.windowEndLocal,
+    expected: true,
+    state: slot.slotState === "UNAVAILABLE" ? "unavailable" : mapEvidenceState(slot.slotState),
+    recordId: slot.record?.id ?? null,
+    occurredAt: slot.record?.occurredAt ?? null,
+    recordedAt: slot.record?.recordedAt ?? null,
+    operationalDateKey: slot.serviceDate,
+    inspection: score ? {
+      percentage: score.percentage,
+      outcome: outcome === "PASS" || outcome === "PASS_WITH_EXCEPTIONS" || outcome === "FAIL" ? outcome : null,
+      criticalFailureCount: score.criticalFailureCount,
+      exceptionCount: score.exceptionCount ?? 0,
+    } : null,
+  };
+}
+
 export function composeOperationalReviewDay(
   facts: OperationalReviewDayFacts,
+  audit?: AuditRecordResult | null,
 ): OperationalReviewDayViewModel {
   const locations: ReviewLocationEntry[] = facts.spaces.map((space) => {
     return {
@@ -94,13 +128,15 @@ export function composeOperationalReviewDay(
     };
   });
 
-  const lineages = groupAttachmentLineages(facts.attachmentSegments);
-  const occurrences: ReviewEvidenceOccurrence[] = [];
-  let anyReliableEvidence = false;
-  let anyUnreliableEvidence = false;
-  const anyHarborSegment = facts.attachmentSegments.length > 0;
+  const lineages = groupAttachmentLineages(audit === undefined ? facts.attachmentSegments : []);
+  const occurrences = audit?.slots.map(reviewOccurrence) ?? [];
+  let anyReliableEvidence = occurrences.some((row) => row.state !== "unavailable");
+  let anyUnreliableEvidence = occurrences.some((row) => row.state === "unavailable");
+  const anyHarborSegment = audit ? audit.slots.length > 0 : facts.attachmentSegments.length > 0;
 
+  const seenRequirementKeys = new Set<string>();
   for (const lineageSegments of lineages.values()) {
+    if (facts.recordsSourceUnavailable) break;
     const reliability = attachmentHistoryReliability({
       segments: lineageSegments,
       lineageSegments,
@@ -114,6 +150,7 @@ export function composeOperationalReviewDay(
       occurrences.push({
         spaceId: covering.spaceId,
         parentUnitId: covering.unitId,
+        departmentId: covering.departmentId,
         requirementKey: `${covering.stableKey}:unavailable`,
         attachmentId: covering.id,
         attachmentStableKey: covering.stableKey,
@@ -143,11 +180,16 @@ export function composeOperationalReviewDay(
         ...historical,
         status: "ACTIVE",
       };
-      const submissions = facts.evidenceRecords.filter(
-        (row) =>
+      const submissions = facts.evidenceRecords.filter((row) => {
+        if (row.departmentId && row.departmentId !== historical.departmentId) return false;
+        return (
           row.logAttachmentId === historical.id ||
           row.attachmentStableKey === historical.stableKey ||
-          (spaceId && row.spaceId === spaceId && row.catalogStableKey === historical.catalogStableKey),
+          (spaceId && row.spaceId === spaceId && row.catalogStableKey === historical.catalogStableKey)
+        );
+      });
+      const publishedCycles = facts.publishedCyclesForLogs.filter(
+        (cycle) => !cycle.departmentId || cycle.departmentId === historical.departmentId,
       );
       const [day] = projectLogExpectationHistory({
         segments: [segment],
@@ -156,7 +198,7 @@ export function composeOperationalReviewDay(
         todayKey: facts.todayKey,
         now: facts.now,
         facilityTimezone: facts.timezone,
-        publishedCycles: facts.publishedCyclesForLogs,
+        publishedCycles,
         submissions,
         waivers: (facts.waivers ?? [])
           .filter((waiver) => waiver.operationalDateKey === facts.serviceDate)
@@ -167,10 +209,13 @@ export function composeOperationalReviewDay(
       });
       if (!day) continue;
       for (const slot of day.slots) {
+        if (seenRequirementKeys.has(slot.requirementKey)) continue;
+        seenRequirementKeys.add(slot.requirementKey);
         const record = facts.evidenceRecords.find((row) => row.id === slot.recordId) ?? null;
         occurrences.push({
           spaceId,
           parentUnitId: historical.unitId,
+          departmentId: historical.departmentId,
           requirementKey: slot.requirementKey,
           attachmentId: slot.attachmentId,
           attachmentStableKey: slot.attachmentStableKey,
@@ -193,7 +238,9 @@ export function composeOperationalReviewDay(
   }
 
   let evidenceAvailability: ReviewDomainAvailability = evaluated();
-  if (!anyHarborSegment && facts.legacySubmissionPresent) {
+  if (audit === null || facts.recordsSourceUnavailable) {
+    evidenceAvailability = unavailable("records_source_unavailable");
+  } else if (!anyHarborSegment && facts.legacySubmissionPresent) {
     evidenceAvailability = unavailable("legacy_only_date");
   } else if (!anyReliableEvidence && anyUnreliableEvidence) {
     evidenceAvailability = unavailable("attachment_history_not_reliable");

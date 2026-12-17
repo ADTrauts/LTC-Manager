@@ -1,3 +1,4 @@
+import { scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadAuditOperationalRecords } from "@/lib/audit/load-audit-records";
 import { complianceReportAccessDecision } from "@/lib/compliance-report/authorize-compliance-report";
 import { complianceReportDayCount, composeComplianceReport } from "@/lib/compliance-report/compose-compliance-report";
@@ -24,6 +25,7 @@ export async function GET(request: Request): Promise<Response> {
   const definition = url.searchParams.get("definition")?.trim() ?? "";
   const from = url.searchParams.get("from")?.trim() ?? "";
   const to = url.searchParams.get("to")?.trim() ?? "";
+  const spaceId = url.searchParams.get("spaceId")?.trim() ?? "";
   const format = (url.searchParams.get("format")?.trim() || "csv") as ComplianceReportFormat;
   const mode = (url.searchParams.get("mode")?.trim() || "slots") as ComplianceCsvMode;
   if (!definition || !from || !to || (format !== "pdf" && format !== "xlsx" && format !== "csv")) {
@@ -75,7 +77,16 @@ export async function GET(request: Request): Promise<Response> {
       }),
     ),
   );
-  const slots = loaded.flatMap((result) => result.slots);
+  const slots = scopeAuditSlots(
+    loaded.flatMap((result) => result.slots),
+    spaceId || null,
+  );
+  if (format === "csv" && mode === "responses" && slots.some((row) => row.slotState === "UNAVAILABLE")) {
+    return new Response("Record history is incomplete. Use CSV records to review saved evidence and unavailable schedules.", {
+      status: 409,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
   const recordIds = slots.map((slot) => slot.record?.id).filter((id): id is string => Boolean(id));
   const [attachmentRows, issueRows] = await Promise.all([
     recordIds.length === 0
@@ -105,7 +116,9 @@ export async function GET(request: Request): Promise<Response> {
       generatedAt: new Date().toISOString(),
       generatedBy: session.name || "Signed-in user",
       timezone,
-      filters: ["All locations"],
+      filters: spaceId
+        ? [slots.find((slot) => slot.placeLabel)?.placeLabel ?? "Selected location"]
+        : ["All locations"],
     },
     slots,
     attachments: attachmentRows.map((row) => ({

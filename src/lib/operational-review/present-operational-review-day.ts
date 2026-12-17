@@ -144,6 +144,7 @@ export type OperationalReviewDayPresentation = {
     availability: ReviewDomainAvailability;
     unavailableMessage: string | null;
     attention: PresentedEvidenceRow[];
+    scheduled: PresentedEvidenceRow[];
     completed: PresentedEvidenceRow[];
   };
   coverage: {
@@ -179,6 +180,8 @@ export function unavailableExplanation(reason: ReviewUnavailableReason | null): 
   switch (reason) {
     case "key_point_history_unavailable":
       return "Key Point history is unavailable. Service totals are incomplete.";
+    case "records_source_unavailable":
+      return "Record evidence is unavailable.";
     case "legacy_only_date":
       return "Historical expectation unavailable for this date.";
     case "unsupported_work_history":
@@ -408,6 +411,23 @@ export function milestoneInRoom(row: ReviewMilestoneItem, locations: readonly Re
   return locations.some((location) => location.spaceId === row.spaceId);
 }
 
+/** Only an attachment-specific gap can be ruled out by selecting another room. */
+export function evidenceForReviewSpace(
+  evidence: OperationalReviewDayViewModel["evidence"],
+  spaceId: string | null,
+): OperationalReviewDayViewModel["evidence"] {
+  if (!spaceId) return evidence;
+  const occurrences = evidence.occurrences.filter((row) => row.spaceId === spaceId);
+  if (
+    evidence.availability.reason === "attachment_history_not_reliable" &&
+    evidence.occurrences.some((row) => row.state === "unavailable") &&
+    !occurrences.some((row) => row.state === "unavailable")
+  ) {
+    return { occurrences, availability: { status: "evaluated", reason: null } };
+  }
+  return { occurrences, availability: evidence.availability };
+}
+
 export function presentOperationalReviewDay(
   model: OperationalReviewDayViewModel,
   options?: { spaceId?: string | null; todayKey?: string | null },
@@ -417,11 +437,10 @@ export function presentOperationalReviewDay(
     ? model.locations.filter((row) => row.spaceId === spaceId)
     : [...model.locations].sort((a, b) => compareLabel(a.displayLabel, b.displayLabel));
 
-  const locationIds = new Set(locations.map((row) => row.spaceId));
-  const matchesSpace = (id: string | null) => !spaceId || (id != null && locationIds.has(id));
+  const matchesSpace = (id: string | null) => !spaceId || id === spaceId;
 
-  const evidenceRows = model.evidence.occurrences
-    .filter((row) => matchesSpace(row.spaceId))
+  const evidence = evidenceForReviewSpace(model.evidence, spaceId);
+  const evidenceRows = evidence.occurrences
     .map((row) => presentEvidence(row, model.locations, model.timezone))
     .sort((a, b) => {
       if (a.attention !== b.attention) return a.attention ? -1 : 1;
@@ -554,6 +573,22 @@ export function presentOperationalReviewDay(
       label: `${missed} evidence item${missed === 1 ? "" : "s"} missed`,
     });
   }
+  if (daySummary.overdue > 0) {
+    summaryItems.push({
+      id: "evidence-overdue",
+      name: "Evidence overdue",
+      count: daySummary.overdue,
+      label: `${daySummary.overdue} evidence item${daySummary.overdue === 1 ? "" : "s"} overdue`,
+    });
+  }
+  if (daySummary.needsReview > 0) {
+    summaryItems.push({
+      id: "evidence-review",
+      name: "Evidence needs review",
+      count: daySummary.needsReview,
+      label: `${daySummary.needsReview} evidence item${daySummary.needsReview === 1 ? "" : "s"} need review`,
+    });
+  }
   if (corrective > 0) {
     summaryItems.push({
       id: "evidence-corrective",
@@ -635,7 +670,7 @@ export function presentOperationalReviewDay(
       label: `${domain}: ${unavailableExplanation(availability.reason)}`,
     });
   };
-  pushUnavailable("evidence-domain", "Evidence", model.evidence.availability);
+  pushUnavailable("evidence-domain", "Evidence", evidence.availability);
   pushUnavailable("coverage-domain", "Coverage", model.coverage.availability);
   pushUnavailable("service-domain", "Service", model.milestones.availability);
   pushUnavailable("menu-domain", "Menu", model.menu.availability);
@@ -701,10 +736,13 @@ export function presentOperationalReviewDay(
     unavailableDomains,
     locations: presentedLocations,
     evidence: {
-      availability: model.evidence.availability,
-      unavailableMessage: domainUnavailable(model.evidence.availability),
+      availability: evidence.availability,
+      unavailableMessage: domainUnavailable(evidence.availability),
       attention: evidenceRows.filter((row) => row.attention),
-      completed: evidenceRows.filter((row) => !row.attention),
+      scheduled: evidenceRows.filter((row) => row.state === "upcoming" || row.state === "due"),
+      completed: evidenceRows.filter(
+        (row) => !row.attention && row.state !== "upcoming" && row.state !== "due",
+      ),
     },
     coverage: {
       availability: model.coverage.availability,
