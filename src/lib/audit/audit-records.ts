@@ -255,6 +255,17 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
   const slots: AuditRecordSlot[] = [];
   const canonicalDates = new Set<string>();
   const seenRequirementKeys = new Set<string>();
+  // A recheck can fall on a later service date. Only its direct parent receives
+  // it, within the authorized report interval, even if the schedule is uncertain.
+  const followUpsByParent = new Map<string, AuditRecordFact[]>();
+  for (const row of input.records) {
+    if (!row.followsRecordId) continue;
+    if (row.departmentId != null && row.departmentId !== input.departmentId) continue;
+    if (row.operationalDateKey < input.fromDateKey || row.operationalDateKey > input.toDateKey) continue;
+    const group = followUpsByParent.get(row.followsRecordId) ?? [];
+    group.push(row);
+    followUpsByParent.set(row.followsRecordId, group);
+  }
 
   for (const serviceDate of keys) {
     for (const group of lineages.values()) {
@@ -286,13 +297,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver: null,
             waiverAllowed: false,
-            followUps: record
-              ? input.records.filter((row) =>
-                  row.followsRecordId === record.id &&
-                  row.operationalDateKey === serviceDate &&
-                  (row.departmentId == null || row.departmentId === segment.departmentId),
-                )
-              : [],
+            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
             spaceId: segment.targetKind === "SPACE" ? segment.spaceId : null,
             cycleStableKey: null,
             windowStartLocal: null,
@@ -338,9 +343,6 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             input.waivers.find(
               (row) => row.requirementKey === requirementKey && row.operationalDateKey === serviceDate,
             ) ?? null;
-          const followUps = record
-            ? input.records.filter((row) => row.followsRecordId === record.id)
-            : [];
           const slotState = slotStateFor({
             liveState: bound.productState,
             serviceDate,
@@ -367,7 +369,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver,
             waiverAllowed: waiverBySegment.get(segment.id) === true,
-            followUps,
+            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
             spaceId: target.spaceId,
             slotLabel: bound.cycleLabel?.trim() || bound.cycleStableKey || "",
             cycleStableKey: bound.cycleStableKey,

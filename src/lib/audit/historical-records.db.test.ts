@@ -11,14 +11,15 @@ import test from "node:test";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
+import { auditRecordsToCsv, scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadAuditOperationalRecords } from "@/lib/audit/load-audit-records";
-import { scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadOperationalReviewDay } from "@/lib/operational-review/load-operational-review-day";
 import { loadOperationalReviewRange } from "@/lib/operational-review/load-operational-review-range";
 import { presentOperationalReviewDay } from "@/lib/operational-review/present-operational-review-day";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 
 const DAY = "2026-12-14";
+const NEXT = "2026-12-15";
 const PRIOR = "2026-12-13";
 const NOW = new Date("2026-12-16T17:08:00.000Z");
 const PASSWORD = "Tl02f2RecordsOnly!";
@@ -528,6 +529,235 @@ test(
         );
       }
       assert.deepEqual(await counts(), shared);
+
+      const dishwasher = await db.catalogLogDefinition.create({
+        data: {
+          stableKey: `dishwasher-${suffix}`,
+          name: "Low-Temperature Chemical Dishwasher Log",
+          purposeType: "LOG",
+          status: "PUBLISHED",
+          publishedAt: serviceDate("2026-12-01"),
+          fields: {
+            create: [
+              {
+                fieldKey: "sanitizer_concentration",
+                label: "Sanitizer concentration / temperature",
+                fieldType: "NUMBER",
+                displaySequence: 10,
+                unitLabel: "ppm / °F",
+              },
+              {
+                fieldKey: "result",
+                label: "Result",
+                fieldType: "PASS_NEEDS_ATTENTION",
+                displaySequence: 20,
+                allowedSelections: ["PASS", "NEEDS_ATTENTION"],
+              },
+            ],
+          },
+        },
+        select: { id: true, stableKey: true },
+      });
+      const dishwasherAttachment = await db.logAttachment.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          stableKey: `dishwasher-2c-${suffix}`,
+          catalogDefinitionId: dishwasher.id,
+          catalogStableKey: dishwasher.stableKey,
+          catalogVersion: 1,
+          effectiveFrom: serviceDate("2026-12-01"),
+          targetKind: "SPACE",
+          spaceId: room2C.id,
+          timingMode: "DAILY_WINDOWS",
+          localDisplayLabel: "Dishwasher",
+          dailyWindows: {
+            create: { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 10 },
+          },
+        },
+        select: { id: true, stableKey: true },
+      });
+      const publishedAt = serviceDate("2026-12-01");
+      await db.logAttachment.update({
+        where: { id: dishwasherAttachment.id },
+        data: { createdAt: publishedAt, updatedAt: publishedAt },
+      });
+      const dishwasherSnapshot = {
+        kind: "CANONICAL_LOG",
+        snapshotSchemaVersion: 2,
+        catalog: {
+          id: dishwasher.id,
+          stableKey: dishwasher.stableKey,
+          name: "Low-Temperature Chemical Dishwasher Log",
+          purposeType: "LOG",
+          status: "PUBLISHED",
+          fields: [
+            {
+              fieldKey: "sanitizer_concentration",
+              label: "Sanitizer concentration / temperature",
+              fieldType: "NUMBER",
+              displaySequence: 10,
+              unitLabel: "ppm / °F",
+            },
+            {
+              fieldKey: "result",
+              label: "Result",
+              fieldType: "PASS_NEEDS_ATTENTION",
+              displaySequence: 20,
+            },
+          ],
+        },
+      };
+      const dishwasherPreview = await loadAuditOperationalRecords(db, {
+        facilityId: facility.id,
+        departmentId: dietary.id,
+        fromDateKey: DAY,
+        toDateKey: DAY,
+        catalogStableKey: dishwasher.stableKey,
+        now: NOW,
+      });
+      const dishwasherKey = dishwasherPreview.slots.find((row) => row.spaceId === room2C.id)?.requirementKey;
+      assert.ok(dishwasherKey);
+      const dishwasherParent = await db.operationalEvidenceRecord.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          logAttachmentId: dishwasherAttachment.id,
+          attachmentStableKey: dishwasherAttachment.stableKey,
+          catalogDefinitionId: dishwasher.id,
+          templateStableKey: dishwasher.stableKey,
+          templateVersion: 1,
+          templateName: "Low-Temperature Chemical Dishwasher Log",
+          purposeType: "LOG",
+          requirementKey: dishwasherKey,
+          logRequirementKey: dishwasherKey,
+          operationalDate: serviceDate(DAY),
+          scheduleKind: "FIXED_DAILY_WINDOW",
+          spaceId: room2C.id,
+          placeLabelSnapshot: "2C Front Park",
+          status: "COMPLETED_WITH_CORRECTIVE_ACTION",
+          outOfStandard: true,
+          correctiveActionText: "Adjusted",
+          occurredAt: new Date("2026-12-14T16:57:00.000Z"),
+          recordedAt: new Date("2026-12-14T17:04:00.000Z"),
+          recordedByLabel: "Server 2C",
+          templateSnapshotJson: dishwasherSnapshot,
+          values: {
+            create: [
+              {
+                fieldKey: "result",
+                label: "Result",
+                fieldType: "PASS_NEEDS_ATTENTION",
+                valueText: "NEEDS_ATTENTION",
+                outOfStandard: true,
+              },
+              {
+                fieldKey: "sanitizer_concentration",
+                label: "Sanitizer concentration / temperature",
+                fieldType: "NUMBER",
+                valueNumber: 32,
+                outOfStandard: true,
+              },
+            ],
+          },
+        },
+        select: { id: true },
+      });
+      await db.operationalEvidenceRecord.create({
+        data: {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          logAttachmentId: dishwasherAttachment.id,
+          attachmentStableKey: dishwasherAttachment.stableKey,
+          catalogDefinitionId: dishwasher.id,
+          templateStableKey: dishwasher.stableKey,
+          templateVersion: 1,
+          templateName: "Low-Temperature Chemical Dishwasher Log",
+          purposeType: "LOG",
+          requirementKey: `followup|${dishwasherParent.id}|recheck`,
+          logRequirementKey: null,
+          followsRecordId: dishwasherParent.id,
+          operationalDate: serviceDate(NEXT),
+          scheduleKind: "FIXED_DAILY_WINDOW",
+          spaceId: room2C.id,
+          placeLabelSnapshot: "2C Front Park",
+          occurredAt: new Date("2026-12-15T16:01:00.000Z"),
+          recordedAt: new Date("2026-12-15T16:03:00.000Z"),
+          recordedByLabel: "Server 2C",
+          templateSnapshotJson: dishwasherSnapshot,
+          values: {
+            create: [
+              {
+                fieldKey: "result",
+                label: "Result",
+                fieldType: "PASS_NEEDS_ATTENTION",
+                valueText: "PASS",
+              },
+              {
+                fieldKey: "sanitizer_concentration",
+                label: "Sanitizer concentration / temperature",
+                fieldType: "NUMBER",
+                valueNumber: 87,
+              },
+            ],
+          },
+        },
+      });
+      const withDishwasher = await counts();
+      assert.deepEqual(withDishwasher, { records: 4, attachments: 5, waivers: 1, windows: 5, catalogs: 1 });
+
+      async function readDishwasher(fromDateKey: string, toDateKey: string) {
+        return loadAuditOperationalRecords(db, {
+          facilityId: facility.id,
+          departmentId: dietary.id,
+          fromDateKey,
+          toDateKey,
+          catalogStableKey: dishwasher.stableKey,
+          now: NOW,
+        });
+      }
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        const ranged = await readDishwasher(DAY, NEXT);
+        const original = ranged.slots.find((row) => row.serviceDate === DAY);
+        const nextDay = ranged.slots.find((row) => row.serviceDate === NEXT);
+        assert.equal(original?.slotState, "COMPLETE_WITH_CORRECTIVE_ACTION");
+        assert.equal(original?.record?.valueNumber, 32);
+        assert.equal(original?.record?.correctiveActionText, "Adjusted");
+        assert.deepEqual(original?.followUps.map((row) => row.valueNumber), [87]);
+        assert.deepEqual(original?.scalarResponses?.map((row) => row.value), ["32", "Needs attention"]);
+        assert.equal(nextDay?.slotState, "NOT_COMPLETE");
+        assert.equal(nextDay?.record, null);
+        const csv = auditRecordsToCsv(ranged.slots);
+        assert.equal(csv.includes("32"), true);
+        assert.equal(csv.includes("87"), true);
+        const oneDay = await readDishwasher(DAY, DAY);
+        assert.equal(oneDay.slots[0]?.record?.valueNumber, 32);
+        assert.deepEqual(oneDay.slots[0]?.followUps, []);
+      }
+      assert.deepEqual(await counts(), withDishwasher);
+
+      await db.logAttachment.update({
+        where: { id: dishwasherAttachment.id },
+        data: { updatedAt: new Date("2026-12-15T16:00:00.000Z") },
+      });
+      const uncertain = await readDishwasher(DAY, NEXT);
+      const uncertainOriginal = uncertain.slots.find((row) => row.serviceDate === DAY);
+      const uncertainNext = uncertain.slots.find((row) => row.serviceDate === NEXT);
+      assert.equal(uncertainOriginal?.slotState, "UNAVAILABLE");
+      assert.equal(uncertainOriginal?.record?.valueNumber, 32);
+      assert.deepEqual(uncertainOriginal?.followUps.map((row) => row.valueNumber), [87]);
+      assert.equal(uncertainNext?.slotState, "NOT_COMPLETE");
+      assert.equal(uncertainNext?.record, null);
+      const uncertainCsv = auditRecordsToCsv(uncertain.slots);
+      assert.equal(uncertainCsv.includes("32"), true);
+      assert.equal(uncertainCsv.includes("87"), true);
+      assert.deepEqual(await counts(), withDishwasher);
+      await db.logAttachment.update({
+        where: { id: dishwasherAttachment.id },
+        data: { updatedAt: publishedAt },
+      });
+
       assert.equal(databaseName.startsWith("ltc_"), true);
       if (keepSeed) {
         writeFileSync(
@@ -540,6 +770,7 @@ test(
             room2C: room2C.id,
             room2D: room2D.id,
             catalogStableKey: catalog.stableKey,
+            dishwasherStableKey: dishwasher.stableKey,
           }),
         );
         facilityIds.length = 0;
