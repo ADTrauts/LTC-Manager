@@ -747,3 +747,204 @@ test("a failed range source stays unavailable without inventing an all-clear day
   );
   assert.match(markup, /Coverage unavailable/);
 });
+
+test("a Unit need stays inside the department's responsible rooms", () => {
+  const shared = facts({
+    departmentId: null,
+    departmentIds: ["d", "evs"],
+    spaces: [
+      {
+        spaceId: "2C",
+        displayLabel: "2C",
+        parentUnitId: "north",
+        parentUnitLabel: "North",
+        unitType: "RESIDENT_AREA",
+        responsibleDepartmentIds: ["d"],
+      },
+      {
+        spaceId: "2D",
+        displayLabel: "2D",
+        parentUnitId: "north",
+        parentUnitLabel: "North",
+        unitType: "RESIDENT_AREA",
+        responsibleDepartmentIds: ["evs"],
+      },
+    ],
+    units: [{ id: "north", name: "North", unitType: "RESIDENT_AREA", responsibleDepartmentIds: ["d", "evs"] }],
+    coverageTemplates: [template({
+      id: "t",
+      departmentId: "d",
+      items: [{
+        id: "unit-need",
+        roleKey: "SERVER",
+        roleLabel: "Server",
+        requiredCount: 1,
+        unitId: "north",
+        spaceId: null,
+        applicableOperationalCycleStableKeys: ["lunch"],
+      }],
+    })],
+  });
+  const slots = composeOperationalReviewDay(shared).coverage.slots;
+  assert.deepEqual(slots.map((row) => [row.departmentId, row.spaceId, row.state]), [["d", "2C", "covered"]]);
+
+  const childless = facts({
+    ...shared,
+    spaces: shared.spaces.map((space) => ({ ...space, responsibleDepartmentIds: ["evs"] })),
+    assignments: [assignment({ id: "a", coveredSpaceIds: [] })],
+  });
+  const unitSlots = composeOperationalReviewDay(childless).coverage.slots;
+  assert.deepEqual(unitSlots.map((row) => [row.departmentId, row.spaceId, row.state]), [["d", null, "covered"]]);
+  assert.equal(new Set(unitSlots.map((row) => row.occurrenceKey)).size, unitSlots.length);
+});
+
+test("a room shift does not carry another room's call-off, and an unverified room stays blank", () => {
+  const dayFacts = facts({
+    assignments: [
+      assignment({ id: "a" }),
+      assignment({
+        id: "eve",
+        coveredSpaceIds: ["2D"],
+        startsAt: new Date("2026-12-14T20:00:00.000Z"),
+        endsAt: new Date("2026-12-15T04:00:00.000Z"),
+      }),
+    ],
+    scheduledPresence: [
+      {
+        id: "work",
+        employeeId: "a-person",
+        employeeDisplayName: "Front Server",
+        unitId: null,
+        departmentId: "d",
+        shift: "LUNCH",
+        plannedStart: "07:00",
+        plannedEnd: "15:00",
+      },
+      {
+        id: "eveShift",
+        employeeId: "a-person",
+        employeeDisplayName: "Front Server",
+        unitId: null,
+        departmentId: "d",
+        shift: "DINNER",
+        plannedStart: "15:00",
+        plannedEnd: "23:00",
+      },
+    ],
+    presenceExceptions: [{
+      id: "eveShift",
+      employeeId: "a-person",
+      employeeDisplayName: "Front Server",
+      departmentId: "d",
+      reason: "Sick",
+      oldUnitId: null,
+      newUnitId: "",
+      recordedCallOff: true,
+      plannedStart: "15:00",
+      plannedEnd: "23:00",
+    }],
+  });
+  const model = composeOperationalReviewDay(dayFacts);
+  const room2C = presentOperationalReviewDay(model, { spaceId: "2C", todayKey: "2026-12-16" });
+  assert.deepEqual(room2C.presence.scheduled.map((row) => row.scheduleEntryId), ["work"]);
+  assert.deepEqual(room2C.presence.exceptions, []);
+  const room2D = presentOperationalReviewDay(model, { spaceId: "2D", todayKey: "2026-12-16" });
+  assert.deepEqual(room2D.presence.scheduled.map((row) => row.scheduleEntryId), ["eveShift"]);
+  assert.deepEqual(room2D.presence.exceptions.map((row) => row.overrideId), ["eveShift"]);
+  const hidden = presentOperationalReviewDay(model, { spaceId: "missing", todayKey: "2026-12-16" });
+  assert.deepEqual(hidden.coverage.assignments, []);
+  assert.deepEqual(hidden.presence.scheduled, []);
+  assert.deepEqual(hidden.coverage.observedEpisodes, []);
+});
+
+test("disagreeing period versions stay unavailable in either order", () => {
+  const retired = {
+    ...cycle({ stableKey: "lunch", label: "Old", startLocal: "07:00", endLocal: "08:00" }),
+    id: "old",
+    version: 1,
+    status: "RETIRED" as const,
+    departmentId: "d",
+  };
+  const live = { ...cycle({ stableKey: "lunch", label: "Lunch" }), id: "live", version: 2, departmentId: "d" };
+  const states = [ [retired, live], [live, retired] ].map((cycles) =>
+    composeOperationalReviewDay(facts({
+      cycles,
+      assignments: [assignment({
+        id: "a",
+        startsAt: new Date("2026-12-14T12:00:00.000Z"),
+        endsAt: new Date("2026-12-14T15:00:00.000Z"),
+      })],
+    })).coverage.slots.map((row) => [row.state, row.filledCount]),
+  );
+  assert.deepEqual(states[0], [["unavailable", 0]]);
+  assert.deepEqual(states[0], states[1]);
+});
+
+test("a failed Unit or period read keeps the verified room and does not claim an empty plan", async () => {
+  const { client: unitClient } = reviewClient({
+    throwOn: ["unit"],
+    rows: {
+      department: [{ id: "d", name: "Dietary", key: "dietary" }],
+      unitSpace: [{
+        id: "2C",
+        name: "2C",
+        unitId: "north",
+        unit: { id: "north", name: "North", unitType: "RESIDENT_AREA" },
+        responsibilities: [{ departmentId: "d" }],
+      }],
+      operationalAssignmentTemplate: [publishedTemplate],
+      operationalAssignmentPlan: [{ departmentId: "d", status: "CONFIRMED", serviceDate: new Date(`${DAY}T00:00:00.000Z`) }],
+      operationalAssignment: [{
+        id: "a",
+        departmentId: "d",
+        roleKey: "SERVER",
+        status: "ACTIVE",
+        unitId: "north",
+        startsAt: new Date("2026-12-14T12:00:00.000Z"),
+        endsAt: new Date("2026-12-14T20:00:00.000Z"),
+        employeeId: "a-person",
+        serviceDate: new Date(`${DAY}T00:00:00.000Z`),
+        employee: { firstName: "Front", lastName: "Server" },
+        locations: [{ unitSpaceId: "2C" }],
+      }],
+    },
+  });
+  const unitFailed = await loadOperationalReviewDayFacts({
+    client: unitClient,
+    facilityId: "f",
+    serviceDate: DAY,
+    departmentId: "d",
+    now: new Date("2026-12-16T17:08:00.000Z"),
+    recordsProvided: true,
+  });
+  assert.equal(unitFailed.unitHistoryUnavailable, true);
+  const unitPresented = presentOperationalReviewDay(composeOperationalReviewDay(unitFailed), { todayKey: "2026-12-16" });
+  assert.equal(unitPresented.coverage.slots[0]?.state, "covered");
+  assert.equal(unitPresented.coverage.unitHistoryUnavailable, true);
+
+  const { client: periodClient } = reviewClient({
+    throwOn: ["departmentOperationalCycle"],
+    rows: {
+      department: [{ id: "d", name: "Dietary", key: "dietary" }],
+      unitSpace: [{ id: "2C", name: "2C", unitId: "north", unit: { id: "north", name: "North", unitType: "RESIDENT_AREA" } }],
+      operationalAssignmentTemplate: [template({ id: "t", departmentId: "d" })],
+    },
+  });
+  const periodFailed = await loadOperationalReviewDayFacts({
+    client: periodClient,
+    facilityId: "f",
+    serviceDate: DAY,
+    departmentId: "d",
+    now: new Date("2026-12-16T17:08:00.000Z"),
+    recordsProvided: true,
+  });
+  assert.equal(periodFailed.periodTimingUnavailable, true);
+  const periodPresented = presentOperationalReviewDay(composeOperationalReviewDay(periodFailed), { todayKey: "2026-12-16" });
+  assert.equal(periodPresented.coverage.slots.some((row) => row.state === "uncovered"), false);
+  assert.equal(periodPresented.coverage.periodTimingUnavailable, true);
+  const markup = renderToStaticMarkup(
+    createElement(CanonicalReview, { presentation: periodPresented, spaceId: null, todayKey: "2026-12-16" }),
+  );
+  assert.equal(markup.includes("No published coverage expectation"), false);
+  assert.equal(markup.includes("Assigned 0"), false);
+});

@@ -7,7 +7,9 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
+import type { PublishedCycleForLogs } from "@/lib/canonical-logs/resolve-log-requirements";
 import { loadPublishedCyclesForDate } from "@/lib/operational-cycles/load-published-cycles";
+import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { loadReviewMenuFacts } from "@/lib/menu-runtime-db";
 import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
 import {
@@ -81,7 +83,7 @@ export async function loadOperationalReviewRangeFacts(input: {
     addServiceDateKey(nextServiceDateKey(input.endServiceDate), 1),
   );
 
-  const [facility, departments, spaces, units] = await Promise.all([
+  const [facility, departments, spaces, unitRead] = await Promise.all([
     input.client.facility.findFirst({
       where: { id: input.facilityId },
       select: { id: true, displayName: true, timezone: true },
@@ -102,10 +104,11 @@ export async function loadOperationalReviewRangeFacts(input: {
         name: true,
         unitId: true,
         unit: { select: { id: true, name: true, unitType: true } },
+        responsibilities: { select: { departmentId: true } },
       },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     }),
-    input.client.unit.findMany({
+    readReviewRows(() => input.client.unit.findMany({
       where: {
         facilityId: input.facilityId,
         isActive: true,
@@ -113,9 +116,16 @@ export async function loadOperationalReviewRangeFacts(input: {
           ? { departmentResponsibilities: { some: { departmentId: input.departmentId } } }
           : {}),
       },
-      select: { id: true, name: true, unitType: true },
-    }).catch(() => []),
+      select: {
+        id: true,
+        name: true,
+        unitType: true,
+        departmentResponsibilities: { select: { departmentId: true } },
+      },
+    })),
   ]);
+  const units = unitRead.rows;
+  const unitHistoryUnavailable = unitRead.failed;
 
   if (!facility) {
     throw new Error("Facility not found.");
@@ -135,11 +145,33 @@ export async function loadOperationalReviewRangeFacts(input: {
     displayLabel: space.name,
     parentUnitId: space.unitId,
     parentUnitLabel: space.unit?.name ?? null,
-    unitType: space.unit?.unitType ?? null,
+      unitType: space.unit?.unitType ?? null,
+      responsibleDepartmentIds: Array.isArray(space.responsibilities)
+        ? space.responsibilities.map((row) => row.departmentId)
+        : undefined,
   }));
-  const childlessUnits = units
-    .filter((unit) => !spaces.some((space) => space.unitId === unit.id))
-    .map((unit) => ({ id: unit.id, name: unit.name, unitType: unit.unitType ?? null }));
+  const childlessUnits = unitHistoryUnavailable
+    ? []
+    : units
+        .filter((unit) => !spaces.some((space) => space.unitId === unit.id))
+        .map((unit) => ({
+          id: unit.id,
+          name: unit.name,
+          unitType: unit.unitType ?? null,
+          responsibleDepartmentIds: Array.isArray(unit.departmentResponsibilities)
+            ? unit.departmentResponsibilities.map((row) => row.departmentId)
+            : undefined,
+        }));
+  const reviewUnits = unitHistoryUnavailable
+    ? []
+    : units.map((unit) => ({
+        id: unit.id,
+        name: unit.name,
+        unitType: unit.unitType ?? null,
+        responsibleDepartmentIds: Array.isArray(unit.departmentResponsibilities)
+          ? unit.departmentResponsibilities.map((row) => row.departmentId)
+          : undefined,
+      }));
 
   const [attachments, evidenceRead, templateRead, planRead, assignmentRead, scheduleRead, serveryEvents, keyTimes, keyPointActuals, timingAdjustments, assetIssues, legacyRows] =
     await Promise.all([
@@ -458,29 +490,42 @@ export async function loadOperationalReviewRangeFacts(input: {
   const assetsByDate = groupByDateKey(assetIssues, (row) => toServiceDateKey(row.observedAt));
   const legacyByDate = groupByDateKey(legacyRows, (row) => toServiceDateKey(row.submittedAt));
 
+  let periodTimingUnavailable = false;
   const cycleLoads = await Promise.all(
     input.keys.flatMap((serviceDate) =>
-      departmentIds.map(async (departmentId) => ({
-        serviceDate,
-        cycles: (
-          await loadPublishedCyclesForDate(
-            input.facilityId,
-            departmentId,
-            serviceDate,
-            input.client,
-            { includeKeyTimes: true },
-          )
-        ).map((cycle) => ({ ...cycle, departmentId })),
-        publishedCyclesForLogs: input.recordsProvided ? [] : (
-          await loadPublishedCyclesForLogsOnDate({
-            client: input.client as PrismaClient,
-            facilityId: input.facilityId,
-            departmentId,
-            operationalDateKey: serviceDate,
-            timezone,
-          })
-        ).map((cycle) => ({ ...cycle, departmentId })),
-      })),
+      departmentIds.map(async (departmentId) => {
+        let cycles: Array<OperationalCycleDefinition & { departmentId: string }> = [];
+        try {
+          cycles = (
+            await loadPublishedCyclesForDate(
+              input.facilityId,
+              departmentId,
+              serviceDate,
+              input.client,
+              { includeKeyTimes: true },
+            )
+          ).map((cycle) => ({ ...cycle, departmentId }));
+        } catch {
+          periodTimingUnavailable = true;
+        }
+        let publishedCyclesForLogs: Array<PublishedCycleForLogs & { departmentId: string }> = [];
+        if (!input.recordsProvided) {
+          try {
+            publishedCyclesForLogs = (
+              await loadPublishedCyclesForLogsOnDate({
+                client: input.client as PrismaClient,
+                facilityId: input.facilityId,
+                departmentId,
+                operationalDateKey: serviceDate,
+                timezone,
+              })
+            ).map((cycle) => ({ ...cycle, departmentId }));
+          } catch {
+            periodTimingUnavailable = true;
+          }
+        }
+        return { serviceDate, cycles, publishedCyclesForLogs };
+      }),
     ),
   );
   const cyclesByDate = groupByDateKey(cycleLoads, (row) => row.serviceDate);
@@ -510,6 +555,7 @@ export async function loadOperationalReviewRangeFacts(input: {
       todayKey,
       spaces: spaceFacts,
       childlessUnits,
+      units: reviewUnits,
       attachmentSegments,
       evidenceRecords: evidenceByDate.get(serviceDate) ?? [],
       recordsSourceUnavailable: evidenceRead.unavailable,
@@ -540,6 +586,10 @@ export async function loadOperationalReviewRangeFacts(input: {
       coverageSourcesUnavailable,
       assignmentHistoryUnavailable,
       episodeHistoryUnavailable,
+      unitHistoryUnavailable,
+      periodTimingUnavailable,
+      scheduleReadUnavailable: scheduleRead.failed,
+      assignmentReadUnavailable: assignmentRead.failed,
       assignments: mapReviewAssignments(dayAssignments, changedAssignmentIds),
       plans: (plansByDate.get(serviceDate) ?? []).map((row) => ({
         departmentId: row.departmentId,
@@ -551,8 +601,8 @@ export async function loadOperationalReviewRangeFacts(input: {
         mapReviewServeryEvents(dayServery),
         dayCycles.flatMap((row) => row.cycles),
       ),
-      keyPointHistory: timingUnavailable ? "unavailable" : "reconstructed",
-      keyTimeActuals: timingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
+      keyPointHistory: timingUnavailable || periodTimingUnavailable ? "unavailable" : "reconstructed",
+      keyTimeActuals: timingUnavailable || periodTimingUnavailable ? [] : departmentIds.flatMap((departmentId) =>
         reconstructReviewKeyPoints({
           visibleSpaceIds,
           cycles: dayCycles.flatMap((row) => row.cycles).filter((cycle) => cycle.departmentId === departmentId),
@@ -573,11 +623,16 @@ export async function loadOperationalReviewRangeFacts(input: {
         unitId: null,
         departmentId: row.departmentId,
         shift: row.shift,
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
       })),
       presenceExceptions: (callOffsByDate.get(serviceDate) ?? []).map((row) => ({
         id: row.id,
         employeeId: row.employeeId,
         employeeDisplayName: employeeDisplayName(row.employee),
+        departmentId: row.departmentId,
+        plannedStart: row.plannedStart,
+        plannedEnd: row.plannedEnd,
         reason: row.callOffReason ?? "Call-off",
         oldUnitId: null,
         newUnitId: "",

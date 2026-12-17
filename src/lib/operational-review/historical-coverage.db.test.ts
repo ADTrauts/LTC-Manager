@@ -100,6 +100,10 @@ test("historical coverage reads reuse the owner and do not write", { skip }, asy
   }
 
   try {
+    // sameDisposableTarget checks the shared allowlist, including CI, before connection.
+    const [connected] = await db.$queryRaw<Array<{ name: string }>>`SELECT current_database()::text AS name`;
+    assert.equal(connected?.name, databaseName, "Connected database differs from verified target");
+
     const organization = await db.organization.create({
       data: { name: `TL-02F3 Coverage ${suffix}`, organizationType: "LONG_TERM_CARE" },
       select: { id: true },
@@ -425,8 +429,90 @@ test("historical coverage reads reuse the owner and do not write", { skip }, asy
       );
     }
 
+    // Exercise split shifts and department room scope without altering the browser seed.
+    const rollback = new Error("rollback the supplemental Coverage fixture");
+    const actual: Record<string, unknown> = {};
+    const expected: Record<string, unknown> = {};
+    await assert.rejects(
+      db.$transaction(async (tx) => {
+        const report = async (departmentId: string | null, spaceId: string | null) => {
+          const params = { client: tx, facilityId: facility.id, departmentId, now: NOW, includeRecordAudit: true };
+          const one = await loadOperationalReviewDay({ ...params, serviceDate: DAY });
+          const days = await loadOperationalReviewRange({
+            ...params, startServiceDate: PRIOR, endServiceDate: DAY,
+          });
+          if (!days.ok) throw new Error("Invalid fixture interval");
+          const direct = presentOperationalReviewDay(one.model, { spaceId, todayKey: one.facts.todayKey });
+          const ranged = presentOperationalReviewRange(days.model, { spaceId });
+          const linked = ranged.presentedDays.find((row) => row.serviceDate === DAY);
+          assert.ok(linked);
+          return { day: direct, range: linked };
+        };
+
+        // One replacement has two assignments. The evening absence belongs to 2D alone.
+        const evening = await tx.operationalAssignment.create({
+          data: {
+            facilityId: facility.id, departmentId: dietary.id, planId: plan.id, serviceDate,
+            employeeId: replacement.id, roleKey: "SERVER", roleLabel: "Server", status: "PLANNED",
+            unitId: unit.id, startsAt: new Date("2026-12-14T20:00Z"), endsAt: new Date("2026-12-15T04:00Z"),
+          },
+        });
+        await tx.operationalAssignmentLocation.create({
+          data: { assignmentId: evening.id, unitSpaceId: room2D.id, unitId: unit.id, labelSnapshot: "2D" },
+        });
+        const shiftBase = { employeeId: replacement.id, departmentId: dietary.id, date: serviceDate };
+        await tx.scheduleEntry.createMany({
+          data: [
+            { ...shiftBase, shift: "LUNCH", plannedStart: "07:00", plannedEnd: "15:00" },
+            {
+              ...shiftBase, shift: "DINNER", plannedStart: "15:00", plannedEnd: "23:00",
+              calledOffAt: new Date("2026-12-14T19:58Z"), callOffReason: "Sick",
+            },
+          ],
+        });
+        for (const [label, room, count, calledOff] of [
+          ["2C", room2C.id, 2, ["front"]],
+          ["2D", room2D.id, 1, ["replacement"]],
+          ["department", null, 3, ["front", "replacement"]],
+        ] as const) {
+          for (const [view, shown] of Object.entries(await report(dietary.id, room))) {
+            const key = label + " " + view;
+            actual[key] = {
+              shifts: shown.presence.scheduled.length,
+              absent: shown.presence.exceptions.map((row) =>
+                row.employeeId === front.id ? "front" : row.employeeId === replacement.id ? "replacement" : "other",
+              ).sort(),
+            };
+            expected[key] = { shifts: count, absent: calledOff };
+          }
+        }
+
+        // Only EVS serves 2D. A Dietary Unit need must not create a second room gap there.
+        await tx.unitSpaceResponsibility.deleteMany({ where: { spaceId: room2D.id, departmentId: dietary.id } });
+        await tx.operationalAssignmentTemplateItem.updateMany({
+          where: { template: { facilityId: facility.id, departmentId: dietary.id }, spaceId: room2C.id },
+          data: { unitId: unit.id, spaceId: null },
+        });
+        await tx.operationalAssignment.update({ where: { id: siblingAssignment.id }, data: { status: "CANCELLED" } });
+        const ownerRows = [...(await loadCoverageSlotSnapshot(tx, scope)).values()];
+        assert.deepEqual(ownerRows.map((row) => [row.spaceId, row.state]), [[room2C.id, "COVERED"]]);
+        for (const departmentId of [dietary.id, null]) {
+          for (const [view, shown] of Object.entries(await report(departmentId, null))) {
+            const key = (departmentId ? "Dietary " : "facility ") + view;
+            actual[key] = shown.coverage.slots.map((row) => [
+              row.spaceId === room2C.id ? "2C" : row.spaceId === room2D.id ? "2D" : "other", row.state,
+            ]);
+            expected[key] = [["2C", "covered"]];
+          }
+        }
+        throw rollback;
+      }, { timeout: 30000 }),
+      (error: unknown) => error === rollback,
+    );
     assert.deepEqual(await counts(), baseline);
-    assert.equal(databaseName.startsWith("ltc_verify_") || databaseName.startsWith("ltc_test_"), true);
+    assert.deepEqual(actual, expected);
+
+    assert.deepEqual(await counts(), baseline);
     if (keepSeed) {
       writeFileSync(
         "/tmp/tl02f3-coverage.json",

@@ -206,6 +206,7 @@ export function CanonicalRangeReview({
               subtitle="Published responsibility versus operational assignment. Schedule is presence only."
               testId="review-range-coverage"
             >
+              {presentation.presentedDays.some((day) => day.coverage.scheduleReadUnavailable || day.coverage.assignmentReadUnavailable) ? null : (
               <ReviewCountList
                 items={[
                   {
@@ -222,6 +223,10 @@ export function CanonicalRangeReview({
                   },
                 ]}
               />
+              )}
+              {presentation.presentedDays.flatMap((day) => day.coverage.observedEpisodes).map((episode) => (
+                <p key={episode.id} className="mt-3 text-sm text-zinc-700">{episode.note}</p>
+              ))}
               <p className="mt-3 text-xs text-zinc-500">This is not an attendance record.</p>
             </ReviewCard>
           </section>

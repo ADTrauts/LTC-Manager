@@ -148,22 +148,28 @@ export type ReviewScheduledPresence = {
   unitId: string | null;
   departmentId: string | null;
   shift: string | null;
+  plannedStart?: string | null;
+  plannedEnd?: string | null;
 };
 
 export type ReviewPresenceException = {
   overrideId: string;
   employeeId: string;
   employeeDisplayName: string;
+  departmentId?: string | null;
   kind: "called_off" | "reassigned" | "presence_exception";
   reason: string;
   oldUnitId: string | null;
   newUnitId: string | null;
+  plannedStart?: string | null;
+  plannedEnd?: string | null;
 };
 
 export type ReviewAssignmentActual = {
   id: string;
   roleKey: string;
   status: string;
+  departmentId?: string | null;
   employeeId: string | null;
   employeeDisplayName: string | null;
   unitId: string | null;
@@ -224,6 +230,10 @@ export type OperationalReviewDayViewModel = {
     partialIntervalAmbiguity?: boolean;
     assignmentHistoryUnavailable?: boolean;
     episodeHistoryUnavailable?: boolean;
+    unitHistoryUnavailable?: boolean;
+    periodTimingUnavailable?: boolean;
+    scheduleReadUnavailable?: boolean;
+    assignmentReadUnavailable?: boolean;
   };
   cycles: {
     availability: ReviewDomainAvailability;
@@ -304,6 +314,8 @@ export type ReviewSpaceFact = {
   parentUnitId: string | null;
   parentUnitLabel: string | null;
   unitType?: string | null;
+  /** Omitted when the read did not carry responsibility. An empty list is authoritative. */
+  responsibleDepartmentIds?: string[];
 };
 
 export type ReviewAttachmentSegmentFact = LogAttachmentForResolve & {
@@ -388,17 +400,22 @@ export type ReviewScheduleFact = {
   unitId: string | null;
   departmentId: string | null;
   shift: string | null;
+  plannedStart?: string | null;
+  plannedEnd?: string | null;
 };
 
 export type ReviewOverrideFact = {
   id: string;
   employeeId: string;
   employeeDisplayName: string;
+  departmentId?: string | null;
   reason: string;
   oldUnitId: string | null;
   newUnitId: string;
   /** Set from the Shift's calledOffAt fact, independent of the free-text reason. */
   recordedCallOff?: boolean;
+  plannedStart?: string | null;
+  plannedEnd?: string | null;
 };
 
 export type ReviewCallOffFact = {
@@ -433,6 +450,7 @@ export type ReviewChildlessUnit = {
   id: string;
   name: string;
   unitType: string | null;
+  responsibleDepartmentIds?: string[];
 };
 
 export type ReviewAssetImpactFact = {
@@ -466,8 +484,16 @@ export type OperationalReviewDayFacts = {
   coverageSourcesUnavailable?: boolean;
   assignmentHistoryUnavailable?: boolean;
   episodeHistoryUnavailable?: boolean;
+  /** The Unit read failed. Room facts stay. Do not invent a Unit result. */
+  unitHistoryUnavailable?: boolean;
+  /** A Review period read failed. Do not time Coverage or infer a missed check. */
+  periodTimingUnavailable?: boolean;
+  scheduleReadUnavailable?: boolean;
+  assignmentReadUnavailable?: boolean;
   /** Units with no responsible child room. They are not synthetic rooms. */
   childlessUnits?: ReviewChildlessUnit[];
+  /** Every loaded Unit, including those with responsible rooms. */
+  units?: ReviewChildlessUnit[];
   assignments: ReviewAssignmentFact[];
   plans: ReviewPlanFact[];
   cycles: ReviewCycleFact[];

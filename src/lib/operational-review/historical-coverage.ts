@@ -10,11 +10,10 @@ import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types"
 import { coverageCyclesForPlace } from "@/lib/scheduling/coverage-expectations/applicable-cycles";
 import { assignmentCallOffExclusion, type CalledOffShift } from "@/lib/scheduling/call-off-window";
 import {
-  assignmentCoversLocation,
-  assignmentOverlapsCycle,
   consolidateEvaluatedCoverageSlots,
   evaluateCoverageSlots,
   flattenCoverageTemplateItems,
+  matchingAssignmentsForSlot,
   planLifecycleFromStatus,
   resolveCoverageExpectationsForLocation,
   selectHistoricalCoverageTemplates,
@@ -30,6 +29,7 @@ import type {
   ReviewCoverageEpisodeFact,
   ReviewCoverageSlot,
   ReviewCoverageState,
+  ReviewCycleFact,
   ReviewDomainAvailability,
   ReviewObservedCoverage,
 } from "./types";
@@ -95,15 +95,34 @@ function belongsToDepartment<T extends { departmentId?: string | null }>(
   return departmentCount === 1;
 }
 
-function placesFor(facts: OperationalReviewDayFacts): Place[] {
-  const rooms = facts.spaces.map((space) => ({
-    spaceId: space.spaceId,
-    unitId: space.parentUnitId,
-    unitType: space.unitType ?? null,
-    label: space.displayLabel,
-  }));
-  const childless = (facts.childlessUnits ?? [])
-    .filter((unit) => !facts.spaces.some((space) => space.parentUnitId === unit.id))
+function departmentOwns(
+  ids: readonly string[] | undefined,
+  departmentId: string,
+): boolean {
+  if (!ids) return true;
+  return ids.includes(departmentId);
+}
+
+/** Rooms the department is responsible for, plus a Unit only when it has none of those rooms. */
+function placesForDepartment(
+  facts: OperationalReviewDayFacts,
+  departmentId: string,
+): Place[] {
+  const rooms = facts.spaces
+    .filter((space) => departmentOwns(space.responsibleDepartmentIds, departmentId))
+    .map((space) => ({
+      spaceId: space.spaceId,
+      unitId: space.parentUnitId,
+      unitType: space.unitType ?? null,
+      label: space.displayLabel,
+    }));
+  const units = facts.unitHistoryUnavailable
+    ? []
+    : (facts.units ?? facts.childlessUnits ?? []).filter((unit) =>
+        departmentOwns(unit.responsibleDepartmentIds, departmentId),
+      );
+  const childless = units
+    .filter((unit) => !rooms.some((room) => room.unitId === unit.id))
     .map((unit) => ({
       spaceId: null,
       unitId: unit.id,
@@ -111,6 +130,47 @@ function placesFor(facts: OperationalReviewDayFacts): Place[] {
       label: unit.name,
     }));
   return [...rooms, ...childless];
+}
+
+/**
+ * One period per department and stable key.
+ * Disagreeing versions that are both effective cannot be mixed.
+ */
+function governPeriods(cycles: readonly ReviewCycleFact[]): {
+  cycles: ReviewCycleFact[];
+  uncertainKeys: Set<string>;
+} {
+  const groups = new Map<string, ReviewCycleFact[]>();
+  const others: ReviewCycleFact[] = [];
+  for (const cycle of cycles) {
+    if (cycle.nodeKind !== "PERIOD") {
+      others.push(cycle);
+      continue;
+    }
+    const list = groups.get(cycle.stableKey) ?? [];
+    list.push(cycle);
+    groups.set(cycle.stableKey, list);
+  }
+  const resolved: ReviewCycleFact[] = [];
+  const uncertainKeys = new Set<string>();
+  for (const [key, list] of groups) {
+    const [first] = list;
+    if (!first) continue;
+    const agrees = list.every(
+      (row) =>
+        row.startLocal === first.startLocal &&
+        row.endLocal === first.endLocal &&
+        row.overnight === first.overnight &&
+        row.label === first.label &&
+        row.locationMode === first.locationMode,
+    );
+    if (!agrees) {
+      uncertainKeys.add(key);
+      continue;
+    }
+    resolved.push([...list].sort((left, right) => right.version - left.version)[0] ?? first);
+  }
+  return { cycles: [...others, ...resolved], uncertainKeys };
 }
 
 function coverageWindows(
@@ -243,7 +303,6 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
   const slots: ReviewCoverageSlot[] = [];
   let evaluatedDepartments = 0;
   let ambiguousDepartments = 0;
-  const places = placesFor(facts);
 
   for (const departmentId of departmentIds) {
     const templates = facts.coverageTemplates.filter((template) =>
@@ -256,8 +315,13 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
     }
     evaluatedDepartments += 1;
     const items = flattenCoverageTemplateItems(selection.templates);
-    const cycles = facts.cycles.filter((cycle) => belongsToDepartment(cycle, departmentId, departmentIds.length));
+    const loadedCycles = facts.cycles.filter((cycle) =>
+      belongsToDepartment(cycle, departmentId, departmentIds.length),
+    );
+    const governed = governPeriods(loadedCycles);
+    const cycles = governed.cycles;
     const windows = coverageWindows(cycles, facts.serviceDate, facts.timezone);
+    const places = placesForDepartment(facts, departmentId);
     const plan = facts.plans.find((row) => row.departmentId === departmentId);
     const lifecycle = planLifecycleFromStatus(plan?.status);
     const assignments = facts.assignments.filter((row) => row.departmentId === departmentId);
@@ -277,13 +341,20 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
       const expectations = resolveCoverageExpectationsForLocation({
         items,
         context: { departmentId, spaceId: place.spaceId, unitId: place.unitId },
-        cycles: applicable.map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label })),
+        cycles: [
+          ...applicable.map((cycle) => ({ stableKey: cycle.stableKey, label: cycle.label })),
+          ...[...governed.uncertainKeys].map((stableKey) => ({ stableKey, label: "Unresolved period" })),
+        ],
       });
       const resolvable = [];
       const unresolvable = [];
       for (const expectation of expectations) {
         if (!expectation.cycleStableKey) {
           resolvable.push(expectation);
+          continue;
+        }
+        if (governed.uncertainKeys.has(expectation.cycleStableKey) || facts.periodTimingUnavailable) {
+          unresolvable.push({ ...expectation, cycleLabel: expectation.cycleLabel || "Unresolved period" });
           continue;
         }
         const window = windows.get(expectation.cycleStableKey);
@@ -339,20 +410,18 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
             status: assignment?.status ?? "ACTIVE",
           };
         });
+        const absentMatches = matchingAssignmentsForSlot({
+          expectation: slot.expectation,
+          assignments,
+          spaceId: place.spaceId,
+          unitId: place.unitId,
+          cycleStartsAt: timed ? window?.startsAt ?? null : null,
+          cycleEndsAt: timed ? window?.endsAt ?? null : null,
+        });
         const absences = [];
         const seenShifts = new Set<string>();
-        for (const assignment of assignments) {
-          if (!assignment.employeeId || assignment.roleKey !== slot.expectation.roleKey) continue;
-          if (!assignmentCoversLocation(assignment, place.spaceId, place.unitId)) continue;
-          if (
-            !assignmentOverlapsCycle({
-              assignment,
-              cycleStartsAt: timed ? window?.startsAt ?? null : null,
-              cycleEndsAt: timed ? window?.endsAt ?? null : null,
-            })
-          ) {
-            continue;
-          }
+        for (const assignment of absentMatches) {
+          if (!assignment.employeeId) continue;
           const exclusion = exclusionFor(assignment, departmentId, facts.serviceDate, callOffs, facts.timezone);
           if (!exclusion.excluded || !exclusion.shiftId || !exclusion.serviceDateKey) continue;
           const key = `${exclusion.serviceDateKey}:${exclusion.shiftId}`;
@@ -378,8 +447,8 @@ export function composeHistoricalCoverage(facts: OperationalReviewDayFacts): {
           templateId: slot.expectation.templateId,
           templateVersion: slot.expectation.templateVersion,
           plannedLocal: timed ? cycle?.startLocal ?? null : null,
-          effectiveLocal: timed ? cycle?.startLocal ?? null : null,
-          effectiveInstant: timed ? window?.startsAt ?? null : null,
+          effectiveLocal: timed ? cycle?.endLocal ?? null : null,
+          effectiveInstant: timed ? window?.endsAt ?? null : null,
           mode: "historical",
           fillingAssignments,
           absences,
