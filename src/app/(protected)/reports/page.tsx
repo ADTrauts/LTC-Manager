@@ -11,7 +11,7 @@ import { scopeAuditSlots } from "@/lib/audit/audit-records";
 import { loadOperationalTimingAudit } from "@/lib/audit/load-timing-audit";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
-import { getSession } from "@/lib/auth";
+import { getSession, type FacilitySession } from "@/lib/auth";
 import {
   loadOperationalReviewDay,
   loadOperationalReviewRange,
@@ -19,6 +19,12 @@ import {
   presentOperationalReviewRange,
 } from "@/lib/operational-review";
 import { runWithSharedEvidenceSnapshot } from "@/lib/operational-review/evidence-snapshot";
+import {
+  WORK_ORDER_ACTIVITY_UNAVAILABLE,
+  loadHistoricalWorkOrderActivity,
+  workOrdersOnServiceDate,
+} from "@/lib/operational-review/historical-work-orders";
+import type { ReviewWorkOrderActivity } from "@/lib/operational-review/types";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
@@ -86,6 +92,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
   if (rangeMode) {
     return runWithSharedEvidenceSnapshot(() => renderRangeReport({
+      session,
       facilityId,
       departmentId: deptNav.activeDepartmentId,
       spaceId,
@@ -97,6 +104,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   }
 
   return runWithSharedEvidenceSnapshot(() => renderDayReport({
+    session,
     facilityId,
     departmentId: deptNav.activeDepartmentId,
     spaceId,
@@ -106,7 +114,31 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   }));
 }
 
+async function readWorkOrderActivity(input: {
+  session: FacilitySession;
+  facilityId: string;
+  departmentIds: readonly string[];
+  spaceId: string | null;
+  activeDepartmentId: string | null;
+  timeZone: string;
+  startServiceDate: string;
+  endServiceDate: string;
+  now: Date;
+}): Promise<ReviewWorkOrderActivity> {
+  try {
+    return await loadHistoricalWorkOrderActivity({ client: prisma, ...input });
+  } catch {
+    return {
+      status: "unavailable",
+      message: WORK_ORDER_ACTIVITY_UNAVAILABLE,
+      limitation: null,
+      events: [],
+    };
+  }
+}
+
 async function renderRangeReport(input: {
+  session: FacilitySession;
   facilityId: string;
   departmentId: string | null;
   spaceId: string | null;
@@ -149,9 +181,28 @@ async function renderRangeReport(input: {
     locationId: spaceId,
     now,
   });
+  const workOrders = await readWorkOrderActivity({
+    session: input.session,
+    facilityId,
+    departmentIds: [...new Set(loaded.model.days.flatMap((day) =>
+      !spaceId || day.locations.some((room) => room.spaceId === spaceId) ? day.departmentIds : [],
+    ))],
+    spaceId,
+    activeDepartmentId: departmentId,
+    timeZone: loaded.model.timezone,
+    startServiceDate: loaded.model.startServiceDate,
+    endServiceDate: loaded.model.endServiceDate,
+    now,
+  });
   return (
     <CanonicalRangeReview
-      presentation={presentOperationalReviewRange(loaded.model, { spaceId, definition })}
+      presentation={presentOperationalReviewRange({
+        ...loaded.model,
+        days: loaded.model.days.map((day) => ({
+          ...day,
+          workOrders: workOrdersOnServiceDate(workOrders, day.serviceDate),
+        })),
+      }, { spaceId, definition })}
       spaceId={spaceId}
       start={loaded.model.startServiceDate}
       end={loaded.model.endServiceDate}
@@ -168,6 +219,7 @@ async function renderRangeReport(input: {
 }
 
 async function renderDayReport(input: {
+  session: FacilitySession;
   facilityId: string;
   departmentId: string | null;
   spaceId: string | null;
@@ -184,7 +236,21 @@ async function renderDayReport(input: {
     departmentId: requestedDepartmentId,
     now,
   });
-  const presentation = presentOperationalReviewDay(model, {
+  const workOrders = await readWorkOrderActivity({
+    session: input.session,
+    facilityId,
+    departmentIds: !spaceId || model.locations.some((room) => room.spaceId === spaceId) ? model.departmentIds : [],
+    spaceId,
+    activeDepartmentId: requestedDepartmentId,
+    timeZone: model.timezone,
+    startServiceDate: model.serviceDate,
+    endServiceDate: model.serviceDate,
+    now,
+  });
+  const presentation = presentOperationalReviewDay({
+    ...model,
+    workOrders: workOrdersOnServiceDate(workOrders, model.serviceDate),
+  }, {
     spaceId,
     todayKey: facts.todayKey,
   });

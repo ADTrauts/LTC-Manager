@@ -754,7 +754,7 @@ export async function getAssetProfile(
           },
         },
       }),
-      loadAssetTimeline(asset.id, { limit: historyLimit }),
+      loadAssetTimeline(asset.id, { limit: historyLimit, viewer: session }),
       listAttachmentsForAsset(input.facilityId, asset.id),
     ]);
 

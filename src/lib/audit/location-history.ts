@@ -7,6 +7,8 @@
  * Repair stores unitId and optional spaceId. Historical rows may have spaceId null.
  */
 
+import { workOrderHistoryAccess } from "@/lib/asset-operations/history";
+import type { FacilitySession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 import {
@@ -43,6 +45,7 @@ export type LoadLocationHistoryInput = {
   facilityId: string;
   unitId: string;
   spaceId?: string | null;
+  viewer?: FacilitySession;
   limit?: number;
   cursor?: Date | string | null;
 };
@@ -62,6 +65,7 @@ function matchesSpaceFilter(
 export async function loadLocationHistory(
   input: LoadLocationHistoryInput,
 ): Promise<LocationHistoryEvent[]> {
+  if (input.viewer && input.viewer.facilityId !== input.facilityId) throw new Error("Location not found.");
   const unit = await prisma.unit.findFirst({
     where: { id: input.unitId, facilityId: input.facilityId },
     select: { id: true },
@@ -140,6 +144,8 @@ export async function loadLocationHistory(
       select: {
         id: true,
         repairCode: true,
+        responsibleDepartmentId: true,
+        requestingDepartmentId: true,
         title: true,
         status: true,
         requestedAt: true,
@@ -147,11 +153,13 @@ export async function loadLocationHistory(
         unitId: true,
         spaceId: true,
         updates: {
-          orderBy: { updatedAt: "desc" },
-          take: 8,
+          // Preserve predecessor status through later notes. Limit the resulting events instead.
+          where: { statusAfterUpdate: { not: null } },
+          orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
           select: {
             id: true,
             updateText: true,
+            requesterVisible: true,
             statusAfterUpdate: true,
             updatedAt: true,
           },
@@ -279,48 +287,21 @@ export async function loadLocationHistory(
     });
   }
 
+  const historyFor = await workOrderHistoryAccess(input.viewer, repairs);
   for (const repair of repairs) {
     if (!matchesSpaceFilter(repair.spaceId, spaceId)) {
       continue;
     }
-    events.push({
-      id: `wo-open:${repair.id}`,
-      kind: "WORK_ORDER_OPENED",
-      at: repair.requestedAt,
-      title: `Work Order opened — ${repair.title}`,
-      detail: repair.repairCode,
-      href: `/repairs/${repair.id}`,
-      status: repair.status,
-      source: "Repair",
-      sourceId: repair.id,
-      unitId: repair.unitId,
-      spaceId: repair.spaceId,
-    });
-    if (repair.status === "COMPLETED" || repair.completedAt) {
+    const { owner, events: activityRows } = historyFor(repair);
+    for (const activity of activityRows) {
       events.push({
-        id: `wo-complete:${repair.id}`,
-        kind: "WORK_COMPLETED",
-        at: repair.completedAt ?? repair.requestedAt,
-        title: `Work Order completed — ${repair.title}`,
-        detail: repair.repairCode,
-        href: `/repairs/${repair.id}`,
-        status: repair.status,
-        source: "Repair",
-        sourceId: repair.id,
-        unitId: repair.unitId,
-        spaceId: repair.spaceId,
-      });
-    }
-    for (const update of repair.updates) {
-      if (!update.statusAfterUpdate || update.statusAfterUpdate === "OPEN") continue;
-      events.push({
-        id: `wo-update:${update.id}`,
-        kind: "WORK_ORDER_STATUS_CHANGED",
-        at: update.updatedAt,
-        title: `Work Order ${repair.repairCode} — ${update.statusAfterUpdate}`,
-        detail: update.updateText,
-        href: `/repairs/${repair.id}`,
-        status: update.statusAfterUpdate,
+        id: activity.id,
+        kind: activity.historyKind,
+        at: activity.at,
+        title: activity.title,
+        detail: activity.activity === "status_observed" ? activity.detail : repair.repairCode,
+        href: owner ? `/repairs/${repair.id}` : null,
+        status: activity.status,
         source: "Repair",
         sourceId: repair.id,
         unitId: repair.unitId,

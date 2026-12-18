@@ -3,6 +3,7 @@ import Link from "next/link";
 import { recordExportSearchParams, type AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { EmptyState, PageHeader } from "@/components/design-system";
+import { WORK_ORDER_ACTIVITY_EMPTY } from "@/lib/operational-review/historical-work-orders";
 import {
   presenceExceptionLabel,
   type OperationalReviewDayPresentation,
@@ -188,7 +189,7 @@ export function CanonicalReview({
             {liveLocationsUnavailable ? (
               <p role="status" className="text-sm text-amber-800">Live location status is unavailable.</p>
             ) : null}
-            {presentation.quiet && !liveLocationsUnavailable && presentation.unavailableDomains.length === 0 ? (
+            {presentation.quiet && !liveLocationsUnavailable && presentation.summaryItems.length === 0 && presentation.unavailableDomains.length === 0 ? (
               <ReviewMuted>No operational exceptions were identified for this service day.</ReviewMuted>
             ) : (
               <div className="space-y-3">
@@ -483,6 +484,45 @@ export function CanonicalReview({
               ))}
             </ul>
           )}
+        </ReviewCard>
+      ) : null}
+
+      {presentation.workOrders ? (
+        <ReviewCard
+          title="Work Orders"
+          subtitle="Requests, recorded statuses, and closures in this period."
+          testId="review-work-orders"
+        >
+          {presentation.workOrders.status === "unavailable" && presentation.workOrders.message ? (
+            <p role="status" className="text-sm text-amber-800">{presentation.workOrders.message}</p>
+          ) : null}
+          {presentation.workOrders.status === "withheld" && presentation.workOrders.message ? (
+            <ReviewMuted>{presentation.workOrders.message}</ReviewMuted>
+          ) : null}
+          {presentation.workOrders.status === "evaluated" && presentation.workOrders.rows.length === 0 ? (
+            <ReviewMuted>{WORK_ORDER_ACTIVITY_EMPTY}</ReviewMuted>
+          ) : null}
+          {presentation.workOrders.rows.length > 0 ? (
+            <ul className="space-y-2 text-sm text-zinc-800">
+              {presentation.workOrders.rows.map((row) => (
+                <li key={row.id}>
+                  {row.href ? (
+                    <Link href={row.href} className="font-medium underline underline-offset-2">
+                      {row.repairCode}
+                    </Link>
+                  ) : (
+                    <span className="font-medium">{row.repairCode}</span>
+                  )}
+                  {` ${row.title} ${row.kindLabel}${row.atLabel ? ` ${row.atLabel}` : ""} · ${row.locationLabel}`}
+                  {row.attribution ? <span className="mt-0.5 block text-xs text-zinc-500">{row.attribution}</span> : null}
+                  {row.detail ? <span className="mt-0.5 block text-zinc-600">{row.detail}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {presentation.workOrders.limitation ? (
+            <p className="mt-3 text-xs text-zinc-500">{presentation.workOrders.limitation}</p>
+          ) : null}
         </ReviewCard>
       ) : null}
 

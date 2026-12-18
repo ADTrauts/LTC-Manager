@@ -188,6 +188,37 @@ export type ReviewAssetImpact = {
   observedAt: string;
 };
 
+export type ReviewWorkOrderEventKind = "requested" | "cancelled" | "completed" | "status_observed";
+
+/** One recorded Work Order event. The occurrence key stays `work-order:{Repair.id}`. */
+export type ReviewWorkOrderEvent = {
+  id: string;
+  occurrenceKey: string;
+  repairId: string;
+  repairCode: string;
+  title: string;
+  spaceId: string | null;
+  unitId: string | null;
+  serviceDate: string;
+  kind: ReviewWorkOrderEventKind;
+  observedStatus?: string | null;
+  at: string;
+  /** Owner read. A requester keeps status without the repair link or internal note. */
+  ownerDetail: boolean;
+  detail: string | null;
+  pmOccurrenceId: string | null;
+  /** Set when the stored repair has no responsible department. */
+  attribution: string | null;
+};
+
+export type ReviewWorkOrderActivity = {
+  status: "evaluated" | "unavailable" | "withheld";
+  message: string | null;
+  limitation: string | null;
+  events: ReviewWorkOrderEvent[];
+  conflicts?: { serviceDate: string; spaceId: string | null }[];
+};
+
 export type ReviewMenuFindingCode =
   | "MENU_NOT_CONFIGURED"
   | "MENU_CONTENT_MISSING"
@@ -256,6 +287,8 @@ export type OperationalReviewDayViewModel = {
     availability: ReviewDomainAvailability;
     impacts: ReviewAssetImpact[];
   };
+  /** Absent on cached and partner reads. Private repair facts stay off the shared day cache. */
+  workOrders?: ReviewWorkOrderActivity;
   menu: {
     availability: ReviewDomainAvailability;
     findings: ReviewMenuFinding[];

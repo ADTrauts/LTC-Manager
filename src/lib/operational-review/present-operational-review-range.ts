@@ -17,9 +17,12 @@ import {
   shiftVisibleForReviewSpace,
   formatServiceDateLabel,
   milestoneInRoom,
+  countOwnerWorkOrderActivity,
   presentOperationalReviewDay,
+  workOrderActivityLabel,
   type LocationFilterOption,
   type OperationalReviewDayPresentation,
+  type PresentedWorkOrders,
   type ReviewSummaryItem,
 } from "./present-operational-review-day";
 import type { OperationalReviewDayViewModel, OperationalReviewRangeViewModel } from "./types";
@@ -63,6 +66,7 @@ export type OperationalReviewRangePresentation = {
     impactCount: number;
     impactDays: number;
   };
+  workOrders: PresentedWorkOrders | null;
   presentedDays: OperationalReviewDayPresentation[];
 };
 
@@ -173,7 +177,7 @@ export function presentOperationalReviewRange(
     href: reviewDayHref(day.serviceDate, spaceId, definition),
     quiet: day.quiet,
     empty: day.empty,
-    exceptionLabels: day.summaryItems.map((item) => item.label),
+    exceptionLabels: day.summaryItems.filter((item) => item.id !== "work-orders").map((item) => item.label),
     unavailableLabels: day.unavailableDomains.map((item) => item.label),
   }));
 
@@ -472,6 +476,41 @@ export function presentOperationalReviewRange(
     });
   }
 
+  const workOrderRows = presentedDays.flatMap((day) => day.workOrders?.rows ?? []);
+  const workOrderCounts = countOwnerWorkOrderActivity(workOrderRows);
+  const workOrderSources = presentedDays.map((day) => day.workOrders).filter((day) => day != null);
+  const workOrders: PresentedWorkOrders | null = workOrderSources.length
+    ? {
+        status: workOrderSources.some((day) => day.status === "unavailable")
+          ? "unavailable"
+          : workOrderSources.every((day) => day.status === "withheld")
+            ? "withheld"
+            : "evaluated",
+        message:
+          workOrderSources.find((day) => day.status === "unavailable")?.message ??
+          (workOrderSources.every((day) => day.status === "withheld") ? workOrderSources[0]?.message ?? null : null),
+        limitation: workOrderSources.find((day) => day.limitation)?.limitation ?? null,
+        ...workOrderCounts,
+        rows: workOrderRows,
+      }
+    : null;
+  if (workOrders && workOrders.distinctCount > 0) {
+    summaryItems.push({
+      id: "work-orders",
+      name: "Work Orders with activity",
+      count: workOrders.distinctCount,
+      label: workOrderActivityLabel(workOrders),
+    });
+  }
+  if (workOrders?.status === "unavailable" && workOrders.message) {
+    unavailableItems.push({
+      id: "work-orders-unavailable",
+      name: "Days with incomplete Work Order history",
+      count: workOrderSources.filter((day) => day.status === "unavailable").length,
+      label: workOrders.message,
+    });
+  }
+
   const hasAnyItem =
     presentedDays.some((day) => !day.empty) ||
     summaryItems.length > 0 ||
@@ -485,7 +524,7 @@ export function presentOperationalReviewRange(
     empty: !hasAnyItem,
     quiet:
       hasAnyItem &&
-      summaryItems.length === 0 &&
+      summaryItems.every((item) => item.id === "work-orders") &&
       unavailableItems.length === 0 &&
       !scopedDays.some((day) =>
         day.evidence.occurrences.some((row) => row.state === "overdue" || row.state === "needs_review"),
@@ -512,6 +551,7 @@ export function presentOperationalReviewRange(
       impactCount: totals.assetImpacts,
       impactDays: totals.assetImpactDays,
     },
+    workOrders,
     presentedDays,
   };
 }
