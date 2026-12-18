@@ -29,7 +29,7 @@ import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
 import { repairCompanyWhere } from "@/lib/department-authority/asset-maintainers";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
+import { pmQueueOccurrenceSelect, presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
 import { formatProjectedDateLabel } from "@/lib/preventive-maintenance/presentation";
 import { presentPmWorkOrderKindLabel } from "@/lib/preventive-maintenance/run-board";
 import { issueDetailPath } from "@/lib/work/issues/issue-copy";
@@ -158,13 +158,7 @@ export default async function RepairsPage({ searchParams }: RepairsPageProps) {
         maintenanceCategory: { select: { label: true } },
         space: { select: { name: true } },
         issue: { select: { id: true, summary: true, status: true } },
-        pmOccurrence: {
-          select: {
-            id: true,
-            scheduledDate: true,
-            planVersion: { select: { name: true } },
-          },
-        },
+        pmOccurrence: { select: pmQueueOccurrenceSelect },
       },
     }),
   ]);

@@ -87,6 +87,8 @@ export function projectPreventiveMaintenance(input: {
   skippedAt?: Date | string | null;
   /** Open obligation that cannot generate a Work Order. The date band stays separate. */
   needsConfiguration?: boolean;
+  /** An unverified version cannot establish a lead window for a future check. */
+  versionDetailsEligible?: boolean;
 }): ProjectedPreventiveMaintenance {
   const scheduledDate = parseCivilDate(input.scheduledDate);
   const facilityToday = parseCivilDate(input.facilityToday);
@@ -105,6 +107,7 @@ export function projectPreventiveMaintenance(input: {
   const skippedAt = input.status === "SKIPPED" ? asDate(input.skippedAt) : null;
   const actual = completedAt ?? skippedAt;
   const versionId = input.planVersionId ?? "";
+  const scheduledOnly = calendarBand === "UPCOMING" && input.versionDetailsEligible === false;
   const entry: TimelineEntry = {
     identity: {
       ownerKind: "PREVENTIVE_MAINTENANCE",
@@ -132,9 +135,11 @@ export function projectPreventiveMaintenance(input: {
     },
     ownerStatus: input.status,
     ownerStatusLabel:
-      !forecast && input.needsConfiguration && input.status === "OPEN"
-        ? "Needs configuration"
-        : bandLabel(calendarBand),
+      scheduledOnly
+        ? "Scheduled"
+        : !forecast && input.needsConfiguration && input.status === "OPEN"
+          ? "Needs configuration"
+          : bandLabel(calendarBand),
     factKind: forecast ? "forecast" : "established",
     mode: forecast ? "forecast" : mode,
     executionOpen: false,

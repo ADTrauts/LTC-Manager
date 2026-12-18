@@ -224,10 +224,13 @@ export function PmRunBoard({
     completed: PmRunRowInput[];
     skipped: PmRunRowInput[];
     projected: PmRunRowInput[];
+    unverifiable?: PmRunRowInput[];
   };
   counts: PmRunBoardCounts;
   view: "attention" | "completed" | "skipped" | "projected";
 }) {
+  const unverifiable = grouped.unverifiable ?? [];
+  const quiet = !hasPmAttention(counts) && unverifiable.length === 0;
   const buildHref = `/build/departments/${departmentId}/preventive-maintenance`;
   const tabs: Array<{ id: typeof view; label: string }> = [
     { id: "attention", label: "Needs attention" },
@@ -278,7 +281,7 @@ export function PmRunBoard({
         ))}
       </nav>
 
-      {publishedPlanCount === 0 && !hasPmAttention(counts) ? (
+      {publishedPlanCount === 0 && quiet ? (
         <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-6 text-sm text-zinc-700" data-testid="pm-run-no-plans">
           No Preventive Maintenance Plans are published.
           {canDraft ? (
@@ -293,7 +296,7 @@ export function PmRunBoard({
       ) : null}
 
       {view === "attention" ? (
-        publishedPlanCount > 0 && !hasPmAttention(counts) ? (
+        publishedPlanCount > 0 && quiet ? (
           <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-6 text-sm text-zinc-700" data-testid="pm-run-empty">
             No preventive maintenance needs attention right now.
           </p>
@@ -334,6 +337,14 @@ export function PmRunBoard({
               departmentId={departmentId}
               canConfigure={canConfigure}
             />
+            {unverifiable.map((row) => (
+              <PmRunRow
+                key={row.occurrenceId}
+                row={row}
+                departmentId={departmentId}
+                canConfigure={canConfigure}
+              />
+            ))}
           </div>
         )
       ) : null}

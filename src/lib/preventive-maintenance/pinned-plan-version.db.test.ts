@@ -95,6 +95,8 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
   const suffix = randomBytes(4).toString("hex");
   const facilityName = `Front Park ${suffix}`;
   const userIds: string[] = [];
+  let otherOrgId: string | null = null;
+  let otherUserId: string | null = null;
   try {
     for (const key of ["MANAGER", "STAFF"] as const) {
       await db.role.upsert({ where: { key }, create: { key, name: key }, update: { isActive: true } });
@@ -176,6 +178,7 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
     const dietaryEmail = `pm-pin-dietary-${suffix}@example.invalid`;
     const staffEmail = `pm-pin-staff-${suffix}@example.invalid`;
     const plantUserId = await account(plantEmail, managerRole.id, "MANAGER", plant.id);
+    const plantEmployee = await db.employee.findFirstOrThrow({ where: { userId: plantUserId }, select: { id: true } });
     const dietaryUserId = await account(dietaryEmail, managerRole.id, "MANAGER", dietary.id);
     const staffUserId = await account(staffEmail, staffRole.id, "STAFF", plant.id);
     const manager = session({
@@ -293,22 +296,29 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
     const motorRepair = await repair(`c${suffix}motor`.slice(0, 25), motor.id, "Service motor");
     const draftRepair = await repair(`c${suffix}draft`.slice(0, 25), draftOccurrence.id, "Service draft");
     const otherRepair = await repair(`c${suffix}other`.slice(0, 25), otherOccurrence.id, "Service other");
+    const upcoming = await occurrence(draft.id, "2026-12-17");
+    const upcomingRepair = await repair(`c${suffix}soon`.slice(0, 25), upcoming.id, "Service upcoming");
+    await db.repair.update({
+      where: { id: upcomingRepair.id },
+      data: { assignedEmployeeId: plantEmployee.id, status: "ASSIGNED" },
+    });
 
     async function ownerCounts() {
       const [users, organizations, facilities, employees, occurrences, repairs, plans, versions, notifications] = await Promise.all([
-        db.user.count(),
-        db.organization.count(),
-        db.facility.count(),
-        db.employee.count(),
-        db.preventiveMaintenanceOccurrence.count(),
-        db.repair.count(),
-        db.preventiveMaintenancePlan.count(),
-        db.preventiveMaintenancePlanVersion.count(),
-        db.notification.count(),
+        db.user.count({ where: { facilityId: facility.id } }),
+        db.organization.count({ where: { id: org.id } }),
+        db.facility.count({ where: { organizationId: org.id } }),
+        db.employee.count({ where: { facilityId: facility.id } }),
+        db.preventiveMaintenanceOccurrence.count({ where: { plan: { facilityId: facility.id } } }),
+        db.repair.count({ where: { unit: { facilityId: facility.id } } }),
+        db.preventiveMaintenancePlan.count({ where: { facilityId: facility.id } }),
+        db.preventiveMaintenancePlanVersion.count({ where: { plan: { facilityId: facility.id } } }),
+        db.notification.count({ where: { facilityId: facility.id } }),
       ]);
       return { users, organizations, facilities, employees, occurrences, repairs, plans, versions, notifications };
     }
     const pinsBefore = await db.preventiveMaintenanceOccurrence.findMany({
+      where: { plan: { facilityId: facility.id } },
       orderBy: { id: "asc" },
       select: { id: true, planVersionId: true, scheduledDate: true, status: true },
     });
@@ -347,7 +357,14 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
       [motor.id, draftOccurrence.id, otherOccurrence.id].sort(),
     );
     assert.equal(board.counts.overdue, 3);
-    assert.equal(new Set(stored.map((row) => row.occurrenceId)).size, 3);
+    assert.equal(board.counts.dueSoon, 0);
+    assert.equal(board.grouped.dueSoon.some((row) => row.occurrenceId === upcoming.id), false);
+    assert.equal(board.grouped.unverifiable?.some((row) => row.occurrenceId === upcoming.id && row.planName === UNAVAILABLE), true);
+    const upcomingDetail = await loadPmOccurrenceDetail(manager, { ...input, occurrenceId: upcoming.id });
+    assert.equal(upcomingDetail.row?.timeline?.entry.ownerStatusLabel, "Scheduled");
+    assert.equal(upcomingDetail.row?.scheduledDate, "2026-12-17");
+    assert.deepEqual(upcomingDetail.row?.workOrders.map((row) => row.id), [upcomingRepair.id]);
+    assert.equal(new Set(stored.map((row) => row.occurrenceId)).size, 4);
     assert.equal(stored.some((row) => row.planName === "New successor motor"), false);
     assert.equal(stored.some((row) => row.planName === "Probe draft"), false);
     assert.equal(stored.some((row) => row.planName === "Probe other plan"), false);
@@ -469,8 +486,56 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
     });
     assert.equal(outsiderRepair, null);
 
+    const otherDb = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    try {
+      const otherOrg = await otherDb.organization.create({ data: { name: `Other pin ${suffix}` } });
+      otherOrgId = otherOrg.id;
+      const otherFacility = await otherDb.facility.create({
+        data: { organizationId: otherOrg.id, displayName: `Other Park ${suffix}`, timezone: ZONE },
+      });
+      const otherUser = await otherDb.user.create({
+        data: {
+          email: `other-pin-${suffix}@example.invalid`,
+          displayName: "Other",
+          passwordHash,
+          facilityId: otherFacility.id,
+          roleId: managerRole.id,
+          emailVerifiedAt: NOW,
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      otherUserId = otherUser.id;
+      await otherDb.employee.create({
+        data: {
+          facilityId: otherFacility.id,
+          firstName: "Other",
+          lastName: "Person",
+          userId: otherUser.id,
+          roleType: "STAFF",
+          status: "ACTIVE",
+        },
+      });
+      assert.deepEqual(await ownerCounts(), before);
+    } finally {
+      await otherDb.$disconnect();
+    }
+    const insider = await db.employee.create({
+      data: {
+        facilityId: facility.id,
+        firstName: "Inside",
+        lastName: "Person",
+        roleType: "STAFF",
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    assert.equal((await ownerCounts()).employees, before.employees + 1);
+    await db.employee.delete({ where: { id: insider.id } });
+
     assert.deepEqual(await ownerCounts(), before);
     assert.deepEqual(await db.preventiveMaintenanceOccurrence.findMany({
+      where: { plan: { facilityId: facility.id } },
       orderBy: { id: "asc" },
       select: { id: true, planVersionId: true, scheduledDate: true, status: true },
     }), pinsBefore);
@@ -493,6 +558,14 @@ test("stored plan version reads keep the check and write nothing", { skip }, asy
     await db.maintenanceCategory.deleteMany({ where }).catch(() => undefined);
     await db.department.deleteMany({ where }).catch(() => undefined);
     await db.facility.deleteMany({ where: { displayName: facilityName } }).catch(() => undefined);
+    if (otherUserId) {
+      await db.employee.deleteMany({ where: { userId: otherUserId } }).catch(() => undefined);
+      await db.user.deleteMany({ where: { id: otherUserId } }).catch(() => undefined);
+    }
+    if (otherOrgId) {
+      await db.facility.deleteMany({ where: { organizationId: otherOrgId } }).catch(() => undefined);
+      await db.organization.deleteMany({ where: { id: otherOrgId } }).catch(() => undefined);
+    }
     await db.organization.deleteMany({ where: { name: { contains: suffix } } }).catch(() => undefined);
     await db.$disconnect();
   }

@@ -14,6 +14,15 @@ import {
   storedPlanVersionTitle,
 } from "./version-semantics";
 
+/** The queue needs the same stored identity as the repair detail. */
+export const pmQueueOccurrenceSelect = {
+  id: true,
+  scheduledDate: true,
+  planId: true,
+  planVersionId: true,
+  planVersion: { select: { id: true, planId: true, status: true, name: true } },
+} as const;
+
 /** One repair the caller is allowed to include in this obligation's history. */
 export type PmAuthorizedRepair = {
   id: string;
@@ -71,7 +80,9 @@ export function presentPmWorkOrderContext(input: {
 }): WorkOrderPmContext | null {
   if (input.workOrderKind !== "PREVENTIVE" || !input.pmOccurrence) return null;
   const version = input.pmOccurrence.planVersion ?? null;
-  const identityLoaded = Boolean(version && ("status" in version || "planId" in version));
+  const identityLoaded = Boolean(
+    input.pmOccurrence.planVersionId || (version && ("status" in version || "planId" in version)),
+  );
   let detailsWithheld = false;
   let planName = version?.name?.trim() ?? "";
   if (identityLoaded && version) {
@@ -132,6 +143,7 @@ export function presentPmWorkOrderContext(input: {
     relatedRepairIds: history.map((row) => row.id),
     activeRepairId: active?.id ?? null,
     label: planName,
+    versionDetailsEligible: !detailsWithheld,
     completedAt: input.pmOccurrence.completedAt,
     skippedAt: input.pmOccurrence.skippedAt,
   });
