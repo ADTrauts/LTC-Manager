@@ -427,12 +427,14 @@ export function incompletePreventiveChecks(data: PresentedPreventiveMaintenance 
   }] : [];
 }
 
-function formatRecordedOutcome(iso: string | null, timeZone: string): string | null {
+function formatRecordedOutcome(iso: string | null, timeZone: string, serviceDate: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
+  const outcomeDay = toServiceDateKey(getFacilityServiceDate(timeZone, date));
   return new Intl.DateTimeFormat("en-US", {
     timeZone,
+    year: outcomeDay.slice(0, 4) === serviceDate.slice(0, 4) ? undefined : "numeric",
     month: "short",
     day: "numeric",
     hour: "numeric",
@@ -919,7 +921,7 @@ export function presentOperationalReviewDay(
       ownerStatus: row.ownerStatus,
       outcomeLabel: preventiveMaintenanceOutcomeLabel(row.calendarBand, row.ownerStatus),
       scheduledDateLabel: formatServiceDateLabel(row.serviceDate),
-      outcomeAtLabel: formatRecordedOutcome(row.outcomeAt, model.timezone),
+      outcomeAtLabel: formatRecordedOutcome(row.outcomeAt, model.timezone, row.serviceDate),
       reason: row.skipReason,
       disclosure: row.disclosure,
       href: row.repairId ? `/repairs/${row.repairId}` : null,

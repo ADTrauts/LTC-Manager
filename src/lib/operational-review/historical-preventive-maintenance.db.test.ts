@@ -505,6 +505,54 @@ test("historical preventive maintenance reads keep the owner completion and writ
     assert.equal(neighbor.status, "withheld");
     assert.equal(neighbor.rows.length, 0);
 
+    // Keep the pointer and the room valid to isolate the version and time checks.
+    const restore = new Error("Rollback independent PM evidence probes");
+    await assert.rejects(db.$transaction(async (tx) => {
+      const readCheck = async (id: string) => {
+        const result = await loadHistoricalPreventiveMaintenance({ ...readInput, client: tx });
+        assert.equal(result.status, "evaluated");
+        const check = result.rows.find((row) => row.occurrenceKey === `pm:${id}`);
+        assert.ok(check);
+        return check;
+      };
+      const clean = await readCheck(weekly.id);
+      assert.equal(clean.repairId, replacement.repair.id);
+      assert.equal(clean.disclosure, null);
+      await tx.preventiveMaintenanceOccurrence.update({
+        where: { id: motor.id }, data: { planVersionId: evaporator.version.id },
+      });
+      const badPin = await readCheck(motor.id);
+      assert.equal(badPin.label, "Pinned check unavailable");
+      assert.equal(badPin.ownerStatus, "OPEN");
+      assert.equal(badPin.spaceId, roomC.id);
+
+      await tx.repair.update({
+        where: { id: replacement.repair.id }, data: { completedAt: new Date("2026-12-14T22:03:00Z") },
+      });
+      const disagreement = await readCheck(weekly.id);
+      await tx.repair.update({
+        where: { id: replacement.repair.id }, data: { completedAt: null },
+      });
+      const missing = await readCheck(weekly.id);
+      for (const check of [disagreement, missing]) {
+        assert.equal(check.ownerStatus, "COMPLETED");
+        assert.equal(check.outcomeAt, COMPLETED_AT.toISOString());
+        assert.equal(check.spaceId, roomD.id);
+      }
+      assert.deepEqual({
+        invalidPinLink: badPin.repairId,
+        conflictingTimeDisclosed: Boolean(disagreement.disclosure),
+        missingTimeDisclosed: Boolean(missing.disclosure),
+      }, {
+        invalidPinLink: null,
+        conflictingTimeDisclosed: true,
+        missingTimeDisclosed: true,
+      });
+      throw restore;
+    }, { timeout: 15_000 }), (error) => error === restore);
+    assert.deepEqual(await loadHistoricalPreventiveMaintenance(readInput), all);
+    assert.deepEqual(await ownerCounts(), before);
+
     // Exercise real relations inside a rolled-back transaction. Preserve the browser seed.
     const rollback = new Error("End PM report scope probe");
     await assert.rejects(db.$transaction(async (tx) => {

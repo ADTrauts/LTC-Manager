@@ -360,3 +360,33 @@ test("a verified empty day renders the PM section exactly once", () => {
   const html = textOf(presentOperationalReviewDay(model));
   assert.equal(html.split(PREVENTIVE_MAINTENANCE_EMPTY).length - 1, 1);
 });
+
+test("a later year's outcome is unambiguous in Day and Range without moving the scheduled check", () => {
+  const scheduled = "2025-12-14";
+  const model = dayModel(scheduled, activity([obligation({
+    serviceDate: scheduled, occurrenceKey: "pm:later", ownerStatus: "COMPLETED",
+    outcomeAt: OUTCOME.toISOString(),
+  })]));
+  const day = presentOperationalReviewDay(model);
+  const range = pmRange([model, dayModel("2025-12-15", activity([]))]);
+  assert.match(textOf(day), /Completed Dec 15, 2026, 12:02 AM/);
+  assert.equal(range.preventiveMaintenance?.rows[0]?.outcomeAtLabel, "Dec 15, 2026, 12:02 AM");
+  assert.deepEqual(range.presentedDays.map((row) => row.preventiveMaintenance?.distinctCount), [1, 0]);
+});
+
+test("the facility clock decides which side of New Year a skip belongs to", () => {
+  const scheduled = "2025-12-31";
+  for (const [instant, expected] of [
+    ["2026-01-01T07:59:00Z", "Dec 31, 11:59 PM"],
+    ["2026-01-01T08:00:00Z", "Jan 1, 2026, 12:00 AM"],
+  ] as const) {
+    const model = dayModel(scheduled, activity([obligation({
+      serviceDate: scheduled, occurrenceKey: "pm:year-end", ownerStatus: "SKIPPED",
+      outcomeAt: instant, skipReason: "Out for service",
+    })]));
+    model.timezone = "America/Los_Angeles";
+    const view = presentOperationalReviewDay(model);
+    assert.equal(view.preventiveMaintenance?.rows[0]?.outcomeAtLabel, expected);
+    assert.equal(view.preventiveMaintenance?.skippedCount, 1);
+  }
+});

@@ -50,6 +50,7 @@ const occurrenceInclude = {
     select: {
       id: true,
       status: true,
+      completedAt: true,
       createdAt: true,
       responsibleDepartmentId: true,
       unit: { select: { facilityId: true } },
@@ -251,15 +252,20 @@ export async function loadHistoricalPreventiveMaintenance(input: {
       skippedAt: asDate(occurrence.skippedAt),
       now: input.now,
     });
+    // The closeout service writes both stamps at one instant. Never substitute one for the other.
+    const mayReadRepair = verified?.responsibleDepartmentId === occurrence.plan.departmentId &&
+      repairLinks.has(occurrence.plan.departmentId);
+    const timeConflict = mayReadRepair && !invalidCompletion && occurrence.status === "COMPLETED" &&
+      outcome.at != null && asDate(verified?.completedAt)?.getTime() !== outcome.at.getTime();
     const disclosures = [
       pinnedName ? null : "The pinned check name is unavailable.",
       outcome.disclosure,
+      timeConflict ? "The Work Order completion time is missing or differs from the recorded check." : null,
       invalidCompletion ? "The completing Work Order could not be verified." : null,
       snapshot && !verified ? "The recorded Work Order location could not be verified." : null,
     ].filter((line): line is string => Boolean(line));
-    const canLink = !invalidCompletion &&
-      verified?.responsibleDepartmentId === occurrence.plan.departmentId &&
-      repairLinks.has(occurrence.plan.departmentId);
+    // Repair detail also shows the pinned version. Do not link to a version we could not verify.
+    const canLink = Boolean(pinnedName) && !invalidCompletion && mayReadRepair;
     const projected = projectPreventiveMaintenance({
       occurrenceId: occurrence.id,
       planId: occurrence.planId,
