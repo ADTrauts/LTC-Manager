@@ -47,7 +47,7 @@ import {
   recordWorkOrderResponseTerminal,
 } from "./work-order-response";
 import { syncWorkOrderDueAttention } from "./work-order-overdue-attention";
-import { presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
+import { pmQueueOccurrenceSelect, presentPmWorkOrderContext } from "@/lib/preventive-maintenance/pm-context";
 import {
   mapRepairTradeToCategoryKey,
   presentWorkOrder,
@@ -1199,6 +1199,20 @@ export async function markReturnToServiceReady(
   return updated;
 }
 
+/** Return only the same verified PM title as the source line, without the internal version fields. */
+function workOrderReadFields<T extends { pmOccurrence: { id: string; scheduledDate: Date } | null }>(
+  repair: T,
+  preventive: ReturnType<typeof presentPmWorkOrderContext>,
+) {
+  const { pmOccurrence, ...fields } = repair;
+  return {
+    ...fields,
+    pmOccurrence: pmOccurrence && preventive
+      ? { id: pmOccurrence.id, scheduledDate: pmOccurrence.scheduledDate, planVersion: { name: preventive.planName } }
+      : null,
+  };
+}
+
 export async function loadWorkOrder(
   session: FacilitySession,
   input: { facilityId: string; departmentId: string; repairId: string; client?: DbClient },
@@ -1214,20 +1228,15 @@ export async function loadWorkOrder(
       procedureVersion: { select: { id: true, version: true, title: true, status: true } },
       vendor: true,
       assignedEmployee: { select: { id: true, firstName: true, lastName: true } },
-      pmOccurrence: {
-        select: {
-          id: true,
-          scheduledDate: true,
-          planVersion: { select: { name: true } },
-        },
-      },
+      pmOccurrence: { select: pmQueueOccurrenceSelect },
     },
   });
   if (!repair) throw new Error("Work Order not found.");
+  const preventive = presentPmWorkOrderContext(repair);
   return {
-    workOrder: repair,
+    workOrder: workOrderReadFields(repair, preventive),
     presentation: presentWorkOrder(repair),
-    preventive: presentPmWorkOrderContext(repair),
+    preventive,
   };
 }
 
@@ -1281,13 +1290,7 @@ export async function queryWorkOrderQueue(
       where,
       include: {
         maintenanceCategory: true,
-        pmOccurrence: {
-          select: {
-            id: true,
-            scheduledDate: true,
-            planVersion: { select: { name: true } },
-          },
-        },
+        pmOccurrence: { select: pmQueueOccurrenceSelect },
       },
       orderBy: [{ dueAt: "asc" }, { requestedAt: "asc" }],
       take,
@@ -1308,11 +1311,14 @@ export async function listWorkOrders(
   const client = input.client ?? prisma;
   await resolveWorkOrderActorAuthority(session, input.facilityId, input.departmentId, { purpose: "read" });
   const queue = await queryWorkOrderQueue(client, input);
-  const listed = queue.rows.map((workOrder) => ({
-    workOrder,
-    presentation: presentWorkOrder(workOrder),
-    preventive: presentPmWorkOrderContext(workOrder),
-  }));
+  const listed = queue.rows.map((workOrder) => {
+    const preventive = presentPmWorkOrderContext(workOrder);
+    return {
+      workOrder: workOrderReadFields(workOrder, preventive),
+      presentation: presentWorkOrder(workOrder),
+      preventive,
+    };
+  });
   return Object.assign(listed, { openCount: queue.openCount, detailIncomplete: queue.detailIncomplete });
 }
 

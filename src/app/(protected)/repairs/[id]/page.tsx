@@ -136,6 +136,8 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
           planVersion: {
             select: {
               id: true,
+              planId: true,
+              status: true,
               name: true,
               maintenanceCategory: { select: { label: true } },
               procedureVersion: {
@@ -522,11 +524,17 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Procedure</dt>
-              <dd data-testid="pm-context-procedure">{presentPmProcedureField(pmContext.procedureLabel)}</dd>
+              <dd data-testid="pm-context-procedure">
+                {pmContext.detailsWithheld ? "—" : presentPmProcedureField(pmContext.procedureLabel)}
+              </dd>
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Category</dt>
-              <dd>{pmContext.categoryLabel ?? repair.maintenanceCategory?.label ?? "—"}</dd>
+              <dd>
+                {pmContext.detailsWithheld
+                  ? "—"
+                  : pmContext.categoryLabel ?? repair.maintenanceCategory?.label ?? "—"}
+              </dd>
             </div>
             {pmContext.requirementLabels && pmContext.requirementLabels.length > 0 ? (
               <div className="sm:col-span-2">

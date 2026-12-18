@@ -86,7 +86,11 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Plan version</dt>
-            <dd>v{detail.versionNumber} · {detail.cadenceSummary}</dd>
+            <dd>
+              {detail.versionNumber != null && detail.cadenceSummary
+                ? `v${detail.versionNumber} · ${detail.cadenceSummary}`
+                : "—"}
+            </dd>
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Location</dt>
@@ -97,7 +101,7 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Priority</dt>
-            <dd>{formatPmRunPriority(row.priority)}</dd>
+            <dd>{row.versionDetailsEligible === false ? "—" : formatPmRunPriority(row.priority)}</dd>
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Category</dt>
@@ -105,7 +109,7 @@ export default async function PreventiveMaintenanceOccurrencePage({ params }: Pa
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Procedure</dt>
-            <dd>{presentPmProcedureField(row.procedureLabel)}</dd>
+            <dd>{row.versionDetailsEligible === false ? "—" : presentPmProcedureField(row.procedureLabel)}</dd>
           </div>
         </dl>
         {row.planStatus === "RETIRED" ? (

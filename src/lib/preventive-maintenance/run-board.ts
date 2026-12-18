@@ -67,6 +67,10 @@ export type PmRunRowInput = {
   skippedByLabel: string | null;
   completedAt: string | null;
   configurationIssue: PmRunConfigurationIssue | null;
+  /** False when the stored version is not this occurrence's published or superseded pin. */
+  versionDetailsEligible?: boolean;
+  /** False when a plan link would open an unverified version. */
+  planLinkEligible?: boolean;
   planVersionId?: string | null;
   departmentId?: string | null;
   assetId?: string | null;
@@ -114,6 +118,7 @@ export function withPmTimeline(
     relatedRepairIds: row.workOrders.map((item) => item.id),
     activeRepairId: active?.id ?? null,
     label: row.planName,
+    versionDetailsEligible: row.versionDetailsEligible,
     completedAt: row.completedAt,
     skippedAt: row.skippedAt,
     needsConfiguration: Boolean(row.configurationIssue),
@@ -157,8 +162,9 @@ export function isPmDueSoon(input: {
   scheduledDate: CivilDate | Date;
   facilityToday: CivilDate | Date;
   generationLeadDays: number;
+  versionDetailsEligible?: boolean;
 }): boolean {
-  if (input.occurrenceStatus !== "OPEN") return false;
+  if (input.occurrenceStatus !== "OPEN" || input.versionDetailsEligible === false) return false;
   const calendar = getOccurrenceCalendarState(input);
   if (calendar !== "UPCOMING") return false;
   return isOccurrenceEligibleForMaterialization({
@@ -300,6 +306,7 @@ export function groupPmRunBoard(rows: PmRunRowInput[]): {
   completed: PmRunRowInput[];
   skipped: PmRunRowInput[];
   projected: PmRunRowInput[];
+  unverifiable?: PmRunRowInput[];
   counts: PmRunBoardCounts;
 } {
   const overdue: PmRunRowInput[] = [];
@@ -310,6 +317,7 @@ export function groupPmRunBoard(rows: PmRunRowInput[]): {
   const completed: PmRunRowInput[] = [];
   const skipped: PmRunRowInput[] = [];
   const projected: PmRunRowInput[] = [];
+  const unverifiable: PmRunRowInput[] = [];
 
   for (const row of rows) {
     if (!row.occurrenceId) {
@@ -330,6 +338,11 @@ export function groupPmRunBoard(rows: PmRunRowInput[]): {
       continue;
     }
     const attention = classifyPmRunAttention(row);
+    // Keep a stored check in view when its lead window cannot be verified.
+    // A row already assigned to an attention group needs no second copy.
+    if (row.versionDetailsEligible === false && row.occurrenceStatus === "OPEN" && !attention.length) {
+      unverifiable.push(row);
+    }
     if (attention.includes("OVERDUE")) overdue.push(row);
     if (attention.includes("DUE_TODAY")) dueToday.push(row);
     if (attention.includes("UNASSIGNED")) unassigned.push(row);
@@ -349,6 +362,7 @@ export function groupPmRunBoard(rows: PmRunRowInput[]): {
     completed: sort("COMPLETED", completed),
     skipped: sort("SKIPPED", skipped),
     projected: sort("PROJECTED", projected),
+    ...(unverifiable.length ? { unverifiable: sort("DUE_SOON", unverifiable) } : {}),
     counts: {
       overdue: overdue.length,
       dueToday: dueToday.length,
