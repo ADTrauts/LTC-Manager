@@ -142,6 +142,15 @@ async function readWorkOrderActivity(input: {
   }
 }
 
+function preventiveDepartments(
+  day: { departmentIds: string[]; locations: { spaceId: string; responsibleDepartmentIds?: string[] }[] },
+  spaceId: string | null,
+) {
+  if (!spaceId) return day.departmentIds;
+  const room = day.locations.find((row) => row.spaceId === spaceId);
+  return day.departmentIds.filter((id) => room?.responsibleDepartmentIds?.includes(id));
+}
+
 async function readPreventiveMaintenance(input: {
   session: FacilitySession;
   facilityId: string;
@@ -225,9 +234,7 @@ async function renderRangeReport(input: {
   const preventiveMaintenance = await readPreventiveMaintenance({
     session: input.session,
     facilityId,
-    departmentIds: [...new Set(loaded.model.days.flatMap((day) =>
-      !spaceId || day.locations.some((room) => room.spaceId === spaceId) ? day.departmentIds : [],
-    ))],
+    departmentIds: [...new Set(loaded.model.days.flatMap((day) => preventiveDepartments(day, spaceId)))],
     spaceId,
     activeDepartmentId: departmentId,
     timeZone: loaded.model.timezone,
@@ -242,7 +249,9 @@ async function renderRangeReport(input: {
         days: loaded.model.days.map((day) => ({
           ...day,
           workOrders: workOrdersOnServiceDate(workOrders, day.serviceDate),
-          preventiveMaintenance: preventiveMaintenanceOnServiceDate(preventiveMaintenance, day.serviceDate),
+          preventiveMaintenance: preventiveMaintenanceOnServiceDate(
+            preventiveMaintenance, day.serviceDate, preventiveDepartments(day, spaceId),
+          ),
         })),
       }, { spaceId, definition })}
       spaceId={spaceId}
@@ -292,7 +301,7 @@ async function renderDayReport(input: {
   const preventiveMaintenance = await readPreventiveMaintenance({
     session: input.session,
     facilityId,
-    departmentIds: !spaceId || model.locations.some((room) => room.spaceId === spaceId) ? model.departmentIds : [],
+    departmentIds: preventiveDepartments(model, spaceId),
     spaceId,
     activeDepartmentId: requestedDepartmentId,
     timeZone: model.timezone,
@@ -303,7 +312,9 @@ async function renderDayReport(input: {
   const presentation = presentOperationalReviewDay({
     ...model,
     workOrders: workOrdersOnServiceDate(workOrders, model.serviceDate),
-    preventiveMaintenance: preventiveMaintenanceOnServiceDate(preventiveMaintenance, model.serviceDate),
+    preventiveMaintenance: preventiveMaintenanceOnServiceDate(
+      preventiveMaintenance, model.serviceDate, preventiveDepartments(model, spaceId),
+    ),
   }, {
     spaceId,
     todayKey: facts.todayKey,

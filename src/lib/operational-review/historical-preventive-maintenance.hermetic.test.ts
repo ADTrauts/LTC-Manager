@@ -284,3 +284,79 @@ test("partner review removes preventive maintenance from every nested label", ()
   }));
   assert.doesNotMatch(JSON.stringify(presentPartnerReviewRange(range)), hidden);
 });
+
+function pmRange(models: OperationalReviewDayViewModel[]) {
+  return presentOperationalReviewRange(composeOperationalReviewRange({
+    days: models,
+    startServiceDate: models[0]!.serviceDate,
+    endServiceDate: models[models.length - 1]!.serviceDate,
+    todayKey: "2026-12-16",
+  }));
+}
+
+test("a contradictory stamp is disclosed without borrowing a different outcome", () => {
+  for (const status of ["OPEN", "COMPLETED", "SKIPPED"]) {
+    const skip = new Date("2026-12-14T20:00:00Z");
+    const result = recordedPreventiveMaintenanceOutcome({ status, now: NOW, completedAt: OUTCOME, skippedAt: skip });
+    assert.equal(result.at, status === "OPEN" ? null : status === "COMPLETED" ? OUTCOME : skip);
+    assert.ok(result.disclosure, status);
+  }
+});
+
+test("an incomplete stored check keeps the count and blocks both all-clear messages", () => {
+  const model = dayModel(DAY, activity([obligation({
+    occurrenceKey: "pm:weekly", serviceDate: DAY, ownerStatus: "COMPLETED",
+    disclosure: "The recorded outcome time was not recorded.",
+  })]));
+  const day = presentOperationalReviewDay(model);
+  const range = pmRange([model, dayModel(LATER, activity([]))]);
+  assert.deepEqual([day.quiet, range.quiet], [false, false]);
+  assert.equal(range.preventiveMaintenance?.completedCount, 1);
+  assert.match(range.unavailableItems.map((item) => item.label).join(" "), /preventive maintenance/i);
+  assert.doesNotMatch(textOf(day), /No operational exceptions/);
+});
+
+test("a skip is visible in both summaries and the daily cell", () => {
+  const model = dayModel(PRIOR, activity([obligation({
+    occurrenceKey: "pm:filter", serviceDate: PRIOR, ownerStatus: "SKIPPED",
+    outcomeAt: "2026-12-13T16:12:00Z", skipReason: "Removed for certified service",
+  })]));
+  const range = pmRange([model, dayModel(DAY, activity([]))]);
+  for (const summary of [range.summaryItems, range.presentedDays[0]?.summaryItems]) {
+    assert.equal(summary?.find((row) => /skip/i.test(row.label))?.count, 1);
+  }
+  assert.match(range.days[0]!.exceptionLabels.join(" "), /skip/i);
+});
+
+test("a check due today is open and never adds to the overdue count", () => {
+  const today = "2026-12-16";
+  const range = pmRange([
+    dayModel(LATER, activity([obligation({ serviceDate: LATER, occurrenceKey: "pm:old", ownerStatus: "OPEN" })])),
+    dayModel(today, activity([obligation({ serviceDate: today, occurrenceKey: "pm:due", ownerStatus: "OPEN", calendarBand: "DUE" })])),
+  ]);
+  const summary = range.summaryItems.map((row) => row.label).join(" ");
+  assert.doesNotMatch(summary, /2 preventive maintenance checks overdue/);
+  assert.match(summary, /2 (?:preventive maintenance checks )?open/);
+  assert.equal(range.preventiveMaintenance?.openCount, 2);
+});
+
+test("a PM-only outage and a private skip leave no trace in partner flags", () => {
+  for (const places of [[], [location("2D", "Delaware Park")]]) {
+    const base = { ...dayModel(DAY), locations: places };
+    for (const source of [
+      activity([], "unavailable"),
+      activity([obligation({ serviceDate: DAY, occurrenceKey: "pm:skip", ownerStatus: "SKIPPED" })]),
+    ]) {
+      const internal = { ...base, preventiveMaintenance: source };
+      assert.deepEqual(presentPartnerReviewDay(presentOperationalReviewDay(internal)),
+        presentPartnerReviewDay(presentOperationalReviewDay(base)));
+      assert.deepEqual(presentPartnerReviewRange(pmRange([internal])), presentPartnerReviewRange(pmRange([base])));
+    }
+  }
+});
+
+test("a verified empty day renders the PM section exactly once", () => {
+  const model = { ...dayModel(DAY, activity([])), locations: [] };
+  const html = textOf(presentOperationalReviewDay(model));
+  assert.equal(html.split(PREVENTIVE_MAINTENANCE_EMPTY).length - 1, 1);
+});

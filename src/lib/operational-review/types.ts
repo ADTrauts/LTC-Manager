@@ -219,6 +219,8 @@ export type ReviewPreventiveMaintenancePlacement = "room" | "unit" | "unplaced";
  * The occurrence key stays `pm:{PreventiveMaintenanceOccurrence.id}`.
  */
 export type ReviewPreventiveMaintenanceRow = {
+  /** Internal owner key for partitioning the interval before presentation. */
+  departmentId?: string;
   occurrenceKey: string;
   serviceDate: string;
   label: string;

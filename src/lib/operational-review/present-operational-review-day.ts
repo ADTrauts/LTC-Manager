@@ -387,6 +387,46 @@ export function preventiveMaintenanceActivityLabel(counts: {
   return `${counts.distinctCount} scheduled ${noun} · ${counts.completedCount} completed · ${counts.skippedCount} skipped · ${counts.openCount} open`;
 }
 
+/** Day and Range use the same counts and the same exception language. */
+export function preventiveMaintenanceSummary(data: PresentedPreventiveMaintenance | null): ReviewSummaryItem[] {
+  if (!data || data.status === "withheld") return [];
+  const items: ReviewSummaryItem[] = [];
+  const { openCount, skippedCount } = data;
+  if (openCount) {
+    const overdue = new Set(data.rows
+      .filter((row) => row.ownerStatus === "OPEN" && row.outcomeLabel === "Overdue")
+      .map((row) => row.occurrenceKey)).size;
+    const noun = openCount === 1 ? "check" : "checks";
+    const state = overdue === openCount ? "overdue" : overdue ? `open · ${overdue} overdue` : "open";
+    items.push({
+      id: "preventive-maintenance-open",
+      name: overdue ? `Preventive maintenance open (${overdue} overdue)` : "Preventive maintenance open",
+      count: openCount,
+      label: `${openCount} preventive maintenance ${noun} ${state}`,
+    });
+  }
+  if (skippedCount) {
+    items.push({
+      id: "preventive-maintenance-skipped",
+      name: "Preventive maintenance skipped",
+      count: skippedCount,
+      label: `${skippedCount} preventive maintenance check${skippedCount === 1 ? "" : "s"} skipped`,
+    });
+  }
+  return items;
+}
+
+export function incompletePreventiveChecks(data: PresentedPreventiveMaintenance | null): ReviewSummaryItem[] {
+  if (!data || data.status === "withheld") return [];
+  const count = new Set(data.rows.filter((row) => row.disclosure).map((row) => row.occurrenceKey)).size;
+  return count ? [{
+    id: "preventive-maintenance-incomplete",
+    name: "Preventive maintenance checks with incomplete history",
+    count,
+    label: `Preventive maintenance history is incomplete for ${count} check${count === 1 ? "" : "s"}.`,
+  }] : [];
+}
+
 function formatRecordedOutcome(iso: string | null, timeZone: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
@@ -1011,17 +1051,7 @@ export function presentOperationalReviewDay(
       label: workOrderActivityLabel(workOrders),
     });
   }
-  if (preventiveMaintenance && preventiveMaintenance.status === "evaluated" && preventiveMaintenance.openCount > 0) {
-    const overdue = preventiveMaintenance.rows.some((row) => row.outcomeLabel === "Overdue");
-    summaryItems.push({
-      id: "preventive-maintenance-open",
-      name: "Preventive maintenance open",
-      count: preventiveMaintenance.openCount,
-      label: overdue
-        ? `${preventiveMaintenance.openCount} preventive maintenance check${preventiveMaintenance.openCount === 1 ? "" : "s"} overdue`
-        : `${preventiveMaintenance.openCount} preventive maintenance check${preventiveMaintenance.openCount === 1 ? "" : "s"} open`,
-    });
-  }
+  summaryItems.push(...preventiveMaintenanceSummary(preventiveMaintenance));
 
   const unavailableDomains: ReviewSummaryItem[] = [];
   const conflicts = milestoneItems.filter((row) => row.deadlineUncertain).length;
@@ -1106,6 +1136,7 @@ export function presentOperationalReviewDay(
       label: workOrders.message,
     });
   }
+  unavailableDomains.push(...incompletePreventiveChecks(preventiveMaintenance));
   if (preventiveMaintenance?.status === "unavailable" && preventiveMaintenance.message) {
     unavailableDomains.push({
       id: "preventive-maintenance-unavailable",
@@ -1168,7 +1199,9 @@ export function presentOperationalReviewDay(
     model.presence.exceptions.filter((row) => shiftInRoom(row)).length > 0 ||
     assets.length > 0 ||
     menuRows.length > 0 ||
-    unavailableDomains.some((item) => item.id !== "work-orders-unavailable");
+    unavailableDomains.some((item) =>
+      item.id !== "work-orders-unavailable" && !item.id.startsWith("preventive-maintenance-"),
+    );
   const hasAnyItem =
     hasOtherItems ||
     workOrderRows.length > 0 ||

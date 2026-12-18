@@ -505,6 +505,52 @@ test("historical preventive maintenance reads keep the owner completion and writ
     assert.equal(neighbor.status, "withheld");
     assert.equal(neighbor.rows.length, 0);
 
+    // Exercise real relations inside a rolled-back transaction. Preserve the browser seed.
+    const rollback = new Error("End PM report scope probe");
+    await assert.rejects(db.$transaction(async (tx) => {
+      await tx.unitSpaceResponsibility.deleteMany({ where: { spaceId: roomD.id, departmentId: plant.id } });
+      await tx.repair.update({
+        where: { id: waiting.repair.id },
+        data: { responsibleDepartmentId: dietary.id },
+      });
+      await tx.preventiveMaintenanceOccurrence.update({
+        where: { id: weekly.id },
+        data: { planVersionId: motorPlan.version.id, completedWorkOrderId: null },
+      });
+      const scoped = await loadHistoricalPreventiveMaintenance({
+        ...readInput,
+        session: { ...manager, uid: adminAccount.userId, role: "FACILITY_ADMINISTRATOR" },
+        activeDepartmentId: null,
+        client: tx,
+        spaceId: roomD.id,
+      });
+      const whole = await loadHistoricalPreventiveMaintenance({ ...readInput, client: tx });
+      const completed = whole.rows.find((row) => row.occurrenceKey === `pm:${weekly.id}`);
+      const transferred = whole.rows.find((row) => row.occurrenceKey === `pm:${motor.id}`);
+      assert.deepEqual({
+        roomCount: scoped.rows.length,
+        roomStatus: scoped.status,
+        keepsOwnerOutcome: completed?.outcomeAt,
+        pinWithheld: completed?.label === "Pinned check unavailable",
+        completionLink: completed?.repairId,
+        disclosed: Boolean(completed?.disclosure),
+        transferredLink: transferred?.repairId,
+        ownerCount: whole.rows.length,
+      }, {
+        roomCount: 0,
+        roomStatus: "withheld",
+        keepsOwnerOutcome: COMPLETED_AT.toISOString(),
+        pinWithheld: true,
+        completionLink: null,
+        disclosed: true,
+        transferredLink: null,
+        ownerCount: 3,
+      });
+      throw rollback;
+    }, { timeout: 15_000 }), (error) => error === rollback);
+    assert.deepEqual(await loadHistoricalPreventiveMaintenance(readInput), all);
+    assert.deepEqual(await ownerCounts(), before);
+
     if (keepSeed) {
       const directory = join(process.cwd(), "tmp");
       mkdirSync(directory, { recursive: true });

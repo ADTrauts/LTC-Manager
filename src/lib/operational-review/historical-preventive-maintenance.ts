@@ -43,7 +43,7 @@ const occurrenceInclude = {
     },
   },
   planVersion: {
-    select: { id: true, name: true },
+    select: { id: true, planId: true, status: true, name: true },
   },
   workOrders: {
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -51,6 +51,10 @@ const occurrenceInclude = {
       id: true,
       status: true,
       createdAt: true,
+      responsibleDepartmentId: true,
+      unit: { select: { facilityId: true } },
+      workOrderKind: true,
+      assetId: true,
       spaceId: true,
       unitId: true,
     },
@@ -78,7 +82,7 @@ function asDate(value: Date | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** Keep a matching stamp. A missing, contradictory, or future stamp stays unknown. */
+/** Only the matching stamp can be displayed. Disclose any contrary evidence. */
 export function recordedPreventiveMaintenanceOutcome(input: {
   status: string;
   completedAt: Date | null;
@@ -88,13 +92,17 @@ export function recordedPreventiveMaintenanceOutcome(input: {
   if (input.status !== "OPEN" && input.status !== "COMPLETED" && input.status !== "SKIPPED") {
     return { at: null, disclosure: "The recorded outcome is incomplete." };
   }
-  if (input.status === "OPEN") return { at: null, disclosure: null };
+  const conflict = "The recorded times conflict with the check status.";
+  if (input.status === "OPEN") {
+    return { at: null, disclosure: input.completedAt || input.skippedAt ? conflict : null };
+  }
   const stamp = input.status === "COMPLETED" ? input.completedAt : input.skippedAt;
   if (!stamp) return { at: null, disclosure: "The recorded outcome time was not recorded." };
   if (stamp.getTime() > input.now.getTime()) {
     return { at: null, disclosure: "The recorded outcome time is incomplete." };
   }
-  return { at: stamp, disclosure: null };
+  const other = input.status === "COMPLETED" ? input.skippedAt : input.completedAt;
+  return { at: stamp, disclosure: other ? conflict : null };
 }
 
 function placementOf(snapshot: { spaceId: string | null; unitId: string | null } | null): {
@@ -177,23 +185,43 @@ export async function loadHistoricalPreventiveMaintenance(input: {
   }
   if (ownerIds.length === 0) return partial ? unavailable() : withheld();
 
-  let occurrences: OccurrenceRow[];
-  try {
-    occurrences = await input.client.preventiveMaintenanceOccurrence.findMany({
+  const requestedRoom = input.spaceId?.trim() || null;
+  if (input.spaceId != null && !requestedRoom) return withheld();
+
+  // Prisma can load the related version and repairs in separate statements.
+  // Keep the room check, occurrence and repair chain on one snapshot.
+  async function readAuthorized(client: Db): Promise<OccurrenceRow[] | null> {
+    let ids = ownerIds;
+    if (requestedRoom) {
+      const room = await client.unitSpace.findFirst({
+        where: { id: requestedRoom, facilityId: input.facilityId, isActive: true },
+        select: { responsibilities: { select: { departmentId: true } } },
+      });
+      ids = ownerIds.filter((id) => room?.responsibilities?.some((row) => row.departmentId === id));
+      if (!ids.length) return null;
+    }
+    return client.preventiveMaintenanceOccurrence.findMany({
       where: {
         scheduledDate: { gte: start, lt: end },
-        plan: { facilityId: input.facilityId, departmentId: { in: ownerIds } },
+        plan: { facilityId: input.facilityId, departmentId: { in: ids } },
       },
       include: occurrenceInclude,
       orderBy: [{ scheduledDate: "asc" }, { id: "asc" }],
     });
+  }
+
+  let occurrences: OccurrenceRow[] | null;
+  try {
+    occurrences = "$transaction" in input.client
+      ? await input.client.$transaction(readAuthorized, { isolationLevel: "RepeatableRead", timeout: 15_000 })
+      : await readAuthorized(input.client);
   } catch {
     return unavailable(partial ? PREVENTIVE_MAINTENANCE_INCOMPLETE : PREVENTIVE_MAINTENANCE_UNAVAILABLE);
   }
+  if (!occurrences) return withheld();
 
   const zone = resolveFacilityTimezone(input.timeZone);
   const facilityToday = facilityCivilToday(zone, input.now);
-  const requestedRoom = input.spaceId?.trim() || null;
   const rows: ReviewPreventiveMaintenanceRow[] = [];
   for (const occurrence of occurrences) {
     const repairs = [...occurrence.workOrders].sort((left, right) => {
@@ -202,11 +230,21 @@ export async function loadHistoricalPreventiveMaintenance(input: {
       return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     });
     const { active, snapshot } = pmRepairSnapshot(repairs);
-    const place = placementOf(snapshot);
+    // Never select a predecessor merely because the governing repair fails verification.
+    const verified = snapshot &&
+      snapshot.unit?.facilityId === input.facilityId &&
+      snapshot.workOrderKind === "PREVENTIVE" &&
+      snapshot.assetId === occurrence.plan.assetId
+      ? snapshot : null;
+    const place = placementOf(verified);
     if (requestedRoom && place.spaceId !== requestedRoom) continue;
 
     const pin = occurrence.planVersion;
-    const pinnedName = pin && pin.id === occurrence.planVersionId ? pin.name.trim() : "";
+    const pinnedName = pin && pin.id === occurrence.planVersionId && pin.planId === occurrence.planId &&
+      (pin.status === "PUBLISHED" || pin.status === "SUPERSEDED") ? pin.name.trim() : "";
+    const invalidCompletion = occurrence.status === "COMPLETED"
+      ? !verified || verified.id !== occurrence.completedWorkOrderId || verified.status !== "COMPLETED"
+      : Boolean(occurrence.completedWorkOrderId);
     const outcome = recordedPreventiveMaintenanceOutcome({
       status: occurrence.status,
       completedAt: asDate(occurrence.completedAt),
@@ -216,8 +254,12 @@ export async function loadHistoricalPreventiveMaintenance(input: {
     const disclosures = [
       pinnedName ? null : "The pinned check name is unavailable.",
       outcome.disclosure,
+      invalidCompletion ? "The completing Work Order could not be verified." : null,
+      snapshot && !verified ? "The recorded Work Order location could not be verified." : null,
     ].filter((line): line is string => Boolean(line));
-    const canLink = repairLinks.has(occurrence.plan.departmentId);
+    const canLink = !invalidCompletion &&
+      verified?.responsibleDepartmentId === occurrence.plan.departmentId &&
+      repairLinks.has(occurrence.plan.departmentId);
     const projected = projectPreventiveMaintenance({
       occurrenceId: occurrence.id,
       planId: occurrence.planId,
@@ -239,6 +281,7 @@ export async function loadHistoricalPreventiveMaintenance(input: {
     });
     rows.push({
       occurrenceKey: projected.entry.identity.occurrenceKey,
+      departmentId: occurrence.plan.departmentId,
       serviceDate: projected.entry.identity.serviceDate,
       label: projected.entry.label,
       ownerStatus: projected.entry.ownerStatus,
@@ -263,9 +306,12 @@ export async function loadHistoricalPreventiveMaintenance(input: {
 export function preventiveMaintenanceOnServiceDate(
   activity: ReviewPreventiveMaintenance,
   serviceDate: string,
+  departmentIds: readonly string[],
 ): ReviewPreventiveMaintenance {
   return {
     ...activity,
-    rows: activity.rows.filter((row) => row.serviceDate === serviceDate),
+    rows: activity.rows.filter((row) =>
+      row.serviceDate === serviceDate && row.departmentId != null && departmentIds.includes(row.departmentId),
+    ),
   };
 }

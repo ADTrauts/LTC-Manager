@@ -19,6 +19,8 @@ import {
   milestoneInRoom,
   countOwnerWorkOrderActivity,
   countPreventiveMaintenance,
+  incompletePreventiveChecks,
+  preventiveMaintenanceSummary,
   presentOperationalReviewDay,
   workOrderActivityLabel,
   type LocationFilterOption,
@@ -531,21 +533,8 @@ export function presentOperationalReviewRange(
         rows: preventiveRows,
       }
     : null;
-  if (
-    preventiveMaintenance &&
-    preventiveMaintenance.status === "evaluated" &&
-    preventiveMaintenance.openCount > 0
-  ) {
-    const overdue = preventiveMaintenance.rows.some((row) => row.outcomeLabel === "Overdue");
-    summaryItems.push({
-      id: "preventive-maintenance-open",
-      name: "Preventive maintenance open",
-      count: preventiveMaintenance.openCount,
-      label: overdue
-        ? `${preventiveMaintenance.openCount} preventive maintenance check${preventiveMaintenance.openCount === 1 ? "" : "s"} overdue`
-        : `${preventiveMaintenance.openCount} preventive maintenance check${preventiveMaintenance.openCount === 1 ? "" : "s"} open`,
-    });
-  }
+  summaryItems.push(...preventiveMaintenanceSummary(preventiveMaintenance));
+  unavailableItems.push(...incompletePreventiveChecks(preventiveMaintenance));
   if (preventiveMaintenance?.status === "unavailable" && preventiveMaintenance.message) {
     unavailableItems.push({
       id: "preventive-maintenance-unavailable",

@@ -179,14 +179,11 @@ export function CanonicalReview({
       ) : null}
 
       {presentation.empty ? (
-        <>
-          <EmptyState
-            icon="review"
-            tone="neutral"
-            title="No Audit / Reports items were found for this service day."
-          />
-          <PreventiveMaintenanceReview data={presentation.preventiveMaintenance} />
-        </>
+        <EmptyState
+          icon="review"
+          tone="neutral"
+          title="No Audit / Reports items were found for this service day."
+        />
       ) : (
         <section className="grid gap-4 lg:grid-cols-2">
           <ReviewCard title="Day summary" testId="review-day-summary">
