@@ -44,6 +44,37 @@ export function isHistoricallyPublishedPmVersion(
   return status === "PUBLISHED" || status === "SUPERSEDED";
 }
 
+export const PINNED_CHECK_UNAVAILABLE = "Pinned check unavailable";
+
+/**
+ * The occurrence stores the version it was scheduled under.
+ * That row is readable only when it is still that id, on that plan, and published or superseded.
+ */
+export function isEligibleStoredPlanVersion(input: {
+  planId: string | null | undefined;
+  planVersionId: string | null | undefined;
+  version:
+    | {
+        id?: string | null;
+        planId?: string | null;
+        status?: string | null;
+      }
+    | null
+    | undefined;
+}): boolean {
+  const version = input.version;
+  if (!version?.id || !input.planVersionId || version.id !== input.planVersionId) return false;
+  if (!version.planId || !input.planId || version.planId !== input.planId) return false;
+  if (!version.status || !isHistoricallyPublishedPmVersion(version.status)) return false;
+  return true;
+}
+
+/** Blank and unverified names use the same unavailable title. Links still require a real name. */
+export function storedPlanVersionTitle(name: string | null | undefined, eligible: boolean): string {
+  const trimmed = eligible ? name?.trim() ?? "" : "";
+  return trimmed || PINNED_CHECK_UNAVAILABLE;
+}
+
 export function getOccurrenceCalendarState(input: {
   scheduledDate: CivilDate | Date;
   facilityToday: CivilDate | Date;

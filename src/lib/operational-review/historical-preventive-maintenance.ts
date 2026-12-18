@@ -12,6 +12,10 @@ import { isFacilityAdministratorRole } from "@/lib/facility-admin";
 import { pmRepairSnapshot } from "@/lib/preventive-maintenance/active-work-order";
 import { resolvePmPlanAuthority } from "@/lib/preventive-maintenance/authority";
 import { civilDateToUtcMidnight, facilityCivilToday, parseCivilDate } from "@/lib/preventive-maintenance/civil-date";
+import {
+  isEligibleStoredPlanVersion,
+  PINNED_CHECK_UNAVAILABLE,
+} from "@/lib/preventive-maintenance/version-semantics";
 import { resolveFacilityTimezone } from "@/lib/operational-time";
 import { projectPreventiveMaintenance } from "@/lib/timeline/project-preventive-maintenance";
 
@@ -241,8 +245,11 @@ export async function loadHistoricalPreventiveMaintenance(input: {
     if (requestedRoom && place.spaceId !== requestedRoom) continue;
 
     const pin = occurrence.planVersion;
-    const pinnedName = pin && pin.id === occurrence.planVersionId && pin.planId === occurrence.planId &&
-      (pin.status === "PUBLISHED" || pin.status === "SUPERSEDED") ? pin.name.trim() : "";
+    const pinnedName = isEligibleStoredPlanVersion({
+      planId: occurrence.planId,
+      planVersionId: occurrence.planVersionId,
+      version: pin,
+    }) ? pin.name.trim() : "";
     const invalidCompletion = occurrence.status === "COMPLETED"
       ? !verified || verified.id !== occurrence.completedWorkOrderId || verified.status !== "COMPLETED"
       : Boolean(occurrence.completedWorkOrderId);
@@ -281,7 +288,7 @@ export async function loadHistoricalPreventiveMaintenance(input: {
       assetId: occurrence.plan.assetId,
       relatedRepairIds: canLink && snapshot ? [snapshot.id] : [],
       activeRepairId: canLink ? active?.id ?? null : null,
-      label: pinnedName || "Pinned check unavailable",
+      label: pinnedName || PINNED_CHECK_UNAVAILABLE,
       completedAt: occurrence.status === "COMPLETED" ? outcome.at : null,
       skippedAt: occurrence.status === "SKIPPED" ? outcome.at : null,
     });

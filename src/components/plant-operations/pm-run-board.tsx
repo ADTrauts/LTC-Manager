@@ -86,7 +86,9 @@ function PmRunRow({
       <dl className="mt-2 grid gap-x-4 gap-y-0.5 text-xs text-zinc-600 sm:grid-cols-2">
         <div>
           <dt className="inline text-zinc-500">Priority: </dt>
-          <dd className="inline">{formatPmRunPriority(row.priority)}</dd>
+          <dd className="inline">
+            {row.versionDetailsEligible === false ? "—" : formatPmRunPriority(row.priority)}
+          </dd>
         </div>
         <div>
           <dt className="inline text-zinc-500">Category: </dt>
@@ -143,15 +145,17 @@ function PmRunRow({
           })}
         </ul>
       ) : null}
-      <p className="mt-2 text-xs">
-        <Link
-          href={preventiveMaintenancePlanHref(departmentId, row.planId)}
-          className="font-medium underline underline-offset-2"
-          data-testid="pm-view-plan"
-        >
-          {canConfigure ? "Configure Plan" : "View Plan"}
-        </Link>
-      </p>
+      {row.planLinkEligible === false ? null : (
+        <p className="mt-2 text-xs">
+          <Link
+            href={preventiveMaintenancePlanHref(departmentId, row.planId)}
+            className="font-medium underline underline-offset-2"
+            data-testid="pm-view-plan"
+          >
+            {canConfigure ? "Configure Plan" : "View Plan"}
+          </Link>
+        </p>
+      )}
     </article>
   );
 }

@@ -8,6 +8,11 @@ import { projectPreventiveMaintenance, type ProjectedPreventiveMaintenance } fro
 
 import { pmRepairSnapshot } from "./active-work-order";
 import { type CivilDate, facilityCivilToday, parseCivilDate } from "./civil-date";
+import {
+  isEligibleStoredPlanVersion,
+  PINNED_CHECK_UNAVAILABLE,
+  storedPlanVersionTitle,
+} from "./version-semantics";
 
 /** One repair the caller is allowed to include in this obligation's history. */
 export type PmAuthorizedRepair = {
@@ -26,6 +31,8 @@ export type WorkOrderPmContext = {
   categoryLabel?: string | null;
   procedureLabel?: string | null;
   requirementLabels?: string[];
+  /** True when the stored version failed the pin check and its details were withheld. */
+  detailsWithheld?: boolean;
   assetName?: string | null;
   /** Absent when the caller did not supply the stored occurrence status. */
   timeline: ProjectedPreventiveMaintenance | null;
@@ -52,7 +59,9 @@ export function presentPmWorkOrderContext(input: {
     skippedAt?: Date | string | null;
     plan?: { asset?: { name: string } | null } | null;
     planVersion?: {
-      id?: string;
+      id?: string | null;
+      planId?: string | null;
+      status?: string | null;
       name: string;
       maintenanceCategory?: { label: string } | null;
       procedureVersion?: { version: number; title: string; article?: { title: string } | null } | null;
@@ -61,9 +70,27 @@ export function presentPmWorkOrderContext(input: {
   } | null;
 }): WorkOrderPmContext | null {
   if (input.workOrderKind !== "PREVENTIVE" || !input.pmOccurrence) return null;
-  const planName = input.pmOccurrence.planVersion?.name?.trim();
-  if (!planName) return null;
-  const procedure = input.pmOccurrence.planVersion?.procedureVersion;
+  const version = input.pmOccurrence.planVersion ?? null;
+  const identityLoaded = Boolean(version && ("status" in version || "planId" in version));
+  let detailsWithheld = false;
+  let planName = version?.name?.trim() ?? "";
+  if (identityLoaded && version) {
+    const eligible = isEligibleStoredPlanVersion({
+      planId: input.pmOccurrence.planId,
+      planVersionId: input.pmOccurrence.planVersionId,
+      version,
+    });
+    detailsWithheld = !eligible;
+    planName = storedPlanVersionTitle(version.name, eligible);
+  } else if (!planName) {
+    if (input.pmOccurrence.planId && input.pmOccurrence.planVersionId) {
+      detailsWithheld = true;
+      planName = PINNED_CHECK_UNAVAILABLE;
+    } else {
+      return null;
+    }
+  }
+  const procedure = detailsWithheld ? null : version?.procedureVersion;
   const scheduledDate = parseCivilDate(input.pmOccurrence.scheduledDate);
   const labels = {
     occurrenceId: input.pmOccurrence.id,
@@ -71,13 +98,14 @@ export function presentPmWorkOrderContext(input: {
     planName,
     scheduledDate,
     occurrenceStatus: input.pmOccurrence.status,
-    categoryLabel: input.pmOccurrence.planVersion?.maintenanceCategory?.label ?? null,
+    categoryLabel: detailsWithheld ? null : version?.maintenanceCategory?.label ?? null,
     procedureLabel: procedure
       ? `${procedure.article?.title || procedure.title} v${procedure.version}`
       : null,
-    requirementLabels:
-      input.pmOccurrence.planVersion?.recordRequirements
-        ?.flatMap((row) => (row.templateName ? [row.templateName] : [])) ?? [],
+    requirementLabels: detailsWithheld
+      ? []
+      : version?.recordRequirements?.flatMap((row) => (row.templateName ? [row.templateName] : [])) ?? [],
+    ...(detailsWithheld ? { detailsWithheld: true } : {}),
     assetName: input.pmOccurrence.plan?.asset?.name ?? null,
     timeline: null as ProjectedPreventiveMaintenance | null,
   };
@@ -90,7 +118,9 @@ export function presentPmWorkOrderContext(input: {
   labels.timeline = projectPreventiveMaintenance({
     occurrenceId: input.pmOccurrence.id,
     planId: input.pmOccurrence.planId ?? "",
-    planVersionId: input.pmOccurrence.planVersionId ?? input.pmOccurrence.planVersion?.id ?? null,
+    planVersionId: detailsWithheld
+      ? input.pmOccurrence.planVersionId ?? null
+      : input.pmOccurrence.planVersionId ?? version?.id ?? null,
     scheduledDate,
     status,
     facilityToday,

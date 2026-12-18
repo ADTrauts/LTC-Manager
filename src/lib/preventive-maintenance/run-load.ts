@@ -27,6 +27,7 @@ import {
   type PmRunWorkOrderSummary,
 } from "./run-board";
 import { formatCadenceSummary } from "./presentation";
+import { isEligibleStoredPlanVersion, PINNED_CHECK_UNAVAILABLE } from "./version-semantics";
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 
@@ -53,6 +54,7 @@ const occurrenceInclude = {
   planVersion: {
     select: {
       id: true,
+      planId: true,
       version: true,
       name: true,
       status: true,
@@ -242,13 +244,22 @@ async function occurrenceToRow(
     unitName: occurrence.plan.asset.unit.name,
     spaceName: occurrence.plan.asset.space?.name ?? null,
   });
+  const pin = occurrence.planVersion;
+  const versionEligible = isEligibleStoredPlanVersion({
+    planId: occurrence.planId,
+    planVersionId: occurrence.planVersionId,
+    version: pin,
+  });
+  const pinnedName = versionEligible && pin ? pin.name.trim() : "";
   let configurationIssue: PmRunConfigurationIssue | null = null;
   if (occurrence.status === "OPEN" && !active && occurrence.workOrders.length === 0) {
-    configurationIssue = await diagnoseMissingWorkOrder(client, {
-      planStatus: occurrence.plan.status,
-      assetStatus: occurrence.plan.asset.status,
-      version: occurrence.planVersion,
-    });
+    configurationIssue = versionEligible && pin
+      ? await diagnoseMissingWorkOrder(client, {
+          planStatus: occurrence.plan.status,
+          assetStatus: occurrence.plan.asset.status,
+          version: pin,
+        })
+      : presentPmConfigurationIssue("WORK_ORDER_MISSING", "Work Order could not be generated.");
   }
   const repairPlace = placeIdOf(snapshot);
   const assetPlace = placeIdOf(occurrence.plan.asset);
@@ -262,7 +273,7 @@ async function occurrenceToRow(
       assetId: occurrence.plan.asset.id,
       unitId: place.unitId,
       spaceId: place.spaceId,
-      planName: occurrence.planVersion.name,
+      planName: pinnedName || PINNED_CHECK_UNAVAILABLE,
       planStatus: occurrence.plan.status,
       assetName: occurrence.plan.asset.name,
       assetCode: occurrence.plan.asset.assetCode,
@@ -271,11 +282,13 @@ async function occurrenceToRow(
       locationIsPreview: !locationFromSnapshot,
       scheduledDate: parseCivilDate(occurrence.scheduledDate),
       occurrenceStatus: occurrence.status,
-      generationLeadDays: occurrence.planVersion.generationLeadDays,
+      generationLeadDays: pin?.generationLeadDays ?? 0,
       facilityToday,
-      categoryLabel: occurrence.planVersion.maintenanceCategory?.label ?? null,
-      priority: occurrence.planVersion.priority,
-      procedureLabel: procedureLabel(occurrence.planVersion.procedureVersion),
+      categoryLabel: versionEligible && pin ? pin.maintenanceCategory?.label ?? null : null,
+      priority: pin?.priority ?? "MEDIUM",
+      procedureLabel: versionEligible && pin ? procedureLabel(pin.procedureVersion) : null,
+      versionDetailsEligible: versionEligible,
+      planLinkEligible: Boolean(pinnedName),
       workOrders: toWorkOrders(occurrence.workOrders),
       skipReason: occurrence.skipReason,
       skippedAt: occurrence.skippedAt ? occurrence.skippedAt.toISOString() : null,
@@ -541,12 +554,15 @@ export async function loadPmOccurrenceDetail(
   if (!occurrence) return { authority, facilityToday, row: null as PmRunRowInput | null, planHref: null as string | null, cadenceSummary: null as string | null, versionNumber: null as number | null };
 
   const row = await occurrenceToRow(client, occurrence, facilityToday, { now, timeZone: facility?.timezone });
+  const verified = Boolean(row.versionDetailsEligible && occurrence.planVersion);
   return {
     authority,
     facilityToday,
     row,
-    planHref: preventiveMaintenancePlanHref(input.departmentId, occurrence.plan.id),
-    cadenceSummary: formatCadenceSummary(occurrence.planVersion.intervalMonths),
-    versionNumber: occurrence.planVersion.version,
+    planHref: row.planLinkEligible
+      ? preventiveMaintenancePlanHref(input.departmentId, occurrence.plan.id)
+      : null,
+    cadenceSummary: verified ? formatCadenceSummary(occurrence.planVersion.intervalMonths) : null,
+    versionNumber: verified ? occurrence.planVersion.version : null,
   };
 }

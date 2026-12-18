@@ -693,6 +693,7 @@ test("Run and detail share the pinned entry, and a denied detail reads nothing",
   };
   const version = {
     id: "v1",
+    planId: "p1",
     version: 1,
     name: "Check cooler",
     intervalMonths: 1,

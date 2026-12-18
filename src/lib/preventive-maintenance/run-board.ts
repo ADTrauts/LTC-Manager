@@ -67,6 +67,10 @@ export type PmRunRowInput = {
   skippedByLabel: string | null;
   completedAt: string | null;
   configurationIssue: PmRunConfigurationIssue | null;
+  /** False when the stored version is not this occurrence's published or superseded pin. */
+  versionDetailsEligible?: boolean;
+  /** False when a plan link would open an unverified version. */
+  planLinkEligible?: boolean;
   planVersionId?: string | null;
   departmentId?: string | null;
   assetId?: string | null;
