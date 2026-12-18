@@ -22,6 +22,7 @@ import {
 } from "./review-layout";
 import { AuditRecordsPanel } from "./audit-records-panel";
 import { TimingAuditPanel } from "./timing-audit-panel";
+import { PreventiveMaintenanceReview } from "./preventive-maintenance-review";
 import { ReviewDateForm } from "./review-date-form";
 import { ReviewModeNav } from "./review-mode-nav";
 
@@ -178,11 +179,14 @@ export function CanonicalReview({
       ) : null}
 
       {presentation.empty ? (
-        <EmptyState
-          icon="review"
-          tone="neutral"
-          title="No Audit / Reports items were found for this service day."
-        />
+        <>
+          <EmptyState
+            icon="review"
+            tone="neutral"
+            title="No Audit / Reports items were found for this service day."
+          />
+          <PreventiveMaintenanceReview data={presentation.preventiveMaintenance} />
+        </>
       ) : (
         <section className="grid gap-4 lg:grid-cols-2">
           <ReviewCard title="Day summary" testId="review-day-summary">
@@ -525,6 +529,8 @@ export function CanonicalReview({
           ) : null}
         </ReviewCard>
       ) : null}
+
+      <PreventiveMaintenanceReview data={presentation.preventiveMaintenance} />
 
       {presentation.assets.rows.length > 0 ? (
         <ReviewCard title="Asset impact" subtitle="Issues that affected operation that day." testId="review-assets">

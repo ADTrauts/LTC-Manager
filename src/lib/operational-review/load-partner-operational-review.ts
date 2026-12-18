@@ -22,14 +22,17 @@ function rewriteEvidenceHref<T extends { recordId: string | null; recordHref: st
 export function presentPartnerReviewDay(
   day: OperationalReviewDayPresentation,
 ): OperationalReviewDayPresentation {
-  const summaryItems = day.summaryItems.filter((item) => item.id !== "work-orders");
-  const unavailableDomains = day.unavailableDomains.filter((item) => item.id !== "work-orders-unavailable");
+  const summaryItems = day.summaryItems.filter((item) => item.id !== "work-orders" && item.id !== "preventive-maintenance-open");
+  const unavailableDomains = day.unavailableDomains.filter(
+    (item) => item.id !== "work-orders-unavailable" && item.id !== "preventive-maintenance-unavailable",
+  );
   const empty = day.emptyWithoutWorkOrders ?? day.empty;
   return {
     ...day,
     empty,
     quiet: !empty && !summaryItems.length && !unavailableDomains.length,
     workOrders: null,
+    preventiveMaintenance: null,
     summaryItems,
     unavailableDomains,
     locations: day.locations.map((location) => ({ ...location, currentLocationHref: null })),
@@ -48,8 +51,12 @@ export function presentPartnerReviewRange(
   range: OperationalReviewRangePresentation,
 ): OperationalReviewRangePresentation {
   const presentedDays = range.presentedDays.map(presentPartnerReviewDay);
-  const summaryItems = range.summaryItems.filter((item) => item.id !== "work-orders");
-  const unavailableItems = range.unavailableItems.filter((item) => item.id !== "work-orders-unavailable");
+  const summaryItems = range.summaryItems.filter(
+    (item) => item.id !== "work-orders" && item.id !== "preventive-maintenance-open",
+  );
+  const unavailableItems = range.unavailableItems.filter(
+    (item) => item.id !== "work-orders-unavailable" && item.id !== "preventive-maintenance-unavailable",
+  );
   const empty = presentedDays.every((day) => day.empty) && !summaryItems.length && !unavailableItems.length;
   // Daily labels were already formatted for the internal view. Rebuild from permitted facts.
   const days = presentedDays.map((day) => ({
@@ -65,6 +72,7 @@ export function presentPartnerReviewRange(
   return {
     ...range,
     workOrders: null,
+    preventiveMaintenance: null,
     summaryItems,
     unavailableItems,
     empty,

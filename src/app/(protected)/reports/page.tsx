@@ -24,7 +24,12 @@ import {
   loadHistoricalWorkOrderActivity,
   workOrdersOnServiceDate,
 } from "@/lib/operational-review/historical-work-orders";
-import type { ReviewWorkOrderActivity } from "@/lib/operational-review/types";
+import {
+  PREVENTIVE_MAINTENANCE_UNAVAILABLE,
+  loadHistoricalPreventiveMaintenance,
+  preventiveMaintenanceOnServiceDate,
+} from "@/lib/operational-review/historical-preventive-maintenance";
+import type { ReviewPreventiveMaintenance, ReviewWorkOrderActivity } from "@/lib/operational-review/types";
 import { presentReviewLocationsFromRuntime } from "@/lib/operational-review/present-review-locations-from-runtime";
 import { prisma } from "@/lib/prisma";
 import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
@@ -137,6 +142,29 @@ async function readWorkOrderActivity(input: {
   }
 }
 
+async function readPreventiveMaintenance(input: {
+  session: FacilitySession;
+  facilityId: string;
+  departmentIds: readonly string[];
+  spaceId: string | null;
+  activeDepartmentId: string | null;
+  timeZone: string;
+  startServiceDate: string;
+  endServiceDate: string;
+  now: Date;
+}): Promise<ReviewPreventiveMaintenance> {
+  try {
+    return await loadHistoricalPreventiveMaintenance({ client: prisma, ...input });
+  } catch {
+    return {
+      status: "unavailable",
+      message: PREVENTIVE_MAINTENANCE_UNAVAILABLE,
+      limitation: null,
+      rows: [],
+    };
+  }
+}
+
 async function renderRangeReport(input: {
   session: FacilitySession;
   facilityId: string;
@@ -194,6 +222,19 @@ async function renderRangeReport(input: {
     endServiceDate: loaded.model.endServiceDate,
     now,
   });
+  const preventiveMaintenance = await readPreventiveMaintenance({
+    session: input.session,
+    facilityId,
+    departmentIds: [...new Set(loaded.model.days.flatMap((day) =>
+      !spaceId || day.locations.some((room) => room.spaceId === spaceId) ? day.departmentIds : [],
+    ))],
+    spaceId,
+    activeDepartmentId: departmentId,
+    timeZone: loaded.model.timezone,
+    startServiceDate: loaded.model.startServiceDate,
+    endServiceDate: loaded.model.endServiceDate,
+    now,
+  });
   return (
     <CanonicalRangeReview
       presentation={presentOperationalReviewRange({
@@ -201,6 +242,7 @@ async function renderRangeReport(input: {
         days: loaded.model.days.map((day) => ({
           ...day,
           workOrders: workOrdersOnServiceDate(workOrders, day.serviceDate),
+          preventiveMaintenance: preventiveMaintenanceOnServiceDate(preventiveMaintenance, day.serviceDate),
         })),
       }, { spaceId, definition })}
       spaceId={spaceId}
@@ -247,9 +289,21 @@ async function renderDayReport(input: {
     endServiceDate: model.serviceDate,
     now,
   });
+  const preventiveMaintenance = await readPreventiveMaintenance({
+    session: input.session,
+    facilityId,
+    departmentIds: !spaceId || model.locations.some((room) => room.spaceId === spaceId) ? model.departmentIds : [],
+    spaceId,
+    activeDepartmentId: requestedDepartmentId,
+    timeZone: model.timezone,
+    startServiceDate: model.serviceDate,
+    endServiceDate: model.serviceDate,
+    now,
+  });
   const presentation = presentOperationalReviewDay({
     ...model,
     workOrders: workOrdersOnServiceDate(workOrders, model.serviceDate),
+    preventiveMaintenance: preventiveMaintenanceOnServiceDate(preventiveMaintenance, model.serviceDate),
   }, {
     spaceId,
     todayKey: facts.todayKey,

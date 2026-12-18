@@ -18,6 +18,7 @@ import {
 } from "./review-layout";
 import { AuditRecordsPanel } from "./audit-records-panel";
 import { TimingAuditPanel } from "./timing-audit-panel";
+import { PreventiveMaintenanceReview } from "./preventive-maintenance-review";
 import { ReviewDateForm } from "./review-date-form";
 import { ReviewModeNav } from "./review-mode-nav";
 
@@ -322,6 +323,7 @@ export function CanonicalRangeReview({
                 ) : null}
               </ReviewCard>
             ) : null}
+            <PreventiveMaintenanceReview data={presentation.preventiveMaintenance} />
           </section>
         </>
       ) : null}
