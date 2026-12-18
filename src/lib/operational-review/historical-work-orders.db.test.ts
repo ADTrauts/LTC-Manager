@@ -251,6 +251,9 @@ test("historical work order reads keep the recorded close and write nothing", { 
       description: "Requested from Food and Nutrition",
       dueAt: DUE_A,
     });
+    // The fixture supplies a historical request clock. Align its sole creation observation
+    // while it is still the only update, before writing any later status.
+    await db.repairUpdate.updateMany({ where: { repairId: cancelled.id }, data: { updatedAt: REQUESTED_A } });
     await updateWorkOrderStatus(plantSession, {
       client: db,
       now: CANCELLED_A,
@@ -273,6 +276,7 @@ test("historical work order reads keep the recorded close and write nothing", { 
       description: "Second cooler repair",
       dueAt: DUE_B,
     });
+    await db.repairUpdate.updateMany({ where: { repairId: completed.id }, data: { updatedAt: REQUESTED_B } });
     await updateWorkOrderStatus(plantSession, {
       client: db,
       now: HOLD_B,

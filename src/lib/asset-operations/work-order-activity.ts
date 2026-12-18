@@ -151,9 +151,12 @@ export function recordedWorkOrderEvents(input: {
     const at = group[0]?.updatedAt;
     if (!status || !validInstant(at)) continue;
     if (closedAt && status === closed && atTime > lastActiveBeforeClose) continue;
-    const reopened = awaitingReopen && (status === "OPEN" || status === "ASSIGNED" || status === "IN_PROGRESS");
+    const activeAfterClose = awaitingReopen && (status === "OPEN" || status === "ASSIGNED" || status === "IN_PROGRESS");
+    // A note can read active work and commit after another writer closes it.
+    // Keep its observed status. Only an earlier cycle can restart before a verified final close.
+    const reopened = activeAfterClose && (!closedAt || atTime < closedAt.getTime());
     // An opening snapshot is redundant. A return from a hold or assignment is not.
-    if (status === "OPEN" && !reopened && (previous == null || previous === "OPEN")) continue;
+    if (status === "OPEN" && !activeAfterClose && (previous == null || previous === "OPEN")) continue;
     previous = status;
     awaitingReopen = terminalStatus(status) != null;
     const visibleNote = group.find((update) => update.requesterVisible === true);

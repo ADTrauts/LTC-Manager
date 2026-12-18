@@ -533,3 +533,40 @@ test("a recorded Work Order room outside the current list stays distinct from an
   }
   assert.deepEqual(presentOperationalReviewDay(day, { spaceId: "2C" }).workOrders?.rows, []);
 });
+
+test("a status on a note written after the verified close cannot prove another reopening", () => {
+  for (const end of ["COMPLETED", "CANCELLED"]) {
+    for (const status of ["IN_PROGRESS", "OPEN", "ASSIGNED"]) {
+      const savedAt = new Date(COMPLETED_B.getTime() + 15);
+      const events = recordedWorkOrderEvents({
+        repair: repair("overlap", end, REQUESTED_B, COMPLETED_B),
+        updates: [
+          { id: "close", statusAfterUpdate: end, updatedAt: COMPLETED_B },
+          { id: "note", statusAfterUpdate: status, updatedAt: savedAt, updateText: "Thermostat check" },
+        ],
+      });
+      const note = events.find((event) => event.id === "wo-update:note");
+      assert.ok(note);
+      assert.equal(note.activity, "status_observed");
+      assert.equal(note.status, status);
+      assert.equal(note.at, savedAt);
+      assert.equal(note.detail, "Thermostat check");
+      assert.match(note.title, /^Work Order status observed/);
+      assert.deepEqual(events.filter((event) => !event.observation).map((event) => event.at), [REQUESTED_B, COMPLETED_B]);
+    }
+  }
+});
+
+test("a genuine restart before the final close stays visible beside a later note", () => {
+  const events = recordedWorkOrderEvents({
+    repair: repair("twice", "COMPLETED", REQUESTED, COMPLETED_B),
+    updates: [
+      { id: "first", statusAfterUpdate: "COMPLETED", updatedAt: DEADLINE },
+      { id: "return", statusAfterUpdate: "IN_PROGRESS", updatedAt: REQUESTED_B },
+      { id: "final", statusAfterUpdate: "COMPLETED", updatedAt: COMPLETED_B },
+      { id: "late", statusAfterUpdate: "IN_PROGRESS", updatedAt: new Date(COMPLETED_B.getTime() + 38) },
+    ],
+  });
+  assert.deepEqual(events.filter((event) => event.title.includes("reopened")).map((event) => event.id), ["wo-update:return"]);
+  assert.ok(events.some((event) => event.id === "wo-update:late" && event.observation));
+});
