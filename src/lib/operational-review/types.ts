@@ -211,6 +211,38 @@ export type ReviewWorkOrderEvent = {
   attribution: string | null;
 };
 
+/** Where the governing repair snapshot places the obligation. */
+export type ReviewPreventiveMaintenancePlacement = "room" | "unit" | "unplaced";
+
+/**
+ * One stored Preventive Maintenance obligation on its scheduled civil date.
+ * The occurrence key stays `pm:{PreventiveMaintenanceOccurrence.id}`.
+ */
+export type ReviewPreventiveMaintenanceRow = {
+  /** Internal owner key for partitioning the interval before presentation. */
+  departmentId?: string;
+  occurrenceKey: string;
+  serviceDate: string;
+  label: string;
+  ownerStatus: string;
+  calendarBand: string;
+  spaceId: string | null;
+  placement: ReviewPreventiveMaintenancePlacement;
+  /** Facility-local outcome instant, only when it belongs to the stored state and the review clock. */
+  outcomeAt: string | null;
+  skipReason: string | null;
+  disclosure: string | null;
+  /** Governing repair, and only when that repair's owner authorized the link. */
+  repairId: string | null;
+};
+
+export type ReviewPreventiveMaintenance = {
+  status: "evaluated" | "unavailable" | "withheld";
+  message: string | null;
+  limitation: string | null;
+  rows: ReviewPreventiveMaintenanceRow[];
+};
+
 export type ReviewWorkOrderActivity = {
   status: "evaluated" | "unavailable" | "withheld";
   message: string | null;
@@ -289,6 +321,8 @@ export type OperationalReviewDayViewModel = {
   };
   /** Absent on cached and partner reads. Private repair facts stay off the shared day cache. */
   workOrders?: ReviewWorkOrderActivity;
+  /** Absent on cached and partner reads. Private Preventive Maintenance facts stay off the shared day cache. */
+  preventiveMaintenance?: ReviewPreventiveMaintenance;
   menu: {
     availability: ReviewDomainAvailability;
     findings: ReviewMenuFinding[];

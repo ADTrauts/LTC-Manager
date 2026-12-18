@@ -18,10 +18,14 @@ import {
   formatServiceDateLabel,
   milestoneInRoom,
   countOwnerWorkOrderActivity,
+  countPreventiveMaintenance,
+  incompletePreventiveChecks,
+  preventiveMaintenanceSummary,
   presentOperationalReviewDay,
   workOrderActivityLabel,
   type LocationFilterOption,
   type OperationalReviewDayPresentation,
+  type PresentedPreventiveMaintenance,
   type PresentedWorkOrders,
   type ReviewSummaryItem,
 } from "./present-operational-review-day";
@@ -67,6 +71,7 @@ export type OperationalReviewRangePresentation = {
     impactDays: number;
   };
   workOrders: PresentedWorkOrders | null;
+  preventiveMaintenance: PresentedPreventiveMaintenance | null;
   presentedDays: OperationalReviewDayPresentation[];
 };
 
@@ -511,6 +516,40 @@ export function presentOperationalReviewRange(
     });
   }
 
+  const preventiveRows = presentedDays.flatMap((day) => day.preventiveMaintenance?.rows ?? []);
+  const preventiveSources = presentedDays.map((day) => day.preventiveMaintenance).filter((day) => day != null);
+  const preventiveMaintenance: PresentedPreventiveMaintenance | null = preventiveSources.length
+    ? {
+        status: preventiveSources.some((day) => day.status === "unavailable")
+          ? "unavailable"
+          : preventiveSources.every((day) => day.status === "withheld")
+            ? "withheld"
+            : "evaluated",
+        message:
+          preventiveSources.find((day) => day.status === "unavailable")?.message ??
+          (preventiveSources.every((day) => day.status === "withheld") ? preventiveSources[0]?.message ?? null : null),
+        limitation: preventiveSources.find((day) => day.limitation)?.limitation ?? null,
+        ...countPreventiveMaintenance(preventiveRows),
+        rows: preventiveRows,
+      }
+    : null;
+  summaryItems.push(...preventiveMaintenanceSummary(preventiveMaintenance));
+  unavailableItems.push(...incompletePreventiveChecks(preventiveMaintenance));
+  if (preventiveMaintenance?.status === "unavailable" && preventiveMaintenance.message) {
+    unavailableItems.push({
+      id: "preventive-maintenance-unavailable",
+      name: "Preventive maintenance unavailable",
+      count: preventiveSources.filter((day) => day.status === "unavailable").length,
+      label: preventiveMaintenance.message,
+    });
+  }
+  const preventiveBlocksClear = Boolean(
+    preventiveMaintenance &&
+      (preventiveMaintenance.status === "unavailable" ||
+        preventiveMaintenance.openCount > 0 ||
+        preventiveMaintenance.skippedCount > 0),
+  );
+
   const hasAnyItem =
     presentedDays.some((day) => !day.empty) ||
     summaryItems.length > 0 ||
@@ -526,6 +565,7 @@ export function presentOperationalReviewRange(
       hasAnyItem &&
       summaryItems.every((item) => item.id === "work-orders") &&
       unavailableItems.length === 0 &&
+      !preventiveBlocksClear &&
       !scopedDays.some((day) =>
         day.evidence.occurrences.some((row) => row.state === "overdue" || row.state === "needs_review"),
       ),
@@ -552,6 +592,7 @@ export function presentOperationalReviewRange(
       impactDays: totals.assetImpactDays,
     },
     workOrders,
+    preventiveMaintenance,
     presentedDays,
   };
 }

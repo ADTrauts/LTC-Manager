@@ -18,18 +18,24 @@ function rewriteEvidenceHref<T extends { recordId: string | null; recordHref: st
   };
 }
 
+function partnerSummaryItem(item: { id: string }) {
+  return item.id !== "work-orders" && item.id !== "work-orders-unavailable" &&
+    !item.id.startsWith("preventive-maintenance-");
+}
+
 /** Partner Review never links into internal Audit, Locations, Assets, or Work Orders. */
 export function presentPartnerReviewDay(
   day: OperationalReviewDayPresentation,
 ): OperationalReviewDayPresentation {
-  const summaryItems = day.summaryItems.filter((item) => item.id !== "work-orders");
-  const unavailableDomains = day.unavailableDomains.filter((item) => item.id !== "work-orders-unavailable");
+  const summaryItems = day.summaryItems.filter(partnerSummaryItem);
+  const unavailableDomains = day.unavailableDomains.filter(partnerSummaryItem);
   const empty = day.emptyWithoutWorkOrders ?? day.empty;
   return {
     ...day,
     empty,
     quiet: !empty && !summaryItems.length && !unavailableDomains.length,
     workOrders: null,
+    preventiveMaintenance: null,
     summaryItems,
     unavailableDomains,
     locations: day.locations.map((location) => ({ ...location, currentLocationHref: null })),
@@ -48,8 +54,8 @@ export function presentPartnerReviewRange(
   range: OperationalReviewRangePresentation,
 ): OperationalReviewRangePresentation {
   const presentedDays = range.presentedDays.map(presentPartnerReviewDay);
-  const summaryItems = range.summaryItems.filter((item) => item.id !== "work-orders");
-  const unavailableItems = range.unavailableItems.filter((item) => item.id !== "work-orders-unavailable");
+  const summaryItems = range.summaryItems.filter(partnerSummaryItem);
+  const unavailableItems = range.unavailableItems.filter(partnerSummaryItem);
   const empty = presentedDays.every((day) => day.empty) && !summaryItems.length && !unavailableItems.length;
   // Daily labels were already formatted for the internal view. Rebuild from permitted facts.
   const days = presentedDays.map((day) => ({
@@ -65,10 +71,11 @@ export function presentPartnerReviewRange(
   return {
     ...range,
     workOrders: null,
+    preventiveMaintenance: null,
     summaryItems,
     unavailableItems,
     empty,
-    quiet: range.workOrders
+    quiet: range.workOrders || range.preventiveMaintenance
       ? !empty && !summaryItems.length && !unavailableItems.length && days.every((day) => day.quiet || day.empty)
       : range.quiet,
     days,
