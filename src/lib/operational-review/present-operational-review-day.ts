@@ -759,7 +759,9 @@ export function presentOperationalReviewDay(
       repairCode: row.repairCode,
       title: row.title,
       spaceId: row.spaceId,
-      locationLabel: row.spaceId ? locationLabelFor(row.spaceId, model.locations) : "Unit",
+      locationLabel: row.spaceId
+        ? model.locations.find((place) => place.spaceId === row.spaceId)?.displayLabel ?? "Recorded location unavailable"
+        : "Unit",
       kind: row.kind,
       kindLabel: workOrderKindLabel(row.kind, row.observedStatus),
       atLabel: formatInstant(row.at, model.timezone) ?? "",

@@ -2,20 +2,76 @@
  * Phase 10A Asset history / timeline merge.
  */
 
+import { isPartnerFacilitySession, type FacilitySession } from "@/lib/auth";
+import { departmentFilterIdsForSession } from "@/lib/department-scope";
+import { isFacilityAdministratorRole } from "@/lib/facility-admin";
+import { resolveRequesterReportAuthority } from "@/lib/operational-requests/authority";
 import { prisma } from "@/lib/prisma";
 
 import { isAssetStatusHistoryLifecycleEvent } from "./ownership";
-import { recordedWorkOrderEvents } from "./work-order-activity";
+import { resolveWorkOrderActorAuthority } from "./work-order-access";
+import { recordedWorkOrderEvents, type WorkOrderActivityRepair, type WorkOrderActivityUpdate } from "./work-order-activity";
 import {
   assetStatusLabel,
   type AssetHistoryEvent,
 } from "./types";
 
 export type LoadAssetTimelineOptions = {
+  viewer?: FacilitySession;
   limit?: number;
   /** ISO timestamp or Date — return events strictly older than this (keyset). */
   cursor?: Date | string | null;
 };
+
+/** Asset access alone grants no rights to Plant notes. Resolve each department once per read. */
+export async function workOrderHistoryAccess(
+  viewer: FacilitySession | undefined,
+  repairs: readonly { responsibleDepartmentId: string | null; requestingDepartmentId: string | null }[],
+) {
+  const owners = new Set<string>();
+  const requesters = new Set<string>();
+  if (viewer && repairs.length && !isPartnerFacilitySession(viewer)) {
+    const facilityId = viewer.facilityId;
+    const administrator = isFacilityAdministratorRole(viewer.role);
+    const membership = administrator ? [] : await departmentFilterIdsForSession(viewer).catch(() => []);
+    const inScope = (id: string | null): id is string =>
+      !!id && (administrator || !!membership?.includes(id));
+    for (const departmentId of new Set(repairs.map((row) => row.responsibleDepartmentId).filter(inScope))) {
+      try {
+        const actor = await resolveWorkOrderActorAuthority(viewer, facilityId, departmentId, { purpose: "read" });
+        // A facility-administrator view can pass a read check without owning the repair.
+        if (actor.canManage) owners.add(departmentId);
+      } catch {
+        // Never substitute asset management rights for a denied or unavailable repair read.
+      }
+    }
+    for (const departmentId of new Set(repairs.map((row) => row.requestingDepartmentId).filter(inScope))) {
+      try {
+        const rights = await resolveRequesterReportAuthority(viewer, facilityId, departmentId);
+        if (rights.canViewRequesterStatus) requesters.add(departmentId);
+      } catch {
+        // Do not release a requester update without a verified requester.
+      }
+    }
+  }
+  return (repair: WorkOrderActivityRepair & {
+    responsibleDepartmentId: string | null;
+    requestingDepartmentId: string | null;
+    updates: WorkOrderActivityUpdate[];
+  }) => {
+    const owner = owners.has(repair.responsibleDepartmentId ?? "");
+    const requester = requesters.has(repair.requestingDepartmentId ?? "");
+    // Legacy internal history calls without a viewer retain opening and closing stamps only.
+    if (viewer && !owner && !requester) return { owner, events: [] };
+    const events = recordedWorkOrderEvents({
+      repair: owner ? repair : { ...repair, workPerformed: null },
+      updates: owner ? repair.updates : requester
+        ? repair.updates.filter((update) => update.requesterVisible === true)
+        : [],
+    });
+    return { owner, events };
+  };
+}
 
 function toDate(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value);
@@ -74,6 +130,7 @@ export async function loadAssetTimeline(
     prisma.repair.findMany({
       where: {
         assetId,
+        ...(options.viewer ? { unit: { facilityId: options.viewer.facilityId } } : {}),
         ...(cursorFilter ? { requestedAt: cursorFilter } : {}),
       },
       orderBy: { requestedAt: "desc" },
@@ -81,6 +138,8 @@ export async function loadAssetTimeline(
       select: {
         id: true,
         repairCode: true,
+        responsibleDepartmentId: true,
+        requestingDepartmentId: true,
         title: true,
         status: true,
         requestedAt: true,
@@ -93,11 +152,13 @@ export async function loadAssetTimeline(
         maintenanceCategory: { select: { key: true, label: true } },
         returnToServiceReady: true,
         updates: {
-          orderBy: { updatedAt: "desc" },
-          take: 8,
+          // Preserve predecessor status through later notes. Limit the resulting events instead.
+          where: { statusAfterUpdate: { not: null } },
+          orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
           select: {
             id: true,
             updateText: true,
+            requesterVisible: true,
             statusAfterUpdate: true,
             updatedAt: true,
           },
@@ -189,6 +250,7 @@ export async function loadAssetTimeline(
     }
   }
 
+  const historyFor = await workOrderHistoryAccess(options.viewer, repairs);
   for (const repair of repairs) {
     const openingDetail = [
       repair.repairCode,
@@ -197,19 +259,15 @@ export async function loadAssetTimeline(
     ]
       .filter(Boolean)
       .join(" · ");
-    for (const activity of recordedWorkOrderEvents({ repair, updates: repair.updates })) {
+    const { owner, events: activityRows } = historyFor(repair);
+    for (const activity of activityRows) {
       events.push({
         id: activity.id,
         kind: activity.historyKind,
         at: activity.at,
         title: activity.title,
-        detail:
-          activity.activity === "requested"
-            ? openingDetail
-            : activity.activity === "completed"
-              ? repair.workPerformed ?? repair.repairCode
-              : activity.detail,
-        href: `/repairs/${repair.id}`,
+        detail: owner && activity.activity === "requested" ? openingDetail : activity.detail,
+        href: owner ? `/repairs/${repair.id}` : null,
         status: activity.status,
       });
     }

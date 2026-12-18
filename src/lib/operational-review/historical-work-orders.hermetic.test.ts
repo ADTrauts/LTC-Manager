@@ -522,3 +522,14 @@ test("partner range labels include unrelated impacts and exclude repair counts a
   }));
   assert.doesNotMatch(html, /work orders?/i);
 });
+
+test("a recorded Work Order room outside the current list stays distinct from an unassigned place", () => {
+  const day = singleWorkOrderDay();
+  day.locations = [location("2D", "Delaware Park")];
+  for (const view of [presentOperationalReviewDay(day), singleDayRange(day).presentedDays[0]!]) {
+    const row = view.workOrders!.rows[0]!;
+    assert.equal(row.spaceId, "2C");
+    assert.equal(row.locationLabel, "Recorded location unavailable");
+  }
+  assert.deepEqual(presentOperationalReviewDay(day, { spaceId: "2C" }).workOrders?.rows, []);
+});

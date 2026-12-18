@@ -17,6 +17,8 @@ import bcrypt from "bcryptjs";
 
 import type { FacilitySession } from "@/lib/auth";
 import { ensureUserFacilityAccessGrant } from "@/lib/facility-access/assert-user-facility-access";
+import { loadAssetTimeline } from "@/lib/asset-operations/history";
+import { loadLocationHistory } from "@/lib/audit/location-history";
 import { createWorkOrder, updateWorkOrderStatus } from "@/lib/asset-operations/work-order-service";
 import { loadHistoricalWorkOrderActivity } from "@/lib/operational-review/historical-work-orders";
 import { presentOperationalReviewDay } from "@/lib/operational-review/present-operational-review-day";
@@ -420,6 +422,92 @@ test("historical work order reads keep the recorded close and write nothing", { 
         now: NOW,
       });
     }
+
+    // Simulate a committed transfer between the two projections of the same request.
+    // All changes below are test inputs on this disposable fixture only.
+    const writer = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    const where = { id: locationOnly.id };
+    const original = await db.repair.findUniqueOrThrow({
+      where, select: { responsibleDepartmentId: true, requestingDepartmentId: true, updatedAt: true },
+    });
+    const observed: boolean[][] = [];
+    try {
+      for (const start of [DAY, PRIOR]) {
+        for (const [from, to] of [[plant.id, dietary.id], [dietary.id, plant.id]] as const) {
+          await writer.repair.update({
+            where, data: { requestingDepartmentId: plant.id, responsibleDepartmentId: from },
+          });
+          let moved = false;
+          const client = db.$extends({
+            query: {
+              repair: {
+                async findMany({ args, query }) {
+                  const result = await query(args);
+                  if (!moved && args.where?.responsibleDepartmentId) {
+                    await writer.repair.update({ where, data: { responsibleDepartmentId: to } });
+                    moved = true;
+                  }
+                  return result;
+                },
+              },
+            },
+          });
+          const report = await read({
+            client: client as unknown as PrismaClient,
+            session: plantSession, departmentIds: [plant.id], activeDepartmentId: plant.id, start, end: DAY,
+          });
+          assert.equal(moved, true);
+          assert.equal(report.status, "evaluated");
+          observed.push(report.events
+            .filter((event) => event.repairId === locationOnly.id && event.kind === "requested")
+            .map((event) => event.ownerDetail));
+        }
+      }
+    } finally {
+      try {
+        await writer.repair.update({ where, data: original });
+      } finally {
+        await writer.$disconnect();
+      }
+    }
+
+    // Return from hold, then seven ordinary notes that retain the same status.
+    const noteIds = Array.from({ length: 9 }, (_, i) => `history-${suffix}-${i}`);
+    const openNote = `Internal return ${suffix}`;
+    const holdNote = `Internal hold ${suffix}`;
+    const ownerOptions = { viewer: plantSession, limit: 40 };
+    const requesterOptions = { viewer: dietarySession, limit: 40 };
+    const historyChecks: boolean[] = [];
+    try {
+      await db.repairUpdate.createMany({
+        data: noteIds.map((id, i) => ({
+          id, repairId: replacement.id, requesterVisible: false,
+          updatedAt: new Date(HOLD_B.getTime() + i * 60_000),
+          statusAfterUpdate: i === 0 ? "ON_HOLD" as const : "OPEN" as const,
+          updateText: i === 0 ? holdNote : i === 1 ? openNote : "Additional note",
+        })),
+      });
+      const place = { facilityId: facility.id, unitId: unit.id, spaceId: roomD.id };
+      for (const history of [
+        await loadAssetTimeline(cooler.id, ownerOptions),
+        await loadLocationHistory({ ...place, ...ownerOptions }),
+      ]) {
+        historyChecks.push(history.some((row) => row.detail === holdNote));
+        historyChecks.push(history.some((row) => row.detail === openNote));
+      }
+      // Remove the seven additional notes so the privacy check also exercises the old eight-row limit.
+      await db.repairUpdate.deleteMany({ where: { id: { in: noteIds.slice(2) }, repairId: replacement.id } });
+      const restricted = await loadAssetTimeline(cooler.id, requesterOptions);
+      historyChecks.push(!restricted.some((row) => row.detail === holdNote || row.detail === openNote));
+      historyChecks.push(!restricted.some((row) => row.href === `/repairs/${replacement.id}`));
+      historyChecks.push(restricted.some((row) => row.at.getTime() === CANCELLED_A.getTime() && row.status === "CANCELLED"));
+    } finally {
+      await db.repairUpdate.deleteMany({ where: { id: { in: noteIds }, repairId: replacement.id } });
+    }
+    assert.deepEqual(
+      { observed, historyChecks },
+      { observed: [[true], [false], [true], [false]], historyChecks: Array(7).fill(true) },
+    );
 
     const before = await counts();
     const owner = await read({

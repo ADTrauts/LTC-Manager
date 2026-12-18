@@ -170,58 +170,72 @@ export async function loadHistoricalWorkOrderActivity(input: {
   ];
   const rows: RepairRow[] = [];
   let successfulReads = 0;
-  if (ownerIds.length) {
-    try {
-      const owned = await input.client.repair.findMany({
-        where: {
-          unit: { facilityId: input.facilityId },
-          ...(input.spaceId ? { spaceId: input.spaceId } : {}),
-          responsibleDepartmentId: { in: ownerIds },
-          OR: activity,
-        },
-        select: repairSelect,
-      });
-      rows.push(...owned);
-      successfulReads++;
-    } catch {
-      partial = true;
+  async function readAuthorizedRows(client: Db) {
+    if (ownerIds.length) {
+      try {
+        const owned = await client.repair.findMany({
+          where: {
+            unit: { facilityId: input.facilityId },
+            ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+            responsibleDepartmentId: { in: ownerIds },
+            OR: activity,
+          },
+          select: repairSelect,
+        });
+        rows.push(...owned);
+        successfulReads++;
+      } catch {
+        partial = true;
+      }
+    }
+    if (requesterIds.length) {
+      try {
+        // A requester gets status only. Restrict the query itself and never
+        // replace a failed owner read with a second copy of the same repair.
+        const requested = await client.repair.findMany({
+          where: {
+            unit: { facilityId: input.facilityId },
+            ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+            requestingDepartmentId: { in: requesterIds },
+            AND: [
+              { OR: activity },
+              ...(ownerIds.length ? [{ OR: [
+                { responsibleDepartmentId: null },
+                { responsibleDepartmentId: { notIn: ownerIds } },
+              ] }] : []),
+            ],
+          },
+          select: {
+            id: true, repairCode: true, title: true, status: true,
+            requestedAt: true, completedAt: true, unitId: true, spaceId: true,
+            responsibleDepartmentId: true, requestingDepartmentId: true,
+            updates: { ...repairSelect.updates, where: { requesterVisible: true } },
+          },
+        });
+        for (const row of requested) {
+          if (row.responsibleDepartmentId && ownerIds.includes(row.responsibleDepartmentId)) continue;
+          rows.push({
+            ...row, dueAt: null, assetId: null, assignedEmployeeId: null, workPerformed: null,
+            pmOccurrenceId: null, priority: null, responseRequirement: null,
+          });
+        }
+        successfulReads++;
+      } catch {
+        partial = true;
+      }
     }
   }
-  if (requesterIds.length) {
+
+  // A transfer between owner and requester queries can otherwise duplicate or lose a repair.
+  // Transaction clients already participate in their caller's snapshot.
+  if (ownerIds.length && requesterIds.length && "$transaction" in input.client) {
     try {
-      // A requester gets status only. Restrict the query itself and never
-      // replace a failed owner read with a second copy of the same repair.
-      const requested = await input.client.repair.findMany({
-        where: {
-          unit: { facilityId: input.facilityId },
-          ...(input.spaceId ? { spaceId: input.spaceId } : {}),
-          requestingDepartmentId: { in: requesterIds },
-          AND: [
-            { OR: activity },
-            ...(ownerIds.length ? [{ OR: [
-              { responsibleDepartmentId: null },
-              { responsibleDepartmentId: { notIn: ownerIds } },
-            ] }] : []),
-          ],
-        },
-        select: {
-          id: true, repairCode: true, title: true, status: true,
-          requestedAt: true, completedAt: true, unitId: true, spaceId: true,
-          responsibleDepartmentId: true, requestingDepartmentId: true,
-          updates: { ...repairSelect.updates, where: { requesterVisible: true } },
-        },
-      });
-      for (const row of requested) {
-        if (row.responsibleDepartmentId && ownerIds.includes(row.responsibleDepartmentId)) continue;
-        rows.push({
-          ...row, dueAt: null, assetId: null, assignedEmployeeId: null, workPerformed: null,
-          pmOccurrenceId: null, priority: null, responseRequirement: null,
-        });
-      }
-      successfulReads++;
+      await input.client.$transaction(readAuthorizedRows, { isolationLevel: "RepeatableRead", timeout: 15_000 });
     } catch {
-      partial = true;
+      return unavailable();
     }
+  } else {
+    await readAuthorizedRows(input.client);
   }
   if (!successfulReads) return unavailable();
 
