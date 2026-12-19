@@ -3,6 +3,9 @@ import Link from "next/link";
 
 import { DashboardEditor, type DashboardEditorCard } from "@/components/dashboard/dashboard-editor";
 import { DashboardSettleReporter } from "@/components/dashboard/dashboard-settle";
+import { ClockPairShell } from "@/components/dashboard/clock-pair/clock-pair-shell";
+import { DashboardClockAttention, DashboardClockTimeline } from "@/components/dashboard/clock-pair/clock-slots";
+import { dashboardClockPairApplies } from "@/lib/dashboard/clock-pair-eligibility";
 
 import { listEligibleCards, type EligibleDashboardCard } from "@/lib/dashboard/cards/eligibility";
 import type { CardSize, DashboardMetric, DashboardReadyModel, DashboardSummaryModel } from "@/lib/dashboard/cards/types";
@@ -342,6 +345,23 @@ export async function DashboardScreen({
       category: item.card.category,
       sizes: item.card.sizes,
     }));
+  const clockPair = dashboardClockPairApplies({
+    homePath,
+    editing,
+    operationsSuspended,
+    viewer,
+    chosenLayout: chosen,
+    cards: cards.map((placed) => ({
+      id: placed.eligible.card.id,
+      form: placed.eligible.form,
+      accessMode: placed.eligible.accessMode,
+    })),
+  });
+  const clockTimeline = clockPair ? cards.find((placed) => placed.eligible.card.id === "timeline") : undefined;
+  const clockAttention = clockPair ? cards.find((placed) => placed.eligible.card.id === "attention") : undefined;
+  const gridCards = clockTimeline && clockAttention
+    ? cards.filter((placed) => placed.eligible.card.id !== "timeline" && placed.eligible.card.id !== "attention")
+    : cards;
   const editorPreviews = [
     ...cards.map((placed) => ({ eligible: placed.eligible, size: placed.size })),
     ...eligible
@@ -442,8 +462,46 @@ export async function DashboardScreen({
       ) : cards.length === 0 ? (
         <p className="text-sm text-zinc-600">Nothing on this Dashboard yet.</p>
       ) : (
+        <>
+          {clockTimeline && clockAttention ? (
+            <ClockPairShell>
+              <Suspense
+                fallback={
+                  <article className="dashCard" data-size={clockTimeline.size} data-rows={String(clockTimeline.rows)}>
+                    Loading…
+                  </article>
+                }
+              >
+                <DashboardClockTimeline
+                  viewer={viewer}
+                  facts={facts}
+                  eligible={clockTimeline.eligible}
+                  size={clockTimeline.size}
+                  rows={clockTimeline.rows}
+                  faultCardId={faultCardId}
+                />
+              </Suspense>
+              <Suspense
+                fallback={
+                  <article className="dashCard attention" data-size={clockAttention.size} data-rows={String(clockAttention.rows)}>
+                    Loading…
+                  </article>
+                }
+              >
+                <DashboardClockAttention
+                  viewer={viewer}
+                  facts={facts}
+                  eligible={clockAttention.eligible}
+                  size={clockAttention.size}
+                  rows={clockAttention.rows}
+                  faultCardId={faultCardId}
+                />
+              </Suspense>
+            </ClockPairShell>
+          ) : null}
+          {gridCards.length === 0 ? null : (
         <div className="dashboard-grid">
-          {cards.map((placed) => (
+          {gridCards.map((placed) => (
             <Suspense
               key={placed.eligible.card.id}
               fallback={
@@ -470,6 +528,8 @@ export async function DashboardScreen({
             </Suspense>
           ))}
         </div>
+          )}
+        </>
       )}
     </section>
   );

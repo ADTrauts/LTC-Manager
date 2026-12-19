@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { ClockAttentionCard, ClockPairShell, ClockTimelineCard } from "./clock-pair";
+import { referenceClock } from "./reference-fixture";
+
+const intents: string[] = [];
+
+function markup(state: "lunch" | "breakfast" | "dinner" | "after" | "complete", controls: boolean) {
+  const sample = referenceClock(state);
+  return renderToStaticMarkup(
+    <ClockPairShell>
+      <ClockTimelineCard
+        clock={sample.clock}
+        state="ready"
+        message={null}
+        size="L"
+        rows="1"
+        lockedPeriodId={sample.selectedPeriodId}
+        actions={
+          controls
+            ? {
+                onExpand: () => intents.push("expand"),
+                onServeries: () => intents.push("serveries"),
+                onIllustration: (periodId) => intents.push(`illustration:${periodId}`),
+                onSelectRow: (row) => intents.push(`row:${row.kind}:${row.id}`),
+              }
+            : undefined
+        }
+      />
+      <ClockAttentionCard view={sample.attention} size="L" rows="1" />
+    </ClockPairShell>,
+  );
+}
+
+test("an empty period states that it has no Key Points", () => {
+  const sample = referenceClock("lunch");
+  const clock = {
+    ...sample.clock,
+    periods: sample.clock.periods.map((period) =>
+      period.id === sample.clock.focusedPeriodId ? { ...period, rows: [] } : period,
+    ),
+  };
+  const html = renderToStaticMarkup(
+    <ClockPairShell>
+      <ClockTimelineCard
+        clock={clock}
+        state="ready"
+        message={null}
+        size="L"
+        rows="1"
+        lockedPeriodId={sample.selectedPeriodId}
+      />
+    </ClockPairShell>,
+  );
+  assert.equal(html.includes("No Key Points in this part."), true);
+  assert.equal(html.includes('class="nowLine"'), false);
+  assert.equal(html.includes("Today's rhythm is unavailable."), false);
+});
+
+test("the reference lunch markup keeps the approved rows and attention lines", () => {
+  const html = markup("lunch", true);
+  for (const text of ["Serveries", "Expand", "Breakfast", "Lunch", "Dinner", "11:45 AM", "Servery ready", "17 of 17", "12:00 PM", "Service started", "15 of 17", "12:08 PM", "Now", "1:15 PM", "Lunch due", "In 1h 7m", "Cleanup", "Needs attention", "1B Lighthouse", "Revised to 12:15 PM", "2C Front Park", "8m past plan", "Menu setup", "Food and Nutrition"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.match(html, /Today.+s timeline/);
+  assert.match(html, /data-intent="expand"/);
+  assert.match(html, /data-intent="serveries"/);
+  assert.match(html, /data-intent="illustration"/);
+  assert.match(html, /data-intent="row"/);
+  assert.match(html, /data-period="lunch"/);
+  assert.equal(html.includes("data-intent=\"now\""), false);
+});
+
+test("browsing another day part keeps the live progress off that rail", () => {
+  const breakfast = markup("breakfast", false);
+  assert.ok(breakfast.includes("Ended"));
+  assert.ok(breakfast.includes(">Now<"));
+  assert.equal(breakfast.includes("data-intent=\"expand\""), false);
+  assert.equal(breakfast.includes("data-intent=\"row\""), false);
+  const dinner = markup("dinner", false);
+  assert.ok(dinner.includes("Upcoming"));
+  assert.ok(dinner.includes("In 4h 17m"));
+});
+
+test("later sample states keep the completed row and drop cleared attention", () => {
+  const after = markup("after", false);
+  assert.ok(after.includes("16 of 17"));
+  assert.equal(after.includes("2C Front Park"), false);
+  const complete = markup("complete", false);
+  assert.ok(complete.includes("12:18 PM"));
+  assert.ok(complete.includes("In 57m"));
+  assert.equal(complete.includes("1B Lighthouse"), false);
+  assert.ok(complete.includes("Menu setup"));
+});
