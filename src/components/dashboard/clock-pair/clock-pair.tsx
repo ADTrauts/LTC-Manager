@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, 
 import { createPortal } from "react-dom";
 
 import type { ClockAttentionItem, ClockAttentionView } from "@/lib/dashboard/clock-attention";
+import { clockDetailHasTargets, type DashboardClockDetail } from "@/lib/dashboard/clock-detail";
 import {
   CLOCK_PALETTES,
   clockLivePeriodId,
@@ -15,6 +16,8 @@ import {
   type DashboardClockOverview,
 } from "@/lib/dashboard/clock-overview";
 
+import { ClockDetailSurface } from "./clock-detail";
+import { useClockPairExpansion } from "./clock-pair-shell";
 import { Ico } from "./icons";
 import { Scene } from "./scene";
 
@@ -80,7 +83,12 @@ function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string
     },
     () => {
       if (lockedPeriodId) return lockedPeriodId;
-      const saved = storageKey && typeof window !== "undefined" ? window.sessionStorage.getItem(storageKey) : null;
+      let saved: string | null = null;
+      try {
+        if (storageKey) saved = window.sessionStorage.getItem(storageKey);
+      } catch {
+        // Use the in-memory selection.
+      }
       if (saved && saved !== liveId && clock.periods.some((period) => period.id === saved)) return saved;
       const remembered = rememberedPeriods.get(memoryKey);
       if (remembered && remembered !== liveId && clock.periods.some((period) => period.id === remembered)) return remembered;
@@ -91,7 +99,11 @@ function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string
 
   function followLive() {
     if (lockedPeriodId) return;
-    if (storageKey) window.sessionStorage.removeItem(storageKey);
+    try {
+      if (storageKey) window.sessionStorage.removeItem(storageKey);
+    } catch {
+      // Storage is optional.
+    }
     rememberedPeriods.delete(memoryKey);
     notifyPeriods();
   }
@@ -102,7 +114,11 @@ function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string
       followLive();
       return;
     }
-    if (storageKey) window.sessionStorage.setItem(storageKey, periodId);
+    try {
+      if (storageKey) window.sessionStorage.setItem(storageKey, periodId);
+    } catch {
+      // Storage is optional.
+    }
     rememberedPeriods.set(memoryKey, periodId);
     notifyPeriods();
   }
@@ -112,6 +128,7 @@ function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string
 
 export function ClockTimelineCard({
   clock,
+  detail = null,
   state,
   message,
   size,
@@ -123,6 +140,7 @@ export function ClockTimelineCard({
   headerHref = null,
 }: {
   clock: DashboardClockOverview | null;
+  detail?: DashboardClockDetail | null;
   state: string;
   message: string | null;
   size: string;
@@ -136,10 +154,76 @@ export function ClockTimelineCard({
   const selection = useSelectedPeriod(clock ?? EMPTY_CLOCK, lockedPeriodId, clock ? storageKey : null);
   const period = clock?.periods.find((item) => item.id === selection.selected) ?? clock?.periods.find((item) => item.id === clock.focusedPeriodId) ?? null;
   const showReturn = Boolean(clock && period && period.id !== selection.liveId);
+  const expansion = useClockPairExpansion();
+  const canDetail = Boolean(clock && clockDetailHasTargets(detail));
+  const [detailMode, setDetailMode] = useState<"timeline" | "locations">("timeline");
+  const [detailFocus, setDetailFocus] = useState<{ id: string; kind: ClockRow["kind"] } | null>(null);
+  const [explicitRequest, setExplicitRequest] = useState(false);
+  const expandButton = useRef<HTMLButtonElement | null>(null);
+  const priorScroll = useRef(0);
+  const restoreFocus = useRef(false);
+
+  useEffect(() => {
+    if (expansion?.expanded || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    expandButton.current?.focus();
+  }, [expansion?.expanded]);
+
+  useEffect(() => {
+    if (expansion?.expanded && !canDetail) expansion.setExpanded(false);
+  }, [canDetail, expansion]);
 
   function choose(periodId: string) {
     selection.select(periodId);
     onSelectPeriod?.(periodId);
+  }
+
+  function openDetail(mode: "timeline" | "locations") {
+    priorScroll.current = window.scrollY;
+    setDetailMode(mode);
+    setExplicitRequest(true);
+    expansion?.setExpanded(true);
+  }
+
+  function closeDetail() {
+    restoreFocus.current = true;
+    setDetailFocus(null);
+    setExplicitRequest(false);
+    expansion?.setExpanded(false);
+    window.scrollTo(0, priorScroll.current);
+  }
+
+  const showServeries = canDetail || Boolean(actions?.onServeries);
+  const showExpand = canDetail || Boolean(actions?.onExpand);
+  const onServeries = canDetail ? () => openDetail("locations") : actions?.onServeries;
+  const onExpand = canDetail ? () => openDetail("timeline") : actions?.onExpand;
+  const onIllustration = canDetail
+    ? (periodId: string) => {
+        choose(periodId);
+        openDetail("timeline");
+      }
+    : actions?.onIllustration;
+  const onSelectRow = canDetail
+    ? (row: { id: string; occurrenceKey: string | null; kind: ClockRow["kind"] }) => {
+        setDetailFocus({ id: row.id, kind: row.kind });
+        openDetail("timeline");
+      }
+    : actions?.onSelectRow;
+
+  if (canDetail && clock && detail && expansion?.expanded) {
+    return (
+      <ClockDetailSurface
+        clock={clock}
+        detail={detail}
+        periodId={period?.id ?? clock.focusedPeriodId}
+        storageKey={storageKey}
+        initialMode={detailMode}
+        initialFocus={detailFocus}
+        explicitRequest={explicitRequest}
+        onSelectPeriod={choose}
+        onClose={closeDetail}
+      />
+    );
   }
 
   return (
@@ -160,14 +244,14 @@ export function ClockTimelineCard({
             {clock.returnLabel}
           </button>
         ) : null}
-        {actions?.onServeries ? (
-          <button type="button" className="text serv" data-intent="serveries" onClick={actions.onServeries}>
+        {showServeries ? (
+          <button type="button" className="text serv" data-intent="serveries" onClick={onServeries}>
             <Ico name="building" />
             Serveries
           </button>
         ) : null}
-        {actions?.onExpand ? (
-          <button type="button" className="button widen" data-intent="expand" onClick={actions.onExpand}>
+        {showExpand ? (
+          <button ref={expandButton} type="button" className="button widen" data-intent="expand" onClick={onExpand}>
             <Ico name="expand" />
             Expand
           </button>
@@ -201,9 +285,9 @@ export function ClockTimelineCard({
             })}
           </div>
           <div className="miniBody" style={hue(period.paletteIndex)}>
-            <PeriodArt period={period} onIllustration={actions?.onIllustration} />
+            <PeriodArt period={period} onIllustration={onIllustration} />
             <div className={period.rows.length === 0 ? "miniRail empty" : "miniRail"}>
-              <Rail clock={clock} period={period} onSelectRow={actions?.onSelectRow} />
+              <Rail clock={clock} period={period} onSelectRow={onSelectRow} />
             </div>
           </div>
         </>
@@ -294,7 +378,7 @@ function TimeRow({ row, onSelectRow }: { row: ClockRow; onSelectRow?: ClockTimel
       </span>
       <b>{row.name}</b>
       <span className={`fraction ${row.state}`}>{row.fraction}</span>
-      {onSelectRow ? <Ico name="right" /> : null}
+      {onSelectRow && row.selectable !== false ? <Ico name="right" /> : null}
     </>
   );
   if (!onSelectRow || row.selectable === false) return <div className="timeRow">{body}</div>;

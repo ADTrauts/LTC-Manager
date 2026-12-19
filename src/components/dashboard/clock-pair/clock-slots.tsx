@@ -1,4 +1,5 @@
 import { presentClockAttention } from "@/lib/dashboard/clock-attention";
+import { applyClockLocationNames } from "@/lib/dashboard/clock-detail";
 import type { CardResult, CardSize, DashboardReadyModel } from "@/lib/dashboard/cards/types";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
@@ -48,6 +49,7 @@ function cardMessage(result: CardResult<DashboardReadyModel>): string | null {
 }
 
 export async function DashboardClockTimeline({
+  storageKey,
   viewer,
   facts,
   eligible,
@@ -55,6 +57,7 @@ export async function DashboardClockTimeline({
   rows,
   faultCardId,
 }: {
+  storageKey: string | null;
   viewer: DashboardViewer;
   facts: DashboardFactPack;
   eligible: EligibleDashboardCard;
@@ -65,22 +68,39 @@ export async function DashboardClockTimeline({
   const result = await loadPlacedCard(viewer, facts, eligible, size, faultCardId);
   const departmentId = departmentIdOf(viewer);
   let clock = null;
+  let detail = null;
   if (departmentId && result.state !== "unavailable" && result.state !== "not_configured") {
     try {
       const presentation = await facts.runPresentation(departmentId);
       clock = presentation?.dashboardClock ?? null;
+      detail = presentation?.dashboardClockDetail ?? null;
+      if (detail) {
+        try {
+          const states = await facts.runtimeLocations();
+          detail = applyClockLocationNames(
+            detail,
+            states
+              .filter((state) => state.identity.location.departmentId === departmentId)
+              .map((state) => ({ spaceId: state.identity.location.spaceId, name: state.identity.displayName })),
+          );
+        } catch {
+          // Timing names remain when the authorized location read is unavailable.
+        }
+      }
     } catch {
       clock = null;
+      detail = null;
     }
   }
   return (
     <ClockTimelineCard
       clock={clock}
+      detail={detail}
       state={clock ? "ready" : result.state}
       message={cardMessage(result)}
       size={size}
       rows={String(rows)}
-      storageKey={departmentId ? `vssyl-dashboard-clock:${departmentId}:${viewer.serviceDate}` : null}
+      storageKey={storageKey}
       headerHref={authorizedDrillDown(viewer, eligible, result)}
     />
   );

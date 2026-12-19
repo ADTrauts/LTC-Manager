@@ -15,6 +15,7 @@ import { collectActionableLandingSpaces, loadLocationsView } from "@/lib/locatio
 import { loadGmCycleSummary, type GmCycleSummary } from "@/lib/operational-cycles/load-gm-cycle-summary";
 import { loadDepartmentRunRead } from "@/lib/operational-cycles/load-run-operation-presentation";
 import type { RunDepartmentOperationPresentation } from "@/lib/operational-cycles/present-run-operation";
+import { projectDashboardClockDetail, type DashboardClockDetail } from "@/lib/dashboard/clock-detail";
 import { projectDashboardClock, type DashboardClockOverview } from "@/lib/dashboard/clock-overview";
 import { resolvePlantOperationsAuthority } from "@/lib/operational-requests/authority";
 import { listPlantTriageQueue } from "@/lib/operational-requests/request-service";
@@ -58,6 +59,7 @@ export type DashboardFacilityReadiness = {
 
 export type DashboardRunPresentation = RunDepartmentOperationPresentation & {
   dashboardClock: DashboardClockOverview | null;
+  dashboardClockDetail: DashboardClockDetail | null;
 };
 
 async function loadDepartmentRunWithClock(
@@ -66,18 +68,20 @@ async function loadDepartmentRunWithClock(
   const read = await loadDepartmentRunRead(input);
   if (!read) return null;
   const { model, presentation } = read;
+  const clockInput = {
+    cycles: model.cycles,
+    timings: model.timings,
+    now: model.now,
+    facilityTimezone: model.timezone,
+    operationalDateKey: model.operationalDateKey,
+    nowLocalHhMm: model.nowLocalHhMm,
+    spaceIdFilter: input.spaceIdFilter,
+    departmentId: input.departmentId,
+  };
   return {
     ...presentation,
-    dashboardClock: projectDashboardClock({
-      cycles: model.cycles,
-      timings: model.timings,
-      now: model.now,
-      facilityTimezone: model.timezone,
-      operationalDateKey: model.operationalDateKey,
-      nowLocalHhMm: model.nowLocalHhMm,
-      spaceIdFilter: input.spaceIdFilter,
-      departmentId: input.departmentId,
-    }),
+    dashboardClock: projectDashboardClock(clockInput),
+    dashboardClockDetail: projectDashboardClockDetail(clockInput),
   };
 }
 

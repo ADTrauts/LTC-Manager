@@ -51,9 +51,11 @@ test("populated manager clock @ci-gate: Lunch is current and the row can be brow
     await expect(timeline.getByText("Lunch due")).toBeVisible();
     await expect(timeline.getByText("Cleanup")).toBeVisible();
     await expect(timeline.locator(".timeRow")).toHaveCount(5);
-    await expect(page.getByRole("button", { name: "Expand" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Serveries" })).toHaveCount(0);
-    await expect(timeline.locator("button.timeRow")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Expand" })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Serveries" })).toHaveCount(1);
+    await expect(timeline.locator("button.timeRow")).toHaveCount(4);
+    await expect(timeline.locator(".timeRow", { hasText: "Service marker" })).toHaveCount(1);
+    await expect(timeline.locator("button.timeRow", { hasText: "Service marker" })).toHaveCount(0);
     await expect(timeline.getByText("2 of 3")).toBeVisible();
     await expect(attention.getByText("Servery 1")).toBeVisible();
 
@@ -89,6 +91,32 @@ test("populated manager clock @ci-gate: Lunch is current and the row can be brow
     await expect(page.locator("[aria-pressed='true']")).toContainText("Lunch");
     await expect(page.getByRole("button", { name: "Now" })).toHaveCount(0);
 
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: "Expand" }).click();
+    const detail = page.getByTestId("dashboard-clock-detail");
+    await expect(detail).toBeVisible();
+    await expect(page.getByTestId("dashboard-clock-pair")).toHaveAttribute("data-expanded", "true");
+    await expect(detail.locator("button.milestone", { hasText: "Lunch due" })).toBeVisible();
+    await expect(detail.locator("button.phaseBox", { hasText: "Cleanup" })).toBeVisible();
+    await detail.locator("button.milestone", { hasText: "Lunch due" }).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.getByRole("heading", { name: "Lunch due" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await detail.locator("button.phaseBox", { hasText: "Cleanup" }).click();
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "Cleanup" })).toBeVisible();
+    await expect(page.getByRole("dialog").getByText("This is a scheduled window.")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await detail.getByRole("button", { name: "Serveries", exact: true }).click();
+    await expect(detail.getByText("Lunch by servery")).toBeVisible();
+    await expect(detail.locator(".unitrow").filter({ hasText: "Servery 1" })).toHaveCount(1);
+    await expect(detail.getByText("Service marker")).toHaveCount(0);
+    await detail.getByRole("button", { name: "Back to overview" }).click();
+    await expect(page.getByTestId("dashboard-clock-pair")).toHaveAttribute("data-expanded", "false");
+    await expect(page.getByRole("button", { name: "Expand" })).toBeFocused();
+    await expect(page.locator("[aria-pressed='true']")).toContainText("Lunch");
+
+    await page.setViewportSize({ width: 390, height: 844 });
     const overflow = attention.getByRole("button", { name: "1 more to review" });
     await overflow.scrollIntoViewIfNeeded();
     await expect(overflow).toBeVisible();
