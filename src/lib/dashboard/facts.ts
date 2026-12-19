@@ -13,8 +13,9 @@ import { loadFacilityRunLogRequirements } from "@/lib/canonical-logs/load-run-re
 import type { RunLogRequirementView } from "@/lib/canonical-logs/run-presentation";
 import { collectActionableLandingSpaces, loadLocationsView } from "@/lib/locations";
 import { loadGmCycleSummary, type GmCycleSummary } from "@/lib/operational-cycles/load-gm-cycle-summary";
-import { loadDepartmentRunPresentation } from "@/lib/operational-cycles/load-run-operation-presentation";
+import { loadDepartmentRunRead } from "@/lib/operational-cycles/load-run-operation-presentation";
 import type { RunDepartmentOperationPresentation } from "@/lib/operational-cycles/present-run-operation";
+import { projectDashboardClock, type DashboardClockOverview } from "@/lib/dashboard/clock-overview";
 import { resolvePlantOperationsAuthority } from "@/lib/operational-requests/authority";
 import { listPlantTriageQueue } from "@/lib/operational-requests/request-service";
 import { TRIAGE_ELIGIBLE_STATUSES } from "@/lib/operational-requests/types";
@@ -55,13 +56,38 @@ export type DashboardFacilityReadiness = {
   rooms: number;
 };
 
+export type DashboardRunPresentation = RunDepartmentOperationPresentation & {
+  dashboardClock: DashboardClockOverview | null;
+};
+
+async function loadDepartmentRunWithClock(
+  input: Parameters<typeof loadDepartmentRunRead>[0],
+): Promise<DashboardRunPresentation | null> {
+  const read = await loadDepartmentRunRead(input);
+  if (!read) return null;
+  const { model, presentation } = read;
+  return {
+    ...presentation,
+    dashboardClock: projectDashboardClock({
+      cycles: model.cycles,
+      timings: model.timings,
+      now: model.now,
+      facilityTimezone: model.timezone,
+      operationalDateKey: model.operationalDateKey,
+      nowLocalHhMm: model.nowLocalHhMm,
+      spaceIdFilter: input.spaceIdFilter,
+      departmentId: input.departmentId,
+    }),
+  };
+}
+
 export type DashboardFactSources = {
   db: typeof prisma;
   now: () => Date;
   loadLocationsView: typeof loadLocationsView;
   collectActionableLandingSpaces: typeof collectActionableLandingSpaces;
   loadRuntimeLocationStates: typeof loadRuntimeLocationStates;
-  loadDepartmentRunPresentation: typeof loadDepartmentRunPresentation;
+  loadDepartmentRunPresentation: typeof loadDepartmentRunWithClock;
   loadGmCycleSummary: typeof loadGmCycleSummary;
   loadSupervisorDailyCoverage: typeof loadSupervisorDailyCoverage;
   loadPresenceCallOffs: typeof loadPresenceCallOffs;
@@ -83,7 +109,7 @@ const DEFAULT_SOURCES: DashboardFactSources = {
   loadLocationsView,
   collectActionableLandingSpaces,
   loadRuntimeLocationStates,
-  loadDepartmentRunPresentation,
+  loadDepartmentRunPresentation: loadDepartmentRunWithClock,
   loadGmCycleSummary,
   loadSupervisorDailyCoverage,
   loadPresenceCallOffs,
@@ -113,7 +139,7 @@ export type DashboardFactPack = {
   /** Runtime Location State for the scope's actionable locations; Team scope keeps its rooms only. */
   runtimeLocations(): Promise<readonly RuntimeLocationState[]>;
   /** Loading the run presentation records today's Key Time rows, as on every RUN surface. */
-  runPresentation(departmentId: string): Promise<RunDepartmentOperationPresentation | null>;
+  runPresentation(departmentId: string): Promise<DashboardRunPresentation | null>;
   cycleSummary(departmentId: string): Promise<GmCycleSummary | null>;
   dailyCoverage(departmentId: string): Promise<SupervisorDailyCoverageProjection>;
   callOffs(departmentId: string): Promise<CallDownData>;

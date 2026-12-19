@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 
+import { preparePopulatedClockFacility } from "./dashboard-clock-population.mjs";
 import { activateFixtureAccount } from "./fixture-account.mjs";
 import { assertDisposableDatabaseUrl } from "./lib/database-target.mjs";
 
@@ -336,6 +337,8 @@ async function main() {
     });
     await db.department.update({ where: { id: plant.id }, data: { headEmployeeId: plantEmployee.id } });
 
+    const populated = await preparePopulatedClockFacility(db, { tag, passwordHash });
+
     mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
@@ -351,6 +354,7 @@ async function main() {
           supervisor: { email: supervisor.email },
           plantLeader: { email: plantUser.email },
           vendorGm: { email: vendorAccount.email, partnershipId: partnership.id },
+          populated,
         },
         null,
         2,

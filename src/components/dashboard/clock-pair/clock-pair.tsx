@@ -1,0 +1,464 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+import type { ClockAttentionItem, ClockAttentionView } from "@/lib/dashboard/clock-attention";
+import {
+  CLOCK_PALETTES,
+  clockLivePeriodId,
+  type ClockIconName,
+  type ClockPeriod,
+  type ClockRow,
+  type ClockRowState,
+  type DashboardClockOverview,
+} from "@/lib/dashboard/clock-overview";
+
+import { Ico } from "./icons";
+import { Scene } from "./scene";
+
+export { ClockPairShell } from "./clock-pair-shell";
+
+export type ClockTimelineActions = {
+  onExpand?: () => void;
+  onServeries?: () => void;
+  onIllustration?: (periodId: string) => void;
+  onSelectRow?: (row: { id: string; occurrenceKey: string | null; kind: ClockRow["kind"] }) => void;
+};
+
+function hue(index: number, flex?: number): CSSProperties {
+  const palette = CLOCK_PALETTES[index] ?? CLOCK_PALETTES[3]!;
+  return {
+    "--tone": palette.tone,
+    "--deep": palette.deep,
+    "--high": palette.high,
+    "--pale": palette.pale,
+    "--wash": palette.wash,
+    "--edge": palette.edge,
+    "--bar": palette.bar,
+    "--hover": palette.hover,
+    ...(flex === undefined ? {} : { flex: String(flex) }),
+  } as CSSProperties;
+}
+
+function rowIcon(state: ClockRowState): ClockIconName {
+  if (state === "done") return "tick";
+  if (state === "delay") return "alert";
+  if (state === "missing") return "help";
+  if (state === "due") return "target";
+  if (state === "active") return "active";
+  return "clock";
+}
+
+const EMPTY_CLOCK: DashboardClockOverview = {
+  departmentId: "",
+  serviceDate: "",
+  nowLabel: "",
+  nowMs: 0,
+  focusedPeriodId: "",
+  returnLabel: "Now",
+  periods: [],
+  strip: [],
+};
+
+const periodListeners = new Set<() => void>();
+const rememberedPeriods = new Map<string, string>();
+
+function notifyPeriods() {
+  for (const listener of periodListeners) listener();
+}
+
+function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string | undefined, storageKey: string | null) {
+  const fallback = lockedPeriodId ?? clock.focusedPeriodId;
+  const memoryKey = storageKey ?? `${clock.departmentId}:${clock.serviceDate}`;
+  const liveId = clockLivePeriodId(clock);
+  const selected = useSyncExternalStore(
+    (listener) => {
+      periodListeners.add(listener);
+      return () => periodListeners.delete(listener);
+    },
+    () => {
+      if (lockedPeriodId) return lockedPeriodId;
+      const saved = storageKey && typeof window !== "undefined" ? window.sessionStorage.getItem(storageKey) : null;
+      if (saved && saved !== liveId && clock.periods.some((period) => period.id === saved)) return saved;
+      const remembered = rememberedPeriods.get(memoryKey);
+      if (remembered && remembered !== liveId && clock.periods.some((period) => period.id === remembered)) return remembered;
+      return fallback;
+    },
+    () => fallback,
+  );
+
+  function followLive() {
+    if (lockedPeriodId) return;
+    if (storageKey) window.sessionStorage.removeItem(storageKey);
+    rememberedPeriods.delete(memoryKey);
+    notifyPeriods();
+  }
+
+  function select(periodId: string) {
+    if (lockedPeriodId || !clock.periods.some((period) => period.id === periodId)) return;
+    if (periodId === liveId) {
+      followLive();
+      return;
+    }
+    if (storageKey) window.sessionStorage.setItem(storageKey, periodId);
+    rememberedPeriods.set(memoryKey, periodId);
+    notifyPeriods();
+  }
+
+  return { selected, select, followLive, liveId };
+}
+
+export function ClockTimelineCard({
+  clock,
+  state,
+  message,
+  size,
+  rows,
+  actions,
+  lockedPeriodId,
+  storageKey = null,
+  onSelectPeriod,
+  headerHref = null,
+}: {
+  clock: DashboardClockOverview | null;
+  state: string;
+  message: string | null;
+  size: string;
+  rows: string;
+  actions?: ClockTimelineActions;
+  lockedPeriodId?: string;
+  storageKey?: string | null;
+  onSelectPeriod?: (periodId: string) => void;
+  headerHref?: string | null;
+}) {
+  const selection = useSelectedPeriod(clock ?? EMPTY_CLOCK, lockedPeriodId, clock ? storageKey : null);
+  const period = clock?.periods.find((item) => item.id === selection.selected) ?? clock?.periods.find((item) => item.id === clock.focusedPeriodId) ?? null;
+  const showReturn = Boolean(clock && period && period.id !== selection.liveId);
+
+  function choose(periodId: string) {
+    selection.select(periodId);
+    onSelectPeriod?.(periodId);
+  }
+
+  return (
+    <article
+      className="dashCard"
+      aria-label="Today's timeline"
+      data-testid="dashboard-card-timeline"
+      data-state={state}
+      data-size={size}
+      data-rows={rows}
+      data-clock={clock ? "overview" : "fallback"}
+    >
+      <div className="blockTop">
+        <CardTitle href={headerHref}>Today&apos;s timeline</CardTitle>
+        <div className="push" />
+        {showReturn && clock ? (
+          <button type="button" className="text backNow" data-intent="now" onClick={() => choose(selection.liveId)}>
+            {clock.returnLabel}
+          </button>
+        ) : null}
+        {actions?.onServeries ? (
+          <button type="button" className="text serv" data-intent="serveries" onClick={actions.onServeries}>
+            <Ico name="building" />
+            Serveries
+          </button>
+        ) : null}
+        {actions?.onExpand ? (
+          <button type="button" className="button widen" data-intent="expand" onClick={actions.onExpand}>
+            <Ico name="expand" />
+            Expand
+          </button>
+        ) : null}
+      </div>
+      {clock && period ? (
+        <>
+          <div className="miniStrip" role="group" aria-label="Day parts">
+            {clock.strip.map((entry) => {
+              if (entry.kind === "gap") return <div key={entry.id} className="timegap" title={entry.title} />;
+              const item = clock.periods.find((candidate) => candidate.id === entry.id);
+              if (!item) return null;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="miniJump"
+                  data-intent="period"
+                  data-period={item.id}
+                  style={hue(item.paletteIndex, item.durationMinutes)}
+                  aria-pressed={item.id === period.id}
+                  title={`${item.label} · ${item.windowLabel}`}
+                  onClick={() => choose(item.id)}
+                >
+                  <Ico name={item.icon} />
+                  {item.label}
+                  {item.isCurrent ? <span className="nowDot" /> : item.allKeysComplete ? <Ico name="check" /> : null}
+                  {item.progress !== null ? <i style={{ width: `${item.progress * 100}%` }} /> : null}
+                </button>
+              );
+            })}
+          </div>
+          <div className="miniBody" style={hue(period.paletteIndex)}>
+            <PeriodArt period={period} onIllustration={actions?.onIllustration} />
+            <div className={period.rows.length === 0 ? "miniRail empty" : "miniRail"}>
+              <Rail clock={clock} period={period} onSelectRow={actions?.onSelectRow} />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="fallback">
+          <p>{message ?? "Today's rhythm is unavailable."}</p>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function PeriodArt({
+  period,
+  onIllustration,
+}: {
+  period: ClockPeriod;
+  onIllustration?: (periodId: string) => void;
+}) {
+  const body = (
+    <>
+      {period.scene === null ? null : <Scene variant={period.scene} />}
+      <span className="sky">
+        <Ico name={period.icon} />
+      </span>
+      <strong>{period.label}</strong>
+      <small>{period.windowLabel}</small>
+      <span className="stageState">
+        {period.captionLive ? <Ico name="active" /> : null}
+        {period.caption}
+      </span>
+    </>
+  );
+  if (!onIllustration) return <div className="miniPart" style={hue(period.paletteIndex)}>{body}</div>;
+  return (
+    <button
+      type="button"
+      className="miniPart"
+      data-intent="illustration"
+      data-period={period.id}
+      style={hue(period.paletteIndex)}
+      title={`See the detailed timeline for ${period.label}`}
+      onClick={() => onIllustration(period.id)}
+    >
+      {body}
+    </button>
+  );
+}
+
+function Rail({
+  clock,
+  period,
+  onSelectRow,
+}: {
+  clock: DashboardClockOverview;
+  period: ClockPeriod;
+  onSelectRow?: ClockTimelineActions["onSelectRow"];
+}) {
+  if (period.rows.length === 0) {
+    return <p className="emptyPart">No Key Points in this part.</p>;
+  }
+  const pieces: ReactNode[] = [];
+  let placedNow = false;
+  const marker = period.isCurrent ? (
+    <div key="now" className="nowLine">
+      <time>{clock.nowLabel}</time>
+      <span />
+      <b>Now</b>
+    </div>
+  ) : null;
+  period.rows.forEach((row) => {
+    if (marker && !placedNow && row.atMs > clock.nowMs) {
+      pieces.push(marker);
+      placedNow = true;
+    }
+    pieces.push(<TimeRow key={row.id} row={row} onSelectRow={onSelectRow} />);
+  });
+  if (marker && !placedNow) pieces.push(marker);
+  return pieces;
+}
+
+function TimeRow({ row, onSelectRow }: { row: ClockRow; onSelectRow?: ClockTimelineActions["onSelectRow"] }) {
+  const body = (
+    <>
+      <time>{row.timeLabel}</time>
+      <span className={`timeBullet ${row.state}`}>
+        <Ico name={rowIcon(row.state)} />
+      </span>
+      <b>{row.name}</b>
+      <span className={`fraction ${row.state}`}>{row.fraction}</span>
+      {onSelectRow ? <Ico name="right" /> : null}
+    </>
+  );
+  if (!onSelectRow || row.selectable === false) return <div className="timeRow">{body}</div>;
+  return (
+    <button
+      type="button"
+      className="timeRow"
+      data-intent="row"
+      data-row={row.id}
+      data-kind={row.kind}
+      onClick={() => onSelectRow({ id: row.id, occurrenceKey: row.occurrenceKey, kind: row.kind })}
+    >
+      {body}
+    </button>
+  );
+}
+
+function CardTitle({ href, children }: { href?: string | null; children: string }) {
+  if (!href) return <h2>{children}</h2>;
+  return (
+    <h2>
+      <Link href={href} className="cardLink">
+        {children}
+      </Link>
+    </h2>
+  );
+}
+
+export function ClockAttentionCard({
+  view,
+  size,
+  rows,
+  headerHref = null,
+}: {
+  view: ClockAttentionView;
+  size: string;
+  rows: string;
+  headerHref?: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const shown = view.items.slice(0, 3);
+  const hidden = view.items.length - shown.length;
+  const dialogItems = [...view.items, ...view.warnings];
+  function bindDialog(node: HTMLDialogElement | null) {
+    dialogRef.current = node;
+    if (node && !node.open) node.showModal();
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = opener.current;
+    closeButton.current?.focus();
+    return () => {
+      previous?.focus();
+    };
+  }, [open]);
+
+  function openList(source: HTMLButtonElement) {
+    opener.current = source;
+    setOpen(true);
+  }
+
+  function closeList() {
+    setOpen(false);
+  }
+
+  const dialog =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <dialog
+            ref={bindDialog}
+            className="clockSheet"
+            aria-labelledby="clock-attention-title"
+            onCancel={(event) => {
+              event.preventDefault();
+              closeList();
+            }}
+          >
+            <div className="dialogHead">
+              <div>
+                <h2 id="clock-attention-title">Needs attention</h2>
+              </div>
+              <button ref={closeButton} type="button" className="icon" aria-label="Close" onClick={closeList}>
+                <Ico name="x" />
+              </button>
+            </div>
+            <div className="inside">
+              <div className="actionRows">
+                {dialogItems.map((item) => (
+                  <AttentionRow key={item.id} item={item} />
+                ))}
+              </div>
+            </div>
+          </dialog>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <article
+      className="dashCard attention"
+      aria-label="Needs attention"
+      data-testid="dashboard-card-attention"
+      data-state={view.state === "not_configured" ? "not_configured" : view.state}
+      data-size={size}
+      data-rows={rows}
+    >
+      <div className="blockTop">
+        <CardTitle href={headerHref}>Needs attention</CardTitle>
+        {view.state === "ready" ? <span className="count">{view.total}</span> : null}
+        <div className="push" />
+        {view.items.length > 0 ? (
+          <button type="button" className="text actLink" data-intent="view-all" onClick={(event) => openList(event.currentTarget)}>
+            View all
+          </button>
+        ) : null}
+      </div>
+      {view.state === "ready" ? (
+        <>
+          <div className="actionRows">
+            {shown.map((item) => (
+              <AttentionRow key={item.id} item={item} />
+            ))}
+            {view.warnings.map((item) => (
+              <AttentionRow key={item.id} item={item} />
+            ))}
+          </div>
+          {hidden > 0 ? (
+            <button type="button" className="text actLink seeall" data-intent="view-all" onClick={(event) => openList(event.currentTarget)}>
+              {hidden} more to review
+            </button>
+          ) : null}
+        </>
+      ) : (
+        <div className="fallback">
+          <p>{view.message}</p>
+        </div>
+      )}
+      {dialog}
+    </article>
+  );
+}
+
+function AttentionRow({ item }: { item: ClockAttentionItem }) {
+  const body = (
+    <>
+      <span className={`alico ${item.tone}`}>
+        <Ico name={item.icon} />
+      </span>
+      <span>
+        <strong>{item.title}</strong>
+        {item.detail ? <small>{item.detail}</small> : null}
+        {item.note ? <em>{item.note}</em> : null}
+      </span>
+      {item.href ? <Ico name="right" /> : null}
+    </>
+  );
+  if (!item.href) return <div className="alrow">{body}</div>;
+  return (
+    <Link className="alrow" href={item.href}>
+      {body}
+    </Link>
+  );
+}

@@ -266,13 +266,16 @@ export async function loadLocationRunPresentation(input: {
   });
 }
 
-export async function loadDepartmentRunPresentation(input: {
+export async function loadDepartmentRunRead(input: {
   session: FacilitySession;
   facilityId: string;
   departmentId: string;
   now?: Date;
   spaceIdFilter?: ReadonlySet<string>;
-}): Promise<RunDepartmentOperationPresentation | null> {
+}): Promise<{
+  presentation: RunDepartmentOperationPresentation;
+  model: LoadedPublishedRunModel;
+} | null> {
   if (input.session.facilityId !== input.facilityId) return null;
 
   const model = await loadPublishedRunModel({
@@ -280,14 +283,28 @@ export async function loadDepartmentRunPresentation(input: {
     departmentId: input.departmentId,
     now: input.now,
   });
-  return presentDepartmentRunOperation({
-    cycles: model.cycles,
-    timings: model.timings,
-    now: model.now,
-    facilityTimezone: model.timezone,
-    operationalDateKey: model.operationalDateKey,
-    nowLocalHhMm: model.nowLocalHhMm,
-    spaceIdFilter: input.spaceIdFilter,
-    // OT hub no longer feeds department presentation room counts.
-  });
+  return {
+    model,
+    presentation: presentDepartmentRunOperation({
+      cycles: model.cycles,
+      timings: model.timings,
+      now: model.now,
+      facilityTimezone: model.timezone,
+      operationalDateKey: model.operationalDateKey,
+      nowLocalHhMm: model.nowLocalHhMm,
+      spaceIdFilter: input.spaceIdFilter,
+      // OT hub no longer feeds department presentation room counts.
+    }),
+  };
+}
+
+export async function loadDepartmentRunPresentation(input: {
+  session: FacilitySession;
+  facilityId: string;
+  departmentId: string;
+  now?: Date;
+  spaceIdFilter?: ReadonlySet<string>;
+}): Promise<RunDepartmentOperationPresentation | null> {
+  const read = await loadDepartmentRunRead(input);
+  return read?.presentation ?? null;
 }
