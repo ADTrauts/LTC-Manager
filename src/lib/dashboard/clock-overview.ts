@@ -43,7 +43,14 @@ export type ClockIconName =
   | "clipboard"
   | "maintenance"
   | "info"
-  | "x";
+  | "x"
+  | "shrink"
+  | "timeline"
+  | "up"
+  | "down"
+  | "square"
+  | "sub"
+  | "diamond";
 
 export type ClockPalette = {
   tone: string;
@@ -121,7 +128,7 @@ const MEAL_ART: Record<string, { paletteIndex: number; icon: ClockPeriod["icon"]
   DINNER: { paletteIndex: 2, icon: "moon", scene: 2 },
 };
 
-function lengthText(ms: number): string {
+export function lengthText(ms: number): string {
   if (ms > 0 && ms < 60_000) return "<1m";
   const n = Math.max(0, Math.round(ms / 60_000));
   const hours = Math.floor(n / 60);
@@ -129,7 +136,7 @@ function lengthText(ms: number): string {
   return [hours ? `${hours}h` : "", rest ? `${rest}m` : ""].filter(Boolean).join(" ") || "<1m";
 }
 
-function sameMinute(left: Date, right: Date): boolean {
+export function sameMinute(left: Date, right: Date): boolean {
   return Math.floor(left.getTime() / 60_000) === Math.floor(right.getTime() / 60_000);
 }
 
@@ -141,7 +148,7 @@ function nextServiceDate(dateKey: string): string {
 }
 
 /** One governing definition per stable key, using the shared Key Point version rule. */
-function governingDefinitions(
+export function governingDefinitions(
   cycles: readonly OperationalCycleDefinition[],
   serviceDate: string,
   facilityTimezone: string,
@@ -172,13 +179,13 @@ function governingDefinitions(
   return governing;
 }
 
-function windowLabel(startLocal: string, endLocal: string): string {
+export function windowLabel(startLocal: string, endLocal: string): string {
   const start = formatClock12(startLocal) ?? startLocal;
   const end = formatClock12(endLocal) ?? endLocal;
   return `${start} – ${end}`;
 }
 
-function rootOf(
+export function rootOf(
   cycle: OperationalCycleDefinition,
   byKey: ReadonlyMap<string, OperationalCycleDefinition>,
 ): OperationalCycleDefinition | null {
@@ -192,7 +199,7 @@ function rootOf(
   return cursor;
 }
 
-function inScope(
+export function inScope(
   cycle: OperationalCycleDefinition,
   byKey: ReadonlyMap<string, OperationalCycleDefinition>,
   spaceIdFilter: ReadonlySet<string> | undefined,
@@ -207,7 +214,7 @@ function inScope(
   return effectiveCycleSpaceIds(owner, byKey).some((id) => spaceIdFilter.has(id));
 }
 
-function memberIds(
+export function memberIds(
   definition: OperationalCycleDefinition | undefined,
   group: CurrentDayKeyTimeGroupSummary,
   spaceIdFilter: ReadonlySet<string> | undefined,
@@ -217,7 +224,7 @@ function memberIds(
   return spaceIdFilter ? unique.filter((id) => spaceIdFilter.has(id)) : unique;
 }
 
-function agreedAdjustment(
+export function agreedAdjustment(
   membership: readonly string[],
   rows: readonly KeyTimeDayTiming[],
   configured: string,
@@ -234,7 +241,7 @@ function agreedAdjustment(
   return values[0] ?? null;
 }
 
-function placeOnPeriod(
+export function placeOnPeriod(
   local: string,
   operationalDateKey: string,
   facilityTimezone: string,
@@ -253,7 +260,7 @@ function placeOnPeriod(
   return direct;
 }
 
-function placeWindow(
+export function placeWindow(
   startLocal: string,
   endLocal: string,
   overnight: boolean,

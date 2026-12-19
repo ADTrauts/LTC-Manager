@@ -94,3 +94,28 @@ test("later sample states keep the completed row and drop cleared attention", ()
   assert.equal(complete.includes("1B Lighthouse"), false);
   assert.ok(complete.includes("Menu setup"));
 });
+
+test("a leftover expanded session from another department does not expand this pair", () => {
+  const sample = referenceClock("lunch");
+  const previous = globalThis.window;
+  globalThis.window = {
+    sessionStorage: {
+      length: 1,
+      key: () => "vssyl-dashboard-clock:other:2026-12-13:detail",
+      getItem: (key: string) =>
+        key === "vssyl-dashboard-clock:other:2026-12-13:detail" ? JSON.stringify({ expanded: true }) : null,
+    },
+  } as unknown as Window & typeof globalThis;
+  try {
+    const html = renderToStaticMarkup(
+      <ClockPairShell storageKey="vssyl-dashboard-clock:dietary:2026-12-14">
+        <ClockTimelineCard clock={sample.clock} detail={null} state="ready" message={null} size="L" rows="1" />
+        <ClockAttentionCard view={sample.attention} size="L" rows="1" />
+      </ClockPairShell>,
+    );
+    assert.match(html, /data-expanded="false"/);
+  } finally {
+    if (previous) globalThis.window = previous;
+    else delete (globalThis as { window?: Window }).window;
+  }
+});

@@ -359,6 +359,11 @@ export async function DashboardScreen({
   });
   const clockTimeline = clockPair ? cards.find((placed) => placed.eligible.card.id === "timeline") : undefined;
   const clockAttention = clockPair ? cards.find((placed) => placed.eligible.card.id === "attention") : undefined;
+  const clockOwner = viewer.layoutOwner;
+  const clockStorageKey = clockPair && viewer.scope?.kind === "DEPARTMENT" && clockOwner
+    ? ["vssyl-dashboard-clock", viewer.facilityId, viewer.scope.departmentId, viewer.serviceDate,
+        clockOwner.kind, clockOwner.kind === "USER" ? clockOwner.userId : clockOwner.employeeId].join(":")
+    : null;
   const gridCards = clockTimeline && clockAttention
     ? cards.filter((placed) => placed.eligible.card.id !== "timeline" && placed.eligible.card.id !== "attention")
     : cards;
@@ -464,7 +469,7 @@ export async function DashboardScreen({
       ) : (
         <>
           {clockTimeline && clockAttention ? (
-            <ClockPairShell>
+            <ClockPairShell key={clockStorageKey} storageKey={clockStorageKey}>
               <Suspense
                 fallback={
                   <article className="dashCard" data-size={clockTimeline.size} data-rows={String(clockTimeline.rows)}>
@@ -473,6 +478,7 @@ export async function DashboardScreen({
                 }
               >
                 <DashboardClockTimeline
+                  storageKey={clockStorageKey}
                   viewer={viewer}
                   facts={facts}
                   eligible={clockTimeline.eligible}

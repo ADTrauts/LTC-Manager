@@ -21,6 +21,13 @@ const PATHS: Record<ClockIconName, string> = {
   maintenance: "M14 3a5.5 5.5 0 0 0-6 7L3 16a3 3 0 0 0 4 4l6-6a6 6 0 0 0 8-7l-4 4-4-4 4-4z",
   info: "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M12 11V17M12 7H12.1",
   x: "M6 6L18 18M6 18L18 6",
+  shrink: "M9 4V9H4M20 9H15V4M4 15H9V20M15 20V15H20",
+  timeline: "M4 4V20M8 5H19V9H8Z M8 14H15V18H8Z",
+  up: "M6 15L12 9L18 15",
+  down: "M6 9L12 15L18 9",
+  square: "M5 4H19Q21 4 21 6V18Q21 20 19 20H5Q3 20 3 18V6Q3 4 5 4M8 4V20",
+  sub: "M4 3V16Q4 18 6 18H10M4 7H10M11 4H21V10H11ZM11 15H21V21H11Z",
+  diamond: "M11 3Q12 2 13 3L21 11Q22 12 21 13L13 21Q12 22 11 21L3 13Q2 12 3 11Z",
 };
 
 export function Ico({ name }: { name: ClockIconName }) {
