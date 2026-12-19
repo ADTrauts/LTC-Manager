@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { KeyTimeDayTiming } from "@/lib/operational-cycles/key-time-day-expectation";
+import { selectCurrentDayKeyTimeGroups } from "@/lib/operational-cycles/present-run-operation";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
+import { projectEstablishedKeyPoint } from "@/lib/timeline/project-key-point";
 
 import { clockLivePeriodId, projectDashboardClock } from "./clock-overview";
 
@@ -268,11 +270,13 @@ test("overnight order, equal times, and an unmapped period keep their facts", ()
     "23:30",
   );
   const names = night?.periods[0]?.rows.map((row) => row.name);
-  assert.deepEqual(names, ["Open", "Alpha", "Beta", "Close"]);
+  // All four expectations are dated Dec 14. The 1 AM close is earlier than the 11 PM opening.
+  assert.deepEqual(names, ["Close", "Open", "Alpha", "Beta"]);
   assert.equal(night?.periods[0]?.artworkMapped, false);
   assert.equal(night?.periods[0]?.scene, null);
-  assert.equal(night?.periods[0]?.rows[0]?.fraction, "1 to review");
-  assert.equal(night?.periods[0]?.rows[0]?.fraction.includes("17"), false);
+  const open = night?.periods[0]?.rows.find((row) => row.name === "Open");
+  assert.equal(open?.fraction, "1 to review");
+  assert.equal(open?.fraction.includes("17"), false);
 });
 
 test("an elapsed informational marker stays visible and out of required completion", () => {
@@ -392,4 +396,63 @@ test("fifteen through seventeen keeps the completed row and leaves the next row 
   assert.equal(seventeen.starts[0]?.state, "done");
   assert.equal(seventeen.next?.name, "Second side");
   assert.equal(seventeen.next?.state, "future");
+});
+
+function nightCheck(adjustedDueLocal: string | null = null, actualDueLocal: string | null = null) {
+  const rooms = ["room-a"];
+  const cycles = [
+    cycle({ stableKey: "night", startLocal: "22:00", endLocal: "02:00", overnight: true, spaceIds: rooms }),
+    cycle({
+      stableKey: "check", label: "Close", parentStableKey: "night", nodeKind: "KEY_TIME",
+      occurrenceTracking: "REQUIRED", spaceIds: rooms,
+      keyTimeGroups: [{ id: "check-group", dueLocal: "01:00", spaceIds: rooms }],
+    }),
+    cycle({
+      stableKey: "cleanup", label: "Cleanup", parentStableKey: "night", cycleType: "CLOSEOUT",
+      startLocal: "01:15", endLocal: "02:00", spaceIds: rooms,
+    }),
+  ];
+  const point = timing({
+    expectationId: "recorded-expectation", spaceId: "room-a", cycleId: "check",
+    keyTimeGroupId: "check-group", configuredDueLocal: "01:00", adjustedDueLocal, actualDueLocal,
+  });
+  const now = new Date("2026-12-15T04:30:00Z"); // Dec 14, 11:30 PM in New York
+  const clock = project([point], cycles, now, "23:30")!;
+  const entry = projectEstablishedKeyPoint({
+    timing: point, cycleStatus: "PUBLISHED", departmentId: "dietary", serviceDate: DATE,
+    todayKey: DATE, timeZone: TZ, nowLocalHhMm: "23:30",
+  })!;
+  const [group] = selectCurrentDayKeyTimeGroups(cycles, [point], "23:30", undefined, DATE, DATE);
+  const rows = clock.periods[0]!.rows;
+  const row = rows.find((item) => item.occurrenceKey === group!.occurrenceKey)!;
+  const cleanup = rows.find((item) => item.kind === "phase")!;
+  assert.equal(rows.length, 2);
+  assert.equal(cleanup.atMs, Date.parse("2026-12-15T06:15:00Z"));
+  assert.equal(cleanup.state, "future");
+  assert.equal(row.atMs, entry.timing.effectiveInstant!.getTime(), "a stored Key Point keeps its service date");
+  assert.ok(row.atMs < clock.nowMs && clock.nowMs < cleanup.atMs);
+  return { row, group: group!, entry };
+}
+
+test("a stored 1 AM Key Point agrees with Run before the overnight phase crosses midnight", () => {
+  const { row, group, entry } = nightCheck();
+  assert.equal(entry.ownerStatus, "overdue");
+  assert.equal(group.overdue, 1);
+  assert.equal(row.state, "missing");
+  assert.equal(row.fraction, "1 to review");
+});
+
+test("a revision inside the overnight window keeps the dated Key Point and the owner's count", () => {
+  const { row, group, entry } = nightCheck("01:05");
+  assert.equal(entry.ownerStatus, "overdue");
+  assert.equal(group.overdue, 1);
+  assert.equal(row.timeLabel, "1:05 AM");
+  assert.equal(row.fraction, "1 to review");
+});
+
+test("a completed overnight Key Point stays on the correct side of Now", () => {
+  const { row, group } = nightCheck(null, "01:00");
+  assert.equal(group.overdue, 0);
+  assert.equal(row.state, "done");
+  assert.equal(row.fraction, "1 of 1");
 });

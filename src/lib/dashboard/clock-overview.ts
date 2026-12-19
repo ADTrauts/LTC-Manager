@@ -399,21 +399,17 @@ export function projectDashboardClock(input: {
       );
       const agreed = agreedAdjustment(membership, members, group.configuredDueLocal);
       const shownLocal = agreed ?? group.configuredDueLocal;
-      const dueAt = placeOnPeriod(shownLocal, input.operationalDateKey, input.facilityTimezone, parentSpan);
+      // Stored room expectations belong to the owner's civil service date, even
+      // under an overnight parent. Only a plan without timings follows its window.
+      const hasStoredTiming = members.length > 0;
+      const dueAt = hasStoredTiming
+        ? parseFacilityLocalScheduledStartOnDate(shownLocal, input.operationalDateKey, input.facilityTimezone)
+        : placeOnPeriod(shownLocal, input.operationalDateKey, input.facilityTimezone, parentSpan);
       if (!dueAt) return [];
-      const bySpace = new Map(members.map((row) => [row.spaceId, row]));
-      let overdueMembers = 0;
-      let adjustedOpen = false;
+      // A future plan with no stored expectation stays a preview on the strip.
+      const overdueMembers = !hasStoredTiming && dueAt > input.now ? 0 : group.overdue;
+      const adjustedOpen = members.some((row) => !row.actualDueLocal && row.adjustedDueLocal);
       const tracking = definition?.occurrenceTracking ?? "REQUIRED";
-      for (const id of membership) {
-        const row = bySpace.get(id);
-        if (row?.actualDueLocal) continue;
-        if (row?.adjustedDueLocal) adjustedOpen = true;
-        if (tracking !== "REQUIRED") continue;
-        const local = row?.adjustedDueLocal || group.configuredDueLocal;
-        const at = placeOnPeriod(local, input.operationalDateKey, input.facilityTimezone, parentSpan);
-        if (at && input.now.getTime() > at.getTime() && !sameMinute(input.now, at)) overdueMembers += 1;
-      }
       if (tracking === "NONE") {
         const past = input.now.getTime() > dueAt.getTime() && !sameMinute(input.now, dueAt);
         const upcoming = input.now.getTime() < dueAt.getTime() && !sameMinute(input.now, dueAt);
