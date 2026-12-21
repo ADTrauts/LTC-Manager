@@ -3,7 +3,11 @@
  * Does not invent meal-service copy. Legacy meal banners stay on the legacy path.
  */
 
-import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import {
+  getFacilityServiceDate,
+  parseFacilityLocalScheduledStartOnDate,
+  toServiceDateKey,
+} from "@/lib/operational-time";
 import {
   governingKeyTimeCycles,
   keyPointGroupOccurrenceKey,
@@ -29,7 +33,11 @@ import {
   resolveCycleAndPhaseLabels,
   selectNextKeyPointSummary,
 } from "./cycle-timeline";
+import { isCycleEffectiveOnDate } from "./cycle-lifecycle";
+import { resolveCycleWindowInstants } from "./cycle-windows";
+import { placeOnPeriod } from "./period-placement";
 import {
+  cycleAppliesToSpace,
   formatCycleHierarchyLabel,
   resolveOperationalCycle,
 } from "./resolve-operational-cycle";
@@ -149,6 +157,7 @@ export type RunDepartmentKeyTimeSummary = {
   completed: number;
   total: number;
   overdue: number;
+  occurrenceTracking?: "NONE" | "OPTIONAL" | "REQUIRED";
   /** Dated group identity. The visible label is not this key. */
   occurrenceKey?: string;
 };
@@ -213,6 +222,7 @@ export type CurrentDayKeyTimeGroupSummary = {
   completed: number;
   total: number;
   overdue: number;
+  occurrenceTracking?: "NONE" | "OPTIONAL" | "REQUIRED";
   missingSpaceIds: string[];
   /** Dated group identity. Absent when the caller did not supply a service date. */
   occurrenceKey?: string;
@@ -232,6 +242,28 @@ function filterSpaceIds(
   return spaceIds.filter((spaceId) => spaceIdFilter.has(spaceId));
 }
 
+function rootPeriodSpan(
+  cycle: OperationalCycleDefinition,
+  allByKey: ReadonlyMap<string, OperationalCycleDefinition>,
+  operationalDateKey: string,
+  facilityTimezone: string,
+): { startsAt: Date; endsAt: Date } | null {
+  let current: OperationalCycleDefinition | undefined = cycle;
+  const seen = new Set<string>();
+  while (current?.parentStableKey && !seen.has(current.stableKey)) {
+    seen.add(current.stableKey);
+    current = allByKey.get(current.parentStableKey);
+  }
+  if (!current?.startLocal?.trim() || !current.endLocal?.trim()) return null;
+  return resolveCycleWindowInstants({
+    operationalDateKey,
+    startLocal: current.startLocal,
+    endLocal: current.endLocal,
+    overnight: current.overnight,
+    facilityTimezone,
+  });
+}
+
 export function selectCurrentDayKeyTimeGroups(
   cycles: readonly OperationalCycleDefinition[],
   timings: readonly KeyTimeDayTiming[],
@@ -239,10 +271,16 @@ export function selectCurrentDayKeyTimeGroups(
   spaceIdFilter?: ReadonlySet<string>,
   serviceDate?: string,
   todayKey?: string,
+  facilityTimezone?: string,
+  now?: Date,
 ): CurrentDayKeyTimeGroupSummary[] {
   const currentTimings = selectGoverningKeyPointTimings({ cycles, timings, serviceDate });
   const governing = governingKeyTimeCycles(cycles, serviceDate);
-  const summaries: CurrentDayKeyTimeGroupSummary[] = [];
+  const defsByKey = buildCyclesByStableKey(
+    cycles.filter((cycle) => cycle.status === "PUBLISHED" || cycle.status === "RETIRED"),
+  );
+  const summaries: Array<CurrentDayKeyTimeGroupSummary & { sortAt: number }> = [];
+  const canPlace = Boolean(serviceDate && facilityTimezone && now);
 
   const pointStatus = (row: {
     configuredDueLocal: string;
@@ -292,10 +330,20 @@ export function selectCurrentDayKeyTimeGroups(
       let completed = 0;
       let overdue = 0;
       const missingSpaceIds: string[] = [];
+      const parentSpan =
+        canPlace && serviceDate && facilityTimezone
+          ? rootPeriodSpan(cycle, defsByKey, serviceDate, facilityTimezone)
+          : null;
+      const hasStoredTiming = membership.some((spaceId) => bySpace.has(spaceId));
       for (const spaceId of membership) {
         const row = bySpace.get(spaceId);
         if (!row) {
           missingSpaceIds.push(spaceId);
+          // Only a group without any eligible stored timings follows the overnight window.
+          if (!hasStoredTiming && canPlace && serviceDate && facilityTimezone && now) {
+            const dueAt = placeOnPeriod(configuredDueLocal, serviceDate, facilityTimezone, parentSpan);
+            if (dueAt && dueAt.getTime() > now.getTime()) continue;
+          }
           const missingStatus = pointStatus({
             configuredDueLocal,
             adjustedDueLocal: null,
@@ -318,6 +366,14 @@ export function selectCurrentDayKeyTimeGroups(
         if (status.key === "overdue") overdue += 1;
       }
 
+      let sortAt = 0;
+      if (canPlace && serviceDate && facilityTimezone) {
+        const placed = hasStoredTiming
+          ? parseFacilityLocalScheduledStartOnDate(configuredDueLocal, serviceDate, facilityTimezone)
+          : placeOnPeriod(configuredDueLocal, serviceDate, facilityTimezone, parentSpan);
+        sortAt = placed?.getTime() ?? 0;
+      }
+
       summaries.push({
         cycleId: cycle.id,
         keyTimeGroupId: group.id,
@@ -327,7 +383,9 @@ export function selectCurrentDayKeyTimeGroups(
         completed,
         total: membership.length,
         overdue,
+        occurrenceTracking: cycle.occurrenceTracking ?? "REQUIRED",
         missingSpaceIds,
+        sortAt,
         ...(serviceDate && group.id
           ? {
               occurrenceKey: keyPointGroupOccurrenceKey({
@@ -341,11 +399,25 @@ export function selectCurrentDayKeyTimeGroups(
     }
   }
 
-  return summaries.sort(
-    (a, b) =>
-      a.configuredDueLocal.localeCompare(b.configuredDueLocal) ||
-      a.label.localeCompare(b.label),
-  );
+  return summaries
+    .sort((a, b) =>
+      canPlace
+        ? a.sortAt - b.sortAt || a.label.localeCompare(b.label)
+        : a.configuredDueLocal.localeCompare(b.configuredDueLocal) || a.label.localeCompare(b.label),
+    )
+    .map((row) => ({
+      cycleId: row.cycleId,
+      keyTimeGroupId: row.keyTimeGroupId,
+      label: row.label,
+      configuredDueLocal: row.configuredDueLocal,
+      dueLabel: row.dueLabel,
+      completed: row.completed,
+      total: row.total,
+      overdue: row.overdue,
+      occurrenceTracking: row.occurrenceTracking,
+      missingSpaceIds: row.missingSpaceIds,
+      ...(row.occurrenceKey ? { occurrenceKey: row.occurrenceKey } : {}),
+    }));
 }
 
 function publishedEffectiveCycles(
@@ -623,6 +695,64 @@ function roomCountSpaceIds(
   return effectiveCycleSpaceIds(cycle, allByKey);
 }
 
+function cycleAppliesToSpaceFilter(
+  cycle: OperationalCycleDefinition | undefined,
+  allByKey: ReadonlyMap<string, OperationalCycleDefinition>,
+  spaceIdFilter?: ReadonlySet<string>,
+): boolean {
+  if (!cycle) return false;
+  if (!spaceIdFilter) return true;
+  if (spaceIdFilter.size === 0) return false;
+  for (const spaceId of spaceIdFilter) {
+    if (cycleAppliesToSpace(cycle, spaceId, allByKey)) return true;
+  }
+  return false;
+}
+
+function scopedEligibleRoomCount(
+  cycle: OperationalCycleDefinition | undefined,
+  allByKey: ReadonlyMap<string, OperationalCycleDefinition>,
+  spaceIdFilter?: ReadonlySet<string>,
+): number {
+  if (!cycle) return 0;
+  if (!spaceIdFilter) return filterSpaceIds(roomCountSpaceIds(cycle, allByKey), spaceIdFilter).length;
+  let count = 0;
+  for (const spaceId of spaceIdFilter) {
+    if (cycleAppliesToSpace(cycle, spaceId, allByKey)) count += 1;
+  }
+  return count;
+}
+
+function eligibleCyclesForScope(
+  cycles: readonly OperationalCycleDefinition[],
+  defsByKey: ReadonlyMap<string, OperationalCycleDefinition>,
+  operationalDateKey: string,
+  spaceIdFilter?: ReadonlySet<string>,
+): OperationalCycleDefinition[] {
+  return cycles.filter((cycle) => {
+    if (cycle.status !== "PUBLISHED" && cycle.status !== "RETIRED") return false;
+    if (cycle.nodeKind === "PERIOD" && !isCycleEffectiveOnDate(cycle, operationalDateKey)) return false;
+    if (!spaceIdFilter) return true;
+    return cycleAppliesToSpaceFilter(cycle, defsByKey, spaceIdFilter);
+  });
+}
+
+function nextOperationFromContext(
+  context: ReturnType<typeof resolveOperationalCycle>,
+): RunDepartmentNextOperation | null {
+  if (context.state !== "ACTIVE" && context.state !== "UPCOMING" && context.state !== "BETWEEN") {
+    return null;
+  }
+  const next = context.next;
+  if (!next) return null;
+  return {
+    label: formatCycleHierarchyLabel(next),
+    windowLabel: formatCycleWindow(next.startLocal, next.endLocal),
+    minutesUntil: context.minutesUntilNext,
+    cycleStableKey: next.stableKey,
+  };
+}
+
 export function presentDepartmentRunOperation(input: {
   cycles: readonly OperationalCycleDefinition[];
   timings: readonly KeyTimeDayTiming[];
@@ -645,8 +775,13 @@ export function presentDepartmentRunOperation(input: {
 
   const currentOperations: RunDepartmentCurrentOperation[] = [];
   if (context.state === "ACTIVE") {
+    const activeCycles = input.spaceIdFilter
+      ? context.activeCycles.filter((occ) =>
+          cycleAppliesToSpaceFilter(defsByKey.get(occ.stableKey), defsByKey, input.spaceIdFilter),
+        )
+      : context.activeCycles;
     const groups = new Map<string, typeof context.activeCycles>();
-    for (const occ of context.activeCycles) {
+    for (const occ of activeCycles) {
       const root = occ.ancestorLabels[0] ?? occ.label;
       const list = groups.get(root) ?? [];
       list.push(occ);
@@ -660,13 +795,12 @@ export function presentDepartmentRunOperation(input: {
         .map((occ) => ({
           label: occ.label,
           windowLabel: formatCycleWindow(occ.startLocal, occ.endLocal),
-          roomCount: filterSpaceIds(
-            roomCountSpaceIds(defsByKey.get(occ.stableKey), defsByKey),
-            input.spaceIdFilter,
-          ).length,
+          roomCount: input.spaceIdFilter
+            ? scopedEligibleRoomCount(defsByKey.get(occ.stableKey), defsByKey, input.spaceIdFilter)
+            : roomCountSpaceIds(defsByKey.get(occ.stableKey), defsByKey).length,
         }))
         .filter((phase) => !input.spaceIdFilter || phase.roomCount > 0);
-      if (input.spaceIdFilter && phaseViews.length === 0) continue;
+      if (input.spaceIdFilter && phaseViews.length === 0 && !parentOcc) continue;
       const primaryPhase =
         phaseViews.length === 1 ? phaseViews[0]!.label : null;
       currentOperations.push({
@@ -690,6 +824,8 @@ export function presentDepartmentRunOperation(input: {
     input.spaceIdFilter,
     input.operationalDateKey,
     todayKey,
+    input.facilityTimezone,
+    input.now,
   );
   const keyTimeSummaries: RunDepartmentKeyTimeSummary[] = groups.map((group) => ({
     label: group.label,
@@ -697,27 +833,22 @@ export function presentDepartmentRunOperation(input: {
     completed: group.completed,
     total: group.total,
     overdue: group.overdue,
+    occurrenceTracking: group.occurrenceTracking,
     occurrenceKey: group.occurrenceKey,
   }));
   const overdueIncompleteCount = groups.reduce((sum, group) => sum + group.overdue, 0);
 
   let nextOperation: RunDepartmentNextOperation | null = null;
-  if (context.state === "ACTIVE" || context.state === "UPCOMING" || context.state === "BETWEEN") {
-    const next = context.next;
-    if (next) {
-      const roomCount = filterSpaceIds(
-        roomCountSpaceIds(defsByKey.get(next.stableKey), defsByKey),
-        input.spaceIdFilter,
-      ).length;
-      if (!input.spaceIdFilter || roomCount > 0) {
-        nextOperation = {
-          label: formatCycleHierarchyLabel(next),
-          windowLabel: formatCycleWindow(next.startLocal, next.endLocal),
-          minutesUntil: context.minutesUntilNext,
-          cycleStableKey: next.stableKey,
-        };
-      }
-    }
+  if (input.spaceIdFilter) {
+    const scoped = resolveOperationalCycle({
+      cycles: eligibleCyclesForScope(input.cycles, defsByKey, input.operationalDateKey, input.spaceIdFilter),
+      now: input.now,
+      facilityTimezone: input.facilityTimezone,
+      operationalDateKey: input.operationalDateKey,
+    });
+    nextOperation = nextOperationFromContext(scoped);
+  } else {
+    nextOperation = nextOperationFromContext(context);
   }
 
   return {

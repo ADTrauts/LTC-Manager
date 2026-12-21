@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+
+import { invalidateStaleDashboardClockState } from "@/lib/dashboard/clock-pair-storage";
 
 import { CLOCK_DETAIL_CSS } from "./clock-detail-css";
 import { CLOCK_PAIR_CSS } from "./clock-pair-css";
@@ -38,6 +40,9 @@ export function ClockPairShell({
 }) {
   // Restore only until the first explicit open, close or invalidation in this scope.
   const [choice, setChoice] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    invalidateStaleDashboardClockState(storageKey);
+  }, [storageKey]);
   const restored = useSyncExternalStore(subscribe, () => readExpanded(storageKey), () => false);
   const expanded = choice ?? restored;
   const setExpanded = useCallback((next: boolean) => {

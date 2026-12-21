@@ -152,6 +152,44 @@ test("shift now reports the rhythm as on track or late", () => {
   if (late.state === "ready") assert.equal(late.model.metrics[0]?.value, "Late");
 });
 
+test("shift now skips an informational NONE marker when choosing First open", () => {
+  const result = presentShiftNow({
+    presentation: {
+      currentOperations: [{ cycleLabel: "Lunch", phaseLabel: "Service", windowLabel: null, parentLabel: "Lunch", phases: [], cycleStableKeys: [] }],
+      nextOperation: null,
+      keyTimeSummaries: [
+        { label: "Service marker", dueLabel: "12:04 PM", completed: 0, total: 2, overdue: 0, occurrenceTracking: "NONE" },
+        { label: "Lunch due", dueLabel: "1:15 PM", completed: 0, total: 2, overdue: 0, occurrenceTracking: "REQUIRED" },
+      ],
+      overdueIncompleteCount: 0,
+    } as unknown as Parameters<typeof presentShiftNow>[0]["presentation"],
+    states: [],
+    mode: "full",
+  });
+  assert.equal(result.state, "ready");
+  if (result.state === "ready") {
+    assert.equal(result.model.lines[0]?.title, "Lunch due");
+    assert.equal(result.model.lines[0]?.detail, "1:15 PM");
+  }
+});
+
+test("an informational marker alone cannot be First open", () => {
+  const result = presentShiftNow({
+    presentation: {
+      currentOperations: [{ cycleLabel: "Lunch", phaseLabel: "Service", windowLabel: null, parentLabel: "Lunch", phases: [], cycleStableKeys: [] }],
+      nextOperation: null,
+      keyTimeSummaries: [
+        { label: "Service marker", dueLabel: "12:04 PM", completed: 0, total: 2, overdue: 0, occurrenceTracking: "NONE" },
+      ],
+      overdueIncompleteCount: 0,
+    } as unknown as Parameters<typeof presentShiftNow>[0]["presentation"],
+    states: [],
+    mode: "full",
+  });
+  assert.equal(result.state, "ready");
+  if (result.state === "ready") assert.equal(result.model.lines.length, 0);
+});
+
 test("records summary is counts, and a clear day is quiet", () => {
   const clear = presentRecords({ departmentIds: [FN], states: [], requirements: [], mode: "full" });
   assert.equal(clear.state, "quiet");

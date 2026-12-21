@@ -4,6 +4,7 @@ import { isApplicableWeekday, resolveCycleWindowInstants } from "@/lib/operation
 import { formatClock12 } from "@/lib/operational-cycles/day-expectation";
 import {
   buildCyclesByStableKey,
+  cycleLocationOwner,
   effectiveCycleSpaceIds,
   isCanonicalCycleLocationMode,
 } from "@/lib/operational-cycles/effective-cycle-spaces";
@@ -11,17 +12,19 @@ import {
   describeKeyTimeStatus,
   type KeyTimeDayTiming,
 } from "@/lib/operational-cycles/key-time-day-expectation";
+import { placeOnPeriod, placeWindow } from "@/lib/operational-cycles/period-placement";
 import {
   selectCurrentDayKeyTimeGroups,
   type CurrentDayKeyTimeGroupSummary,
 } from "@/lib/operational-cycles/present-run-operation";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import {
-  facilityLocalDateToServiceDate,
   getFacilityServiceDate,
   parseFacilityLocalScheduledStartOnDate,
   toServiceDateKey,
 } from "@/lib/operational-time";
+
+export { placeOnPeriod, placeWindow };
 
 export type ClockIconName =
   | "sunrise"
@@ -140,13 +143,6 @@ export function sameMinute(left: Date, right: Date): boolean {
   return Math.floor(left.getTime() / 60_000) === Math.floor(right.getTime() / 60_000);
 }
 
-function nextServiceDate(dateKey: string): string {
-  const date = facilityLocalDateToServiceDate(dateKey);
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + 1);
-  return toServiceDateKey(next);
-}
-
 /** One governing definition per stable key, using the shared Key Point version rule. */
 export function governingDefinitions(
   cycles: readonly OperationalCycleDefinition[],
@@ -199,19 +195,42 @@ export function rootOf(
   return cursor;
 }
 
+type ClockScopeResolution =
+  | { kind: "unrestricted" }
+  | { kind: "shared" }
+  | { kind: "rooms"; ids: readonly string[] }
+  | { kind: "unresolved" }
+  | { kind: "empty" };
+
+/** Distinguishes an unrestricted read, a shared definition, an unresolved inherit, and an empty set. */
+export function resolveClockScope(
+  cycle: OperationalCycleDefinition,
+  byKey: ReadonlyMap<string, OperationalCycleDefinition>,
+  spaceIdFilter: ReadonlySet<string> | undefined,
+): ClockScopeResolution {
+  if (!spaceIdFilter) return { kind: "unrestricted" };
+  if (spaceIdFilter.size === 0) return { kind: "empty" };
+  if (cycle.nodeKind === "KEY_TIME") {
+    return { kind: "rooms", ids: effectiveCycleSpaceIds(cycle, byKey) };
+  }
+  if (cycle.locationInheritFromParent) {
+    const owner = cycleLocationOwner(cycle, byKey);
+    if (!owner) return { kind: "unresolved" };
+    return resolveClockScope(owner, byKey, spaceIdFilter);
+  }
+  if (cycle.locationMode === "ALL_DEPARTMENT_UNITS") return { kind: "shared" };
+  return { kind: "rooms", ids: cycle.spaceIds };
+}
+
 export function inScope(
   cycle: OperationalCycleDefinition,
   byKey: ReadonlyMap<string, OperationalCycleDefinition>,
   spaceIdFilter: ReadonlySet<string> | undefined,
 ): boolean {
-  if (!spaceIdFilter) return true;
-  if (cycle.locationMode === "ALL_DEPARTMENT_UNITS" && !cycle.locationInheritFromParent) return true;
-  const spaces = effectiveCycleSpaceIds(cycle, byKey);
-  if (spaces.some((id) => spaceIdFilter.has(id))) return true;
-  const owner = rootOf(cycle, byKey);
-  if (!owner) return false;
-  if (owner.locationMode === "ALL_DEPARTMENT_UNITS") return true;
-  return effectiveCycleSpaceIds(owner, byKey).some((id) => spaceIdFilter.has(id));
+  const resolved = resolveClockScope(cycle, byKey, spaceIdFilter);
+  if (resolved.kind === "unrestricted" || resolved.kind === "shared") return true;
+  if (resolved.kind === "empty" || resolved.kind === "unresolved") return false;
+  return resolved.ids.some((id) => spaceIdFilter!.has(id));
 }
 
 export function memberIds(
@@ -239,60 +258,6 @@ export function agreedAdjustment(
   }
   if (new Set(values).size !== 1 || values[0] === configured) return null;
   return values[0] ?? null;
-}
-
-export function placeOnPeriod(
-  local: string,
-  operationalDateKey: string,
-  facilityTimezone: string,
-  parent: { startsAt: Date; endsAt: Date } | null,
-): Date | null {
-  const direct = parseFacilityLocalScheduledStartOnDate(local, operationalDateKey, facilityTimezone);
-  if (!direct) return null;
-  if (!parent) return direct;
-  if (direct.getTime() >= parent.startsAt.getTime() && direct.getTime() <= parent.endsAt.getTime()) return direct;
-  if (direct.getTime() < parent.startsAt.getTime()) {
-    const shifted = parseFacilityLocalScheduledStartOnDate(local, nextServiceDate(operationalDateKey), facilityTimezone);
-    if (shifted && shifted.getTime() >= parent.startsAt.getTime() && shifted.getTime() <= parent.endsAt.getTime()) {
-      return shifted;
-    }
-  }
-  return direct;
-}
-
-export function placeWindow(
-  startLocal: string,
-  endLocal: string,
-  overnight: boolean,
-  operationalDateKey: string,
-  facilityTimezone: string,
-  parent: { startsAt: Date; endsAt: Date } | null,
-): { startsAt: Date; endsAt: Date } | null {
-  const resolve = (dateKey: string) =>
-    resolveCycleWindowInstants({
-      operationalDateKey: dateKey,
-      startLocal,
-      endLocal,
-      overnight,
-      facilityTimezone,
-    });
-  const direct = resolve(operationalDateKey);
-  if (!direct) return null;
-  if (!parent) return direct;
-  const inside =
-    direct.startsAt.getTime() >= parent.startsAt.getTime() && direct.endsAt.getTime() <= parent.endsAt.getTime() + 1000;
-  if (inside) return direct;
-  if (direct.endsAt.getTime() <= parent.startsAt.getTime()) {
-    const shifted = resolve(nextServiceDate(operationalDateKey));
-    if (
-      shifted &&
-      shifted.startsAt.getTime() >= parent.startsAt.getTime() &&
-      shifted.startsAt.getTime() < parent.endsAt.getTime()
-    ) {
-      return shifted;
-    }
-  }
-  return direct;
 }
 
 /**
@@ -325,6 +290,8 @@ export function projectDashboardClock(input: {
     input.spaceIdFilter,
     input.operationalDateKey,
     todayKey,
+    input.facilityTimezone,
+    input.now,
   );
 
   const roots = published
@@ -374,7 +341,7 @@ export function projectDashboardClock(input: {
       .filter((child) => child.nodeKind === "PERIOD" && child.parentStableKey)
       .filter((child) => {
         const top = rootOf(child, byKey);
-        return top?.stableKey === cycle.stableKey;
+        return top?.stableKey === cycle.stableKey && inScope(child, byKey, input.spaceIdFilter);
       })
       .map((child) => {
         if (!child.startLocal || !child.endLocal) return null;

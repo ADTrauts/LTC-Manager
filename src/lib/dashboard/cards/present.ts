@@ -250,7 +250,9 @@ export function presentShiftNow(input: {
   if (!current && !input.presentation?.nextOperation) return quiet("Nothing is in service right now.");
   const phase = current?.phaseLabel ?? current?.windowLabel;
   const where = [current?.cycleLabel, phase].filter(Boolean).join(" · ") || input.presentation?.nextOperation?.label || "In service";
-  const nextKey = input.presentation?.keyTimeSummaries.find((row) => row.completed < row.total);
+  const nextKey = input.presentation?.keyTimeSummaries.find(
+    (row) => row.completed < row.total && row.occurrenceTracking !== "NONE",
+  );
   return ready(
     [metric("Now", where, late ? "late" : "ok"), metric("Operating Rhythm", rhythm, late ? "late" : "ok")],
     nextKey

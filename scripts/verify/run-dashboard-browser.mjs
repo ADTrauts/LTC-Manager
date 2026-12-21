@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
  * Uses the dev server so the check does not replace the app's production build.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,18 +122,22 @@ async function main() {
     const baseUrl = `http://127.0.0.1:${port}`;
     writeFileSync(join(ARTIFACT_DIR, "base-url.txt"), baseUrl);
     console.log(`${LABEL}: starting next dev on ${baseUrl}`);
-    serverChild = spawn(
-      process.execPath,
-      ["node_modules/next/dist/bin/next", "dev", "--webpack", "-H", "127.0.0.1", "-p", String(port)],
-      {
-        cwd: ROOT,
-        env: { ...baseEnv, PORT: String(port) },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    const serverLog = join(ARTIFACT_DIR, "server.log");
-    serverChild.stdout?.on("data", (chunk) => writeFileSync(serverLog, chunk, { flag: "a" }));
-    serverChild.stderr?.on("data", (chunk) => writeFileSync(serverLog, chunk, { flag: "a" }));
+    // Playwright runs synchronously. Let Next write logs without waiting on
+    // this process to drain stdout and stderr while the tests are running.
+    const serverLog = openSync(join(ARTIFACT_DIR, "server.log"), "a");
+    try {
+      serverChild = spawn(
+        process.execPath,
+        ["node_modules/next/dist/bin/next", "dev", "--webpack", "-H", "127.0.0.1", "-p", String(port)],
+        {
+          cwd: ROOT,
+          env: { ...baseEnv, PORT: String(port) },
+          stdio: ["ignore", serverLog, serverLog],
+        },
+      );
+    } finally {
+      closeSync(serverLog);
+    }
 
     await waitForReady(`${baseUrl}/login`);
 

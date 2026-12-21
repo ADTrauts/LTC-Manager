@@ -474,6 +474,259 @@ test("Today's Work department summary respects Team Room filter", () => {
   assert.equal(dept.currentOperations[0]?.phases[0]?.roomCount, 8);
 });
 
+test("a shared parent keeps its inherited Service phase for an eligible Team", () => {
+  const team = new Set([NAVAL, "east-servery"]);
+  const cycles = [
+    cycle({
+      stableKey: "lunch",
+      label: "Lunch",
+      startLocal: "10:00",
+      endLocal: "15:00",
+      mealType: "LUNCH",
+      locationMode: "ALL_DEPARTMENT_UNITS",
+      spaceIds: [],
+    }),
+    cycle({
+      stableKey: "lunch_service",
+      label: "Service",
+      parentStableKey: "lunch",
+      startLocal: "12:00",
+      endLocal: "13:15",
+      cycleType: "SERVICE",
+      locationInheritFromParent: true,
+      spaceIds: [],
+    }),
+  ];
+  const scoped = presentDepartmentRunOperation({
+    cycles,
+    timings: [],
+    now: at("12:08"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "12:08",
+    spaceIdFilter: team,
+  });
+  assert.equal(scoped.currentOperations[0]?.cycleLabel, "Lunch");
+  assert.equal(scoped.currentOperations[0]?.phaseLabel, "Service");
+  assert.equal(scoped.currentOperations[0]?.phases[0]?.roomCount, 2);
+  assert.deepEqual(scoped.currentOperations[0]?.cycleStableKeys.includes("lunch_service"), true);
+});
+
+test("an earlier excluded period cannot hide the Team's later Dinner", () => {
+  const team = [NAVAL, "east-servery"];
+  const view = presentDepartmentRunOperation({
+    cycles: [
+      cycle({
+        stableKey: "b_only",
+        label: "B only",
+        startLocal: "12:30",
+        endLocal: "13:00",
+        spaceIds: [LIGHTHOUSE],
+      }),
+      cycle({
+        stableKey: "dinner",
+        label: "Dinner",
+        startLocal: "17:00",
+        endLocal: "19:00",
+        mealType: "DINNER",
+        spaceIds: team,
+      }),
+    ],
+    timings: [],
+    now: at("12:08"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "12:08",
+    spaceIdFilter: new Set(team),
+  });
+  assert.equal(view.nextOperation?.label, "Dinner");
+  assert.equal(view.nextOperation?.cycleStableKey, "dinner");
+  assert.equal(view.currentOperations.some((operation) => operation.cycleStableKeys.includes("b_only")), false);
+});
+
+test("an excluded room cannot change equal-start Team next-operation order", () => {
+  const team = [NAVAL, "east-servery"];
+  const dinner = cycle({
+    stableKey: "z_dinner",
+    label: "Dinner",
+    startLocal: "17:00",
+    endLocal: "19:00",
+    displaySequence: 1,
+    spaceIds: team,
+  });
+  const prep = cycle({
+    stableKey: "a_prep",
+    label: "Prep",
+    parentStableKey: "z_dinner",
+    startLocal: "17:00",
+    endLocal: "17:30",
+    displaySequence: 2,
+    locationInheritFromParent: true,
+    spaceIds: [],
+  });
+  const excluded = cycle({
+    stableKey: "b_only",
+    label: "B only",
+    startLocal: "12:30",
+    endLocal: "14:30",
+    spaceIds: [LIGHTHOUSE],
+  });
+  const baseline = presentDepartmentRunOperation({
+    cycles: [dinner, prep],
+    timings: [],
+    now: at("12:08"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "12:08",
+    spaceIdFilter: new Set(team),
+  });
+  const withExcluded = presentDepartmentRunOperation({
+    cycles: [dinner, prep, excluded],
+    timings: [],
+    now: at("12:08"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "12:08",
+    spaceIdFilter: new Set(team),
+  });
+  assert.equal(baseline.nextOperation?.label, "Dinner");
+  assert.deepEqual(withExcluded.nextOperation, baseline.nextOperation);
+});
+
+test("unstored overnight plans stay future and keep clock order across midnight", () => {
+  const rooms = [NAVAL, "east-servery"];
+  const night = cycle({
+    stableKey: "night",
+    label: "Night",
+    startLocal: "20:00",
+    endLocal: "02:00",
+    overnight: true,
+    spaceIds: rooms,
+  });
+  const closing = cycle({
+    stableKey: "closing",
+    label: "Closing check",
+    parentStableKey: "night",
+    nodeKind: "KEY_TIME",
+    startLocal: null,
+    endLocal: null,
+    spaceIds: rooms,
+    keyTimeGroups: [{ id: "closing-group", dueLocal: "23:00", spaceIds: rooms }],
+  });
+  const one = cycle({
+    stableKey: "one",
+    label: "One AM",
+    parentStableKey: "night",
+    nodeKind: "KEY_TIME",
+    startLocal: null,
+    endLocal: null,
+    spaceIds: rooms,
+    keyTimeGroups: [{ id: "one-group", dueLocal: "01:00", spaceIds: rooms }],
+  });
+  const view = presentDepartmentRunOperation({
+    cycles: [night, closing, one],
+    timings: [],
+    now: at("22:00"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "22:00",
+    spaceIdFilter: new Set(rooms),
+  });
+  assert.deepEqual(
+    view.keyTimeSummaries.map((row) => row.label),
+    ["Closing check", "One AM"],
+  );
+  assert.equal(view.overdueIncompleteCount, 0);
+  assert.equal(view.keyTimeSummaries.every((row) => row.overdue === 0), true);
+});
+
+test("a partially stored overnight group keeps the missing room on its service date", () => {
+  const rooms = [NAVAL, LIGHTHOUSE];
+  const night = cycle({
+    stableKey: "night", label: "Night", startLocal: "20:00", endLocal: "02:00", overnight: true, spaceIds: rooms,
+  });
+  const point = cycle({
+    stableKey: "one", label: "One AM", parentStableKey: "night", nodeKind: "KEY_TIME",
+    spaceIds: rooms, keyTimeGroups: [{ id: "one-group", dueLocal: "01:00", spaceIds: rooms }],
+  });
+  const assigned = navalTiming({
+    cycleId: "one", cycleStableKey: "one", cycleLabel: "One AM", parentCycleLabel: "Night",
+    displayPath: "Night → One AM", keyTimeGroupId: "one-group", configuredDueLocal: "01:00",
+    expectedToday: "01:00", occurrenceTracking: "REQUIRED",
+  });
+  const read = (row: KeyTimeDayTiming, scope: string[]) => presentDepartmentRunOperation({
+    cycles: [night, point],
+    timings: [row],
+    now: at("22:00"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "22:00",
+    spaceIdFilter: new Set(scope),
+  });
+  const before = read(assigned, rooms);
+  assert.equal(before.keyTimeSummaries[0]?.total, 2);
+  assert.equal(before.overdueIncompleteCount, 2);
+  const after = read({ ...assigned, actualDueLocal: "01:00", completedAt: at("01:00") }, rooms);
+  assert.equal(after.keyTimeSummaries[0]?.completed, 1);
+  assert.equal(after.overdueIncompleteCount, 1);
+  // A stored row outside the selected rooms cannot date their otherwise unstored plan.
+  const lighthouse = read(assigned, [LIGHTHOUSE]);
+  assert.equal(lighthouse.keyTimeSummaries[0]?.total, 1);
+  assert.equal(lighthouse.overdueIncompleteCount, 0);
+});
+
+test("stored 1 AM expectations stay on their service date and can be overdue", () => {
+  const rooms = [NAVAL];
+  const night = cycle({
+    stableKey: "night",
+    label: "Night",
+    startLocal: "20:00",
+    endLocal: "02:00",
+    overnight: true,
+    spaceIds: rooms,
+  });
+  const one = cycle({
+    stableKey: "one",
+    label: "One AM",
+    parentStableKey: "night",
+    nodeKind: "KEY_TIME",
+    startLocal: null,
+    endLocal: null,
+    spaceIds: rooms,
+    keyTimeGroups: [{ id: "one-group", dueLocal: "01:00", spaceIds: rooms }],
+  });
+  const view = presentDepartmentRunOperation({
+    cycles: [night, one],
+    timings: [
+      {
+        expectationId: "one-naval",
+        spaceId: NAVAL,
+        spaceName: "Naval",
+        cycleId: "one",
+        cycleStableKey: "one",
+        cycleVersion: 1,
+        cycleLabel: "One AM",
+        parentCycleLabel: "Night",
+        displayPath: "Night → One AM",
+        keyTimeGroupId: "one-group",
+        configuredDueLocal: "01:00",
+        adjustedDueLocal: null,
+        expectedToday: "01:00",
+        actualDueLocal: null,
+        completedAt: null,
+        adjustedAt: null,
+        occurrenceTracking: "REQUIRED",
+      },
+    ],
+    now: at("22:00"),
+    facilityTimezone: TZ,
+    operationalDateKey: DATE_KEY,
+    nowLocalHhMm: "22:00",
+  });
+  assert.equal(view.keyTimeSummaries[0]?.overdue, 1);
+  assert.equal(view.overdueIncompleteCount, 1);
+});
+
 test("Facility Room Type Servery is used, not Other", () => {
   const view = presentAt("10:30");
   assert.equal(view.location.roomTypeLabel, "Servery");

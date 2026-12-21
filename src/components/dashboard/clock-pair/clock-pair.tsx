@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { isStaleSupervisorSelection } from "@/lib/dashboard/clock-pair-storage";
 import type { ClockAttentionItem, ClockAttentionView } from "@/lib/dashboard/clock-attention";
 import { clockDetailHasTargets, type DashboardClockDetail } from "@/lib/dashboard/clock-detail";
 import {
@@ -28,6 +29,13 @@ export type ClockTimelineActions = {
   onServeries?: () => void;
   onIllustration?: (periodId: string) => void;
   onSelectRow?: (row: { id: string; occurrenceKey: string | null; kind: ClockRow["kind"] }) => void;
+};
+
+export type ClockShiftStatus = {
+  pace: string;
+  paceTone: "late" | "ok";
+  firstOpen: string | null;
+  planned: string | null;
 };
 
 function hue(index: number, flex?: number): CSSProperties {
@@ -70,6 +78,17 @@ const rememberedPeriods = new Map<string, string>();
 
 function notifyPeriods() {
   for (const listener of periodListeners) listener();
+}
+
+export function forgetRememberedClockPeriods(keepKey: string | null) {
+  let changed = false;
+  for (const key of [...rememberedPeriods.keys()]) {
+    if (isStaleSupervisorSelection(key, keepKey)) {
+      rememberedPeriods.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) notifyPeriods();
 }
 
 function useSelectedPeriod(clock: DashboardClockOverview, lockedPeriodId: string | undefined, storageKey: string | null) {
@@ -138,6 +157,9 @@ export function ClockTimelineCard({
   storageKey = null,
   onSelectPeriod,
   headerHref = null,
+  title,
+  cardId,
+  shiftStatus = null,
 }: {
   clock: DashboardClockOverview | null;
   detail?: DashboardClockDetail | null;
@@ -150,7 +172,13 @@ export function ClockTimelineCard({
   storageKey?: string | null;
   onSelectPeriod?: (periodId: string) => void;
   headerHref?: string | null;
+  title?: string;
+  cardId?: string;
+  shiftStatus?: ClockShiftStatus | null;
 }) {
+  useLayoutEffect(() => {
+    forgetRememberedClockPeriods(storageKey);
+  }, [storageKey]);
   const selection = useSelectedPeriod(clock ?? EMPTY_CLOCK, lockedPeriodId, clock ? storageKey : null);
   const period = clock?.periods.find((item) => item.id === selection.selected) ?? clock?.periods.find((item) => item.id === clock.focusedPeriodId) ?? null;
   const showReturn = Boolean(clock && period && period.id !== selection.liveId);
@@ -178,8 +206,9 @@ export function ClockTimelineCard({
     onSelectPeriod?.(periodId);
   }
 
-  function openDetail(mode: "timeline" | "locations") {
+  function openDetail(mode: "timeline" | "locations", focus: { id: string; kind: ClockRow["kind"] } | null = null) {
     priorScroll.current = window.scrollY;
+    setDetailFocus(focus);
     setDetailMode(mode);
     setExplicitRequest(true);
     expansion?.setExpanded(true);
@@ -205,8 +234,7 @@ export function ClockTimelineCard({
     : actions?.onIllustration;
   const onSelectRow = canDetail
     ? (row: { id: string; occurrenceKey: string | null; kind: ClockRow["kind"] }) => {
-        setDetailFocus({ id: row.id, kind: row.kind });
-        openDetail("timeline");
+        openDetail("timeline", { id: row.id, kind: row.kind });
       }
     : actions?.onSelectRow;
 
@@ -222,22 +250,25 @@ export function ClockTimelineCard({
         explicitRequest={explicitRequest}
         onSelectPeriod={choose}
         onClose={closeDetail}
+        onFocusConsumed={() => setDetailFocus(null)}
+        title={title}
       />
     );
   }
 
+  const cardTitle = title ?? "Today's timeline";
   return (
     <article
       className="dashCard"
-      aria-label="Today's timeline"
-      data-testid="dashboard-card-timeline"
+      aria-label={cardTitle}
+      data-testid={`dashboard-card-${cardId ?? "timeline"}`}
       data-state={state}
       data-size={size}
       data-rows={rows}
       data-clock={clock ? "overview" : "fallback"}
     >
       <div className="blockTop">
-        <CardTitle href={headerHref}>Today&apos;s timeline</CardTitle>
+        <CardTitle href={headerHref}>{cardTitle}</CardTitle>
         <div className="push" />
         {showReturn && clock ? (
           <button type="button" className="text backNow" data-intent="now" onClick={() => choose(selection.liveId)}>
@@ -296,6 +327,19 @@ export function ClockTimelineCard({
           <p>{message ?? "Today's rhythm is unavailable."}</p>
         </div>
       )}
+      {clock && shiftStatus ? (
+        <div className="ritem">
+          <span>
+            Operating Rhythm <b data-tone={shiftStatus.paceTone}>{shiftStatus.pace}</b>
+          </span>
+          {shiftStatus.firstOpen ? (
+            <span>
+              First open <strong>{shiftStatus.firstOpen}</strong>
+              {shiftStatus.planned ? ` · planned ${shiftStatus.planned}` : ""}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }

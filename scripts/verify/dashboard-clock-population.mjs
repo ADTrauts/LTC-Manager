@@ -328,11 +328,63 @@ export async function preparePopulatedClockFacility(db, { tag, passwordHash }) {
   });
   await db.menuLocationApplicability.create({ data: { menuId: menu.id, spaceId: spaces[0].id } });
 
+  const supervisorRole = await db.role.upsert({
+    where: { key: "SUPERVISOR" },
+    update: {},
+    create: { key: "SUPERVISOR", name: "SUPERVISOR" },
+  });
+  const supervisor = await db.user.create({
+    data: {
+      email: `clock.supervisor.${tag}@dsh02.local`,
+      displayName: `Clock Supervisor ${tag}`,
+      facilityId: facility.id,
+      roleId: supervisorRole.id,
+      passwordHash,
+      isActive: true,
+      primaryDepartmentId: dietary.id,
+    },
+    select: { id: true, email: true },
+  });
+  await activateFixtureAccount(db, supervisor, { facilityId: facility.id, roleKey: "SUPERVISOR" });
+  const supervisorEmployee = await db.employee.create({
+    data: {
+      facilityId: facility.id,
+      userId: supervisor.id,
+      email: supervisor.email,
+      firstName: "Clock",
+      lastName: "Supervisor",
+      status: "ACTIVE",
+      roleType: "SUPERVISOR",
+      primaryDepartmentId: dietary.id,
+    },
+    select: { id: true },
+  });
+  const team = await db.departmentTeam.create({
+    data: {
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      displayName: `Clock Team ${tag}`,
+      status: "ACTIVE",
+    },
+    select: { id: true },
+  });
+  await db.employeeTeamMembership.create({
+    data: { employeeId: supervisorEmployee.id, teamId: team.id, isPrimary: true },
+  });
+  await db.departmentTeamRoomMembership.createMany({
+    data: [spaces[0].id, spaces[2].id].map((spaceId) => ({ teamId: team.id, spaceId })),
+  });
+
   return {
     email: manager.email,
+    supervisorEmail: supervisor.email,
     facilityId: facility.id,
     departmentId: dietary.id,
     employeeId: employee.id,
+    supervisorEmployeeId: supervisorEmployee.id,
+    teamId: team.id,
+    teamSpaceIds: [spaces[0].id, spaces[2].id],
+    excludedSpaceId: spaces[1].id,
     timezone: zone,
   };
 }

@@ -193,6 +193,8 @@ export function ClockDetailSurface({
   explicitRequest = false,
   onSelectPeriod,
   onClose,
+  onFocusConsumed,
+  title = "Today's timeline",
 }: {
   clock: DashboardClockOverview;
   detail: DashboardClockDetail;
@@ -203,6 +205,8 @@ export function ClockDetailSurface({
   explicitRequest?: boolean;
   onSelectPeriod: (periodId: string) => void;
   onClose: () => void;
+  onFocusConsumed?: () => void;
+  title?: string;
 }) {
   const saved = storageState(storageKey);
   const [mode, setMode] = useState<Mode>(explicitRequest ? initialMode : saved?.mode ?? initialMode);
@@ -222,6 +226,10 @@ export function ClockDetailSurface({
   const [scale, setScale] = useState(() => density());
   const opener = useRef<HTMLElement | null>(null);
   const closeButton = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (initialFocus) onFocusConsumed?.();
+  }, [initialFocus, onFocusConsumed]);
 
   useEffect(() => {
     const onResize = () => setScale(density());
@@ -275,6 +283,7 @@ export function ClockDetailSurface({
 
   function closeSheet() {
     setSheet(null);
+    onFocusConsumed?.();
     opener.current?.focus();
   }
 
@@ -315,7 +324,7 @@ export function ClockDetailSurface({
             <Ico name="shrink" />
             Back to overview
           </button>
-          <h2>Today&apos;s timeline</h2>
+          <h2>{title}</h2>
         </div>
         <div className="inplaceTools">
           <label className="loc">
