@@ -235,6 +235,7 @@ export async function loadShiftNow(input: CardLoadInput): Promise<CardResult<Das
     input.facts.runPresentation(departmentId),
     input.facts.runtimeLocations(),
   ]);
+  if (!presentation) return { state: "unavailable", reason: "error" };
   return presentShiftNow({
     presentation,
     states: states.filter((state) => state.identity.location.departmentId === departmentId),
@@ -443,6 +444,8 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   let callOffReadFailed = false;
   let maintenanceReadFailed = false;
   let pmReadFailed = false;
+  let recordsReadFailed = false;
+  let menusReadFailed = false;
   const repairCandidates: { id: string; item: DashboardAttentionItem | null; verified: boolean; suppress: boolean }[] = [];
   const selectedOwners = new Set(facts.departmentIds.filter((id) => departmentContribution(viewer, id) === "detail"));
   const ownerReads = new Map<string, "ok" | "denied" | "failed">();
@@ -450,11 +453,13 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
     facts.departmentIds.map(async (departmentId) => {
       const capability = capabilities.get(departmentId);
       const teamHasNoRooms = Boolean(places && places.size === 0);
-      const [callOffResult, requirements, exceptionResult, orderResult] = await Promise.all([
+      const [callOffResult, requirementsResult, exceptionResult, orderResult] = await Promise.all([
         teamHasNoRooms
           ? Promise.resolve({ ok: true as const, value: emptyCallOffs() })
           : readSource(() => facts.callOffs(departmentId)),
-        capability?.has.has("records.canonical") ? safe(() => facts.runLogRequirements(departmentId), []) : Promise.resolve([]),
+        capability?.has.has("records.canonical")
+          ? readSource(() => facts.runLogRequirements(departmentId))
+          : Promise.resolve({ ok: true as const, value: [] as Awaited<ReturnType<DashboardFactPack["runLogRequirements"]>> }),
         teamHasNoRooms
           ? Promise.resolve({ ok: true as const, value: [] as SupervisorAssetExceptionItem[] })
           : readSource(() => facts.assetExceptions(departmentId)),
@@ -462,6 +467,8 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
           ? Promise.resolve({ ok: true as const, value: [] as DashboardWorkOrderRow[] })
           : readSource(() => facts.workOrders(departmentId)),
       ]);
+      if (capability?.has.has("records.canonical") && !requirementsResult.ok) recordsReadFailed = true;
+      const requirements = requirementsResult.ok ? requirementsResult.value : [];
       if (!callOffResult.ok) {
         callOffReadFailed = true;
       } else {
@@ -542,24 +549,28 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
         }
       }
       if (capability?.has.has("menus")) {
-        const menus = await safe(() => facts.menus(departmentId), { menus: [], unavailable: null });
-        lists.push(
-          attentionFromMenus({
-            departmentId,
-            menus: menus.menus.map((menu) => ({
-              menuId: menu.id,
-              name: menu.name,
-              attention: [
-                ...(menu.locationCount === 0
-                  ? [{ code: "ACTIVE_WITHOUT_LOCATIONS" as const, message: "This active Menu has no locations yet." }]
-                  : []),
-                ...(menu.cycleCount === 0
-                  ? [{ code: "ACTIVE_WITHOUT_CYCLES" as const, message: "This active Menu has no Operational Cycles yet." }]
-                  : []),
-              ],
-            })),
-          }),
-        );
+        const menusResult = await readSource(() => facts.menus(departmentId));
+        if (!menusResult.ok || menusResult.value.unavailable) {
+          menusReadFailed = true;
+        } else {
+          lists.push(
+            attentionFromMenus({
+              departmentId,
+              menus: menusResult.value.menus.map((menu) => ({
+                menuId: menu.id,
+                name: menu.name,
+                attention: [
+                  ...(menu.locationCount === 0
+                    ? [{ code: "ACTIVE_WITHOUT_LOCATIONS" as const, message: "This active Menu has no locations yet." }]
+                    : []),
+                  ...(menu.cycleCount === 0
+                    ? [{ code: "ACTIVE_WITHOUT_CYCLES" as const, message: "This active Menu has no Operational Cycles yet." }]
+                    : []),
+                ],
+              })),
+            }),
+          );
+        }
       }
       if (capability?.has.has("plant.maintenance")) {
         const access = departmentContribution(viewer, departmentId);
@@ -592,7 +603,12 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
   }
   const repairAlerts = [...repairs.values()].flatMap((candidate) => (candidate.suppress || !candidate.item ? [] : [candidate.item]));
   if (repairAlerts.length > 0) lists.push(repairAlerts);
-  const presented = presentAttention(scopeAttentionToViewer(viewer, mergeAttentionItems(...lists)));
+  const scopedAttention = scopeAttentionToViewer(viewer, mergeAttentionItems(...lists)).map((item) =>
+    viewer.scope?.kind === "TEAM" && item.source === "menus" && item.locationId == null && !item.title.startsWith("Department · ")
+      ? { ...item, title: `Department · ${item.title}` }
+      : item,
+  );
+  const presented = presentAttention(scopedAttention);
   if (maintenanceReadFailed && presented.state !== "ready") return { state: "unavailable", reason: "error" };
   const withMaintenance = maintenanceReadFailed && presented.state === "ready" && !presented.model.lines.some((line) => line.id === "maintenance-incomplete")
     ? {
@@ -632,17 +648,57 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
           },
         }
       : withMaintenance;
-  if (!callOffReadFailed) return withPm;
-  if (withPm.state !== "ready") return { state: "unavailable", reason: "error" };
+  const withCallOffs = !callOffReadFailed
+    ? withPm
+    : withPm.state !== "ready"
+      ? { state: "unavailable" as const, reason: "error" as const }
+      : {
+          ...withPm,
+          model: {
+            ...withPm.model,
+            lines: [
+              ...withPm.model.lines,
+              {
+                id: "call-offs-incomplete",
+                title: "Some call-off results are incomplete",
+                detail: null,
+                tone: "attention" as const,
+                href: null,
+              },
+            ],
+          },
+        };
+  const withRecords = !recordsReadFailed
+    ? withCallOffs
+    : withCallOffs.state !== "ready"
+      ? { state: "unavailable" as const, reason: "error" as const }
+      : {
+          ...withCallOffs,
+          model: {
+            ...withCallOffs.model,
+            lines: [
+              ...withCallOffs.model.lines,
+              {
+                id: "records-incomplete",
+                title: "Some records results are incomplete",
+                detail: null,
+                tone: "attention" as const,
+                href: null,
+              },
+            ],
+          },
+        };
+  if (!menusReadFailed) return withRecords;
+  if (withRecords.state !== "ready") return { state: "unavailable", reason: "error" };
   return {
-    ...withPm,
+    ...withRecords,
     model: {
-      ...withPm.model,
+      ...withRecords.model,
       lines: [
-        ...withPm.model.lines,
+        ...withRecords.model.lines,
         {
-          id: "call-offs-incomplete",
-          title: "Some call-off results are incomplete",
+          id: "menus-incomplete",
+          title: "Some menu results are incomplete",
           detail: null,
           tone: "attention",
           href: null,

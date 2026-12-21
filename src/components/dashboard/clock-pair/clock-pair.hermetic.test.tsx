@@ -119,3 +119,31 @@ test("a leftover expanded session from another department does not expand this p
     else delete (globalThis as { window?: Window }).window;
   }
 });
+
+test("the supervisor clock keeps Shift now identity and the pace line", () => {
+  const sample = referenceClock("lunch");
+  const html = renderToStaticMarkup(
+    <ClockPairShell>
+      <ClockTimelineCard
+        clock={sample.clock}
+        state="ready"
+        message={null}
+        size="L"
+        rows="1"
+        lockedPeriodId={sample.selectedPeriodId}
+        title="Shift now"
+        cardId="shift_now"
+        shiftStatus={{ pace: "Late", paceTone: "late", firstOpen: "Service started", planned: "12:00 PM" }}
+      />
+      <ClockAttentionCard view={sample.attention} size="M" rows="1" />
+    </ClockPairShell>,
+  );
+  assert.match(html, /Shift now/);
+  assert.match(html, /dashboard-card-shift_now/);
+  assert.equal(html.includes("Today's timeline"), false);
+  assert.equal(html.includes("dashboard-card-timeline"), false);
+  assert.match(html, /Operating Rhythm/);
+  assert.match(html, /First open/);
+  assert.match(html, /Service started/);
+  assert.match(html, /planned 12:00 PM/);
+});

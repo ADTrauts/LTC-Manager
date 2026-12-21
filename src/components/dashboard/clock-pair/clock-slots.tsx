@@ -1,15 +1,21 @@
 import { presentClockAttention } from "@/lib/dashboard/clock-attention";
-import { applyClockLocationNames } from "@/lib/dashboard/clock-detail";
+import { applyClockLocationNames, type DashboardClockDetail } from "@/lib/dashboard/clock-detail";
+import type { DashboardClockOverview } from "@/lib/dashboard/clock-overview";
 import type { CardResult, CardSize, DashboardReadyModel } from "@/lib/dashboard/cards/types";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { EligibleDashboardCard } from "@/lib/dashboard/cards/eligibility";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
 
-import { ClockAttentionCard, ClockTimelineCard } from "./clock-pair";
+import { ClockAttentionCard, ClockTimelineCard, type ClockShiftStatus } from "./clock-pair";
 
 function departmentIdOf(viewer: DashboardViewer): string | null {
-  return viewer.scope?.kind === "DEPARTMENT" ? viewer.scope.departmentId : null;
+  if (viewer.scope?.kind === "DEPARTMENT" || viewer.scope?.kind === "TEAM") return viewer.scope.departmentId;
+  return null;
+}
+
+function teamHasNoRooms(viewer: DashboardViewer): boolean {
+  return viewer.scope?.kind === "TEAM" && viewer.scope.roomIds.length === 0;
 }
 
 async function loadPlacedCard(
@@ -48,6 +54,43 @@ function cardMessage(result: CardResult<DashboardReadyModel>): string | null {
   return [...metrics, ...lines].join(" · ") || "Nothing is left on today's rhythm.";
 }
 
+function shiftStatusFrom(result: CardResult<DashboardReadyModel>): ClockShiftStatus | null {
+  if (result.state !== "ready") return null;
+  const pace = result.model.metrics.find((metric) => metric.label === "Operating Rhythm");
+  const first = result.model.lines.find((line) => line.id === "next-key") ?? result.model.lines[0];
+  if (!pace) return null;
+  return {
+    pace: String(pace.value),
+    paceTone: pace.tone === "late" ? "late" : "ok",
+    firstOpen: first?.title ?? null,
+    planned: first?.detail ?? null,
+  };
+}
+
+async function loadClockModels(
+  viewer: DashboardViewer,
+  facts: DashboardFactPack,
+  departmentId: string,
+): Promise<{ clock: DashboardClockOverview | null; detail: DashboardClockDetail | null }> {
+  const presentation = await facts.runPresentation(departmentId);
+  const clock = presentation?.dashboardClock ?? null;
+  let detail = presentation?.dashboardClockDetail ?? null;
+  if (detail) {
+    try {
+      const states = await facts.runtimeLocations();
+      detail = applyClockLocationNames(
+        detail,
+        states
+          .filter((state) => state.identity.location.departmentId === departmentId)
+          .map((state) => ({ spaceId: state.identity.location.spaceId, name: state.identity.displayName })),
+      );
+    } catch {
+      // Timing names remain when the authorized location read is unavailable.
+    }
+  }
+  return { clock, detail };
+}
+
 export async function DashboardClockTimeline({
   storageKey,
   viewer,
@@ -71,22 +114,7 @@ export async function DashboardClockTimeline({
   let detail = null;
   if (departmentId && result.state !== "unavailable" && result.state !== "not_configured") {
     try {
-      const presentation = await facts.runPresentation(departmentId);
-      clock = presentation?.dashboardClock ?? null;
-      detail = presentation?.dashboardClockDetail ?? null;
-      if (detail) {
-        try {
-          const states = await facts.runtimeLocations();
-          detail = applyClockLocationNames(
-            detail,
-            states
-              .filter((state) => state.identity.location.departmentId === departmentId)
-              .map((state) => ({ spaceId: state.identity.location.spaceId, name: state.identity.displayName })),
-          );
-        } catch {
-          // Timing names remain when the authorized location read is unavailable.
-        }
-      }
+      ({ clock, detail } = await loadClockModels(viewer, facts, departmentId));
     } catch {
       clock = null;
       detail = null;
@@ -106,6 +134,75 @@ export async function DashboardClockTimeline({
   );
 }
 
+export async function DashboardClockShiftNow({
+  storageKey,
+  viewer,
+  facts,
+  eligible,
+  size,
+  rows,
+  faultCardId,
+}: {
+  storageKey: string | null;
+  viewer: DashboardViewer;
+  facts: DashboardFactPack;
+  eligible: EligibleDashboardCard;
+  size: CardSize;
+  rows: 1 | 2 | 3;
+  faultCardId: string | null;
+}) {
+  const emptyTeam = teamHasNoRooms(viewer);
+  const result = emptyTeam
+    ? ({ state: "quiet", message: "This team has no assigned rooms." } as CardResult<DashboardReadyModel>)
+    : await loadPlacedCard(viewer, facts, eligible, size, faultCardId);
+  const departmentId = departmentIdOf(viewer);
+  let clock = null;
+  let detail = null;
+  if (
+    !emptyTeam &&
+    departmentId &&
+    result.state !== "unavailable" &&
+    result.state !== "not_configured" &&
+    result.state !== "quiet"
+  ) {
+    try {
+      ({ clock, detail } = await loadClockModels(viewer, facts, departmentId));
+    } catch {
+      clock = null;
+      detail = null;
+    }
+  }
+  const failed =
+    !emptyTeam &&
+    result.state !== "unavailable" &&
+    result.state !== "not_configured" &&
+    result.state !== "quiet" &&
+    !clock;
+  return (
+    <ClockTimelineCard
+      clock={clock}
+      detail={detail}
+      state={clock ? "ready" : emptyTeam || result.state === "quiet" ? "quiet" : failed ? "unavailable" : result.state}
+      message={
+        emptyTeam
+          ? "This team has no assigned rooms."
+          : result.state === "quiet"
+            ? cardMessage(result)
+            : failed
+              ? "This card could not be loaded."
+              : cardMessage(result)
+      }
+      size={size}
+      rows={String(rows)}
+      storageKey={storageKey}
+      headerHref={emptyTeam ? null : authorizedDrillDown(viewer, eligible, result)}
+      title="Shift now"
+      cardId="shift_now"
+      shiftStatus={clock ? shiftStatusFrom(result) : null}
+    />
+  );
+}
+
 export async function DashboardClockAttention({
   viewer,
   facts,
@@ -121,6 +218,15 @@ export async function DashboardClockAttention({
   rows: 1 | 2 | 3;
   faultCardId: string | null;
 }) {
+  if (teamHasNoRooms(viewer)) {
+    return (
+      <ClockAttentionCard
+        view={{ state: "quiet", message: "No rooms to review in this team.", total: 0, items: [], warnings: [] }}
+        size={size}
+        rows={String(rows)}
+      />
+    );
+  }
   const loaded = await loadPlacedCard(viewer, facts, eligible, size, faultCardId);
   const result =
     loaded.state === "ready"

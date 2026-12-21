@@ -422,3 +422,58 @@ test("stored daylight-saving status follows the owner clock", () => {
   assert.equal(spring?.periods[0]?.groups[0]?.rooms[0]?.detail.includes("past plan"), false);
   assert.equal(fall?.periods[0]?.groups[0]?.rooms[0]?.ownerDueReached, false);
 });
+
+test("Team detail keeps inherited prep and drops an excluded room phase", () => {
+  const cycles = [
+    cycle({ stableKey: "lunch", label: "Lunch", startLocal: "10:00", endLocal: "15:00", locationMode: "ALL_DEPARTMENT_UNITS", spaceIds: [] }),
+    cycle({
+      stableKey: "prep",
+      label: "Shared prep",
+      parentStableKey: "lunch",
+      startLocal: "10:00",
+      endLocal: "12:00",
+      locationInheritFromParent: true,
+      spaceIds: [],
+    }),
+    cycle({
+      stableKey: "only-b-service",
+      label: "Room B service",
+      parentStableKey: "lunch",
+      startLocal: "12:00",
+      endLocal: "13:15",
+      spaceIds: ["room-b"],
+    }),
+    cycle({
+      stableKey: "lunch_started",
+      label: "Service started",
+      parentStableKey: "lunch",
+      nodeKind: "KEY_TIME",
+      occurrenceTracking: "REQUIRED",
+      keyTimeGroups: [{ id: "l-start", dueLocal: "12:00", spaceIds: ["room-a", "room-b"] }],
+    }),
+  ];
+  const team = projectDashboardClockDetail({
+    cycles,
+    timings: [timing({ spaceId: "room-a", cycleId: "lunch_started", keyTimeGroupId: "l-start" })],
+    now: NOW,
+    facilityTimezone: TZ,
+    operationalDateKey: DATE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+    spaceIdFilter: new Set(["room-a"]),
+    locationNames: [{ spaceId: "room-a", name: "Servery 1" }],
+  });
+  assert.deepEqual(team?.periods[0]?.phases.map((phase) => phase.name), ["Shared prep"]);
+  assert.equal(JSON.stringify(team).includes("only-b-"), false);
+  const empty = projectDashboardClockDetail({
+    cycles,
+    timings: [],
+    now: NOW,
+    facilityTimezone: TZ,
+    operationalDateKey: DATE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+    spaceIdFilter: new Set(),
+  });
+  assert.equal(empty?.periods.length ?? 0, 0);
+});

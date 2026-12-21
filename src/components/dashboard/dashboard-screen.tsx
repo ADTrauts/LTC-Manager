@@ -4,8 +4,8 @@ import Link from "next/link";
 import { DashboardEditor, type DashboardEditorCard } from "@/components/dashboard/dashboard-editor";
 import { DashboardSettleReporter } from "@/components/dashboard/dashboard-settle";
 import { ClockPairShell } from "@/components/dashboard/clock-pair/clock-pair-shell";
-import { DashboardClockAttention, DashboardClockTimeline } from "@/components/dashboard/clock-pair/clock-slots";
-import { dashboardClockPairApplies } from "@/lib/dashboard/clock-pair-eligibility";
+import { DashboardClockAttention, DashboardClockShiftNow, DashboardClockTimeline } from "@/components/dashboard/clock-pair/clock-slots";
+import { dashboardClockPairApplies, dashboardClockStorageKey, dashboardSupervisorClockPairApplies } from "@/lib/dashboard/clock-pair-eligibility";
 
 import { listEligibleCards, type EligibleDashboardCard } from "@/lib/dashboard/cards/eligibility";
 import type { CardSize, DashboardMetric, DashboardReadyModel, DashboardSummaryModel } from "@/lib/dashboard/cards/types";
@@ -345,27 +345,35 @@ export async function DashboardScreen({
       category: item.card.category,
       sizes: item.card.sizes,
     }));
-  const clockPair = dashboardClockPairApplies({
+  const clockCards = cards.map((placed) => ({
+    id: placed.eligible.card.id,
+    form: placed.eligible.form,
+    accessMode: placed.eligible.accessMode,
+  }));
+  const managerClockPair = dashboardClockPairApplies({
     homePath,
     editing,
     operationsSuspended,
     viewer,
     chosenLayout: chosen,
-    cards: cards.map((placed) => ({
-      id: placed.eligible.card.id,
-      form: placed.eligible.form,
-      accessMode: placed.eligible.accessMode,
-    })),
+    cards: clockCards,
   });
-  const clockTimeline = clockPair ? cards.find((placed) => placed.eligible.card.id === "timeline") : undefined;
+  const supervisorClockPair = !managerClockPair && dashboardSupervisorClockPairApplies({
+    homePath,
+    editing,
+    operationsSuspended,
+    viewer,
+    chosenLayout: chosen,
+    cards: clockCards,
+  });
+  const clockPair = managerClockPair || supervisorClockPair;
+  const clockPrimary = clockPair
+    ? cards.find((placed) => placed.eligible.card.id === (managerClockPair ? "timeline" : "shift_now"))
+    : undefined;
   const clockAttention = clockPair ? cards.find((placed) => placed.eligible.card.id === "attention") : undefined;
-  const clockOwner = viewer.layoutOwner;
-  const clockStorageKey = clockPair && viewer.scope?.kind === "DEPARTMENT" && clockOwner
-    ? ["vssyl-dashboard-clock", viewer.facilityId, viewer.scope.departmentId, viewer.serviceDate,
-        clockOwner.kind, clockOwner.kind === "USER" ? clockOwner.userId : clockOwner.employeeId].join(":")
-    : null;
-  const gridCards = clockTimeline && clockAttention
-    ? cards.filter((placed) => placed.eligible.card.id !== "timeline" && placed.eligible.card.id !== "attention")
+  const clockStorageKey = clockPair ? dashboardClockStorageKey(viewer, managerClockPair ? "manager" : "supervisor") : null;
+  const gridCards = clockPrimary && clockAttention
+    ? cards.filter((placed) => placed.eligible.card.id !== clockPrimary.eligible.card.id && placed.eligible.card.id !== "attention")
     : cards;
   const editorPreviews = [
     ...cards.map((placed) => ({ eligible: placed.eligible, size: placed.size })),
@@ -468,24 +476,36 @@ export async function DashboardScreen({
         <p className="text-sm text-zinc-600">Nothing on this Dashboard yet.</p>
       ) : (
         <>
-          {clockTimeline && clockAttention ? (
+          {clockPrimary && clockAttention ? (
             <ClockPairShell key={clockStorageKey} storageKey={clockStorageKey}>
               <Suspense
                 fallback={
-                  <article className="dashCard" data-size={clockTimeline.size} data-rows={String(clockTimeline.rows)}>
+                  <article className="dashCard" data-size={clockPrimary.size} data-rows={String(clockPrimary.rows)}>
                     Loading…
                   </article>
                 }
               >
-                <DashboardClockTimeline
-                  storageKey={clockStorageKey}
-                  viewer={viewer}
-                  facts={facts}
-                  eligible={clockTimeline.eligible}
-                  size={clockTimeline.size}
-                  rows={clockTimeline.rows}
-                  faultCardId={faultCardId}
-                />
+                {managerClockPair ? (
+                  <DashboardClockTimeline
+                    storageKey={clockStorageKey}
+                    viewer={viewer}
+                    facts={facts}
+                    eligible={clockPrimary.eligible}
+                    size={clockPrimary.size}
+                    rows={clockPrimary.rows}
+                    faultCardId={faultCardId}
+                  />
+                ) : (
+                  <DashboardClockShiftNow
+                    storageKey={clockStorageKey}
+                    viewer={viewer}
+                    facts={facts}
+                    eligible={clockPrimary.eligible}
+                    size={clockPrimary.size}
+                    rows={clockPrimary.rows}
+                    faultCardId={faultCardId}
+                  />
+                )}
               </Suspense>
               <Suspense
                 fallback={

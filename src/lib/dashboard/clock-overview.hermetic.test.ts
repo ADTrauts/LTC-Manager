@@ -456,3 +456,81 @@ test("a completed overnight Key Point stays on the correct side of Now", () => {
   assert.equal(row.state, "done");
   assert.equal(row.fraction, "1 of 1");
 });
+
+test("a Team clock drops an excluded room's phase and an empty Team has no periods", () => {
+  const cycles = [
+    cycle({ stableKey: "lunch", label: "Lunch", mealType: "LUNCH", startLocal: "10:00", endLocal: "15:00", spaceIds: ["room-a", "room-b", "room-c"], locationMode: "ALL_DEPARTMENT_UNITS" }),
+    cycle({
+      stableKey: "prep",
+      label: "Shared prep",
+      parentStableKey: "lunch",
+      cycleType: "PREPARATION",
+      startLocal: "10:00",
+      endLocal: "12:00",
+      locationInheritFromParent: true,
+      spaceIds: [],
+    }),
+    cycle({
+      stableKey: "only-b-service",
+      label: "Room B service",
+      parentStableKey: "lunch",
+      cycleType: "SERVICE",
+      startLocal: "12:00",
+      endLocal: "13:15",
+      spaceIds: ["room-b"],
+    }),
+    cycle({
+      stableKey: "only-b-cleanup",
+      label: "Room B cleanup",
+      parentStableKey: "lunch",
+      cycleType: "CLOSEOUT",
+      startLocal: "13:15",
+      endLocal: "15:00",
+      spaceIds: ["room-b"],
+    }),
+    cycle({
+      stableKey: "lunch_started",
+      label: "Service started",
+      parentStableKey: "lunch",
+      nodeKind: "KEY_TIME",
+      displaySequence: 5,
+      occurrenceTracking: "REQUIRED",
+      keyTimeGroups: [{ id: "l-start", dueLocal: "12:00", spaceIds: ["room-a", "room-b", "room-c"] }],
+    }),
+  ];
+  const team = projectDashboardClock({
+    cycles,
+    timings: [timing({ spaceId: "room-a", cycleId: "lunch_started", keyTimeGroupId: "l-start", actualDueLocal: "12:00" })],
+    now: NOW,
+    facilityTimezone: TZ,
+    operationalDateKey: DATE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+    spaceIdFilter: new Set(["room-a", "room-c"]),
+  });
+  const lunch = team?.periods.find((period) => period.id === "lunch");
+  assert.equal(lunch?.caption.includes("Room B service"), false);
+  assert.equal(lunch?.rows.some((row) => row.name === "Room B cleanup"), false);
+  assert.equal(JSON.stringify(team).includes("only-b-"), false);
+  const empty = projectDashboardClock({
+    cycles,
+    timings: [],
+    now: NOW,
+    facilityTimezone: TZ,
+    operationalDateKey: DATE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+    spaceIdFilter: new Set(),
+  });
+  assert.equal(empty?.periods.length ?? 0, 0);
+  const whole = projectDashboardClock({
+    cycles,
+    timings: [],
+    now: NOW,
+    facilityTimezone: TZ,
+    operationalDateKey: DATE,
+    nowLocalHhMm: "12:08",
+    departmentId: "dietary",
+  });
+  assert.equal(whole?.periods.find((period) => period.id === "lunch")?.caption, "Room B service in progress");
+});

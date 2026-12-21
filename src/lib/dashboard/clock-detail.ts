@@ -326,6 +326,8 @@ export function projectDashboardClockDetail(input: {
     input.spaceIdFilter,
     input.operationalDateKey,
     todayKey,
+    input.facilityTimezone,
+    input.now,
   );
   const names = new Map((input.locationNames ?? []).map((row) => [row.spaceId, row.name]));
   for (const row of governingTimings) {
@@ -362,7 +364,7 @@ export function projectDashboardClockDetail(input: {
     const parentSpan = { startsAt: window.startsAt, endsAt: window.endsAt };
     const phases: ClockDetailPhase[] = published
       .filter((child) => child.nodeKind === "PERIOD" && child.parentStableKey)
-      .filter((child) => rootOf(child, byKey)?.stableKey === cycle.stableKey)
+      .filter((child) => rootOf(child, byKey)?.stableKey === cycle.stableKey && inScope(child, byKey, input.spaceIdFilter))
       .flatMap((child) => {
         if (!child.startLocal || !child.endLocal) return [];
         const placed = placeWindow(

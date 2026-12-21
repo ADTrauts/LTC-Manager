@@ -163,6 +163,11 @@ export const CLOCK_PAIR_CSS = `
 [data-testid="dashboard-clock-pair"] .alrow>.ico{margin-left:auto;color:#8897a8;width:16px;height:16px}
 [data-testid="dashboard-clock-pair"] .fallback{padding:0 0 8px;font-size:.927rem;line-height:1.5;color:#56657a}
 [data-testid="dashboard-clock-pair"] .fallback p+p{margin-top:8px}
+[data-testid="dashboard-clock-pair"] .ritem{display:flex;align-items:center;justify-content:space-between;gap:8px 22px;flex-wrap:wrap;color:#53627a;font-size:.815rem;font-weight:500;border-top:1px solid #e5eaf1;margin-top:14px;padding-top:12px;line-height:1.45}
+[data-testid="dashboard-clock-pair"] .ritem>span{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+[data-testid="dashboard-clock-pair"] .ritem strong{font-weight:640;color:#25364c}
+[data-testid="dashboard-clock-pair"] .ritem b{color:#14604a;background:#e0f5ed;border-radius:5px;padding:2px 7px;font-weight:640}
+[data-testid="dashboard-clock-pair"] .ritem b[data-tone=late]{color:#9b4300;background:#fff0df}
 @media(max-width:1270px){
   [data-testid="dashboard-clock-pair"]{gap:13px}
   [data-testid="dashboard-clock-pair"] .dashCard{padding-inline:15px}
@@ -211,6 +216,7 @@ export const CLOCK_PAIR_CSS = `
   [data-testid="dashboard-clock-pair"] .miniPart .scene{left:0}
 }
 @media(max-width:600px){
+  [data-testid="dashboard-clock-pair"] .ritem{font-size:.79rem;gap:7px;margin-top:10px;padding-top:9px}
   [data-testid="dashboard-clock-pair"] .blockTop{gap:6px;height:51px}
   [data-testid="dashboard-clock-pair"] .blockTop h2{font-size:1rem}
   [data-testid="dashboard-clock-pair"] .blockTop .text{font-size:.8rem}
