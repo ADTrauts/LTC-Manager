@@ -5,7 +5,11 @@
 
 import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
-import { parseFacilityLocalScheduledStartOnDate } from "@/lib/operational-time";
+import {
+  getFacilityServiceDate,
+  parseFacilityLocalScheduledStartOnDate,
+  toServiceDateKey,
+} from "@/lib/operational-time";
 import type {
   RuntimeLocationSpaceRef,
   RuntimeLocationState,
@@ -131,28 +135,47 @@ function presentLocations(
           ? (state.operation.current?.hierarchyLabel ?? state.operation.current?.label ?? null)
           : null,
       operationState: state?.operation.state ?? "NONE",
+      locationNext: state ? locationNextFromState(state) : null,
     });
   }
   return rows;
 }
 
-function collectMilestones(states: readonly RuntimeLocationState[]): EmployeeRuntimeMilestone[] {
+function requestServiceDate(input: ComposeEmployeeRuntimeFlowInput): string | null {
+  if (!input.evaluatedAt || !input.timeZone) return null;
+  return toServiceDateKey(getFacilityServiceDate(input.timeZone, input.evaluatedAt));
+}
+
+function collectMilestones(
+  states: readonly RuntimeLocationState[],
+  requestDay: string | null,
+): EmployeeRuntimeMilestone[] {
   const rows: EmployeeRuntimeMilestone[] = [];
   const seen = new Set<string>();
   for (const state of states) {
     const spaceId = state.identity.location.spaceId;
     const serviceDate = state.asOf?.operationalDateKey ?? null;
     const timeZone = state.asOf?.timezone ?? null;
+    if (requestDay && serviceDate && serviceDate !== requestDay) continue;
     for (const item of state.milestones.items) {
+      if (item.occurrence?.serviceDate && requestDay && item.occurrence.serviceDate !== requestDay) continue;
+      if (item.occurrence?.serviceDate && serviceDate && item.occurrence.serviceDate !== serviceDate) continue;
+      if (
+        item.occurrence?.departmentId &&
+        item.occurrence.departmentId !== state.identity.location.departmentId
+      ) {
+        continue;
+      }
       const cycleKey = item.cycleStableKey?.trim() || "legacy";
       const occurrenceKey = item.occurrence?.occurrenceKey ?? null;
       const dedupeKey = occurrenceKey ?? `${serviceDate ?? ""}:${spaceId}:${cycleKey}:${item.kind}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       const local = item.timing.expectedToday ?? item.timing.adjusted ?? item.timing.configured;
+      const occurrenceDate = item.occurrence?.serviceDate ?? serviceDate;
       const effectiveAt =
-        local && serviceDate && timeZone
-          ? parseFacilityLocalScheduledStartOnDate(local, serviceDate, timeZone)
+        local && occurrenceDate && timeZone
+          ? parseFacilityLocalScheduledStartOnDate(local, occurrenceDate, timeZone)
           : null;
       rows.push({
         spaceId,
@@ -161,9 +184,11 @@ function collectMilestones(states: readonly RuntimeLocationState[]): EmployeeRun
         label: item.label,
         statusKey: item.statusKey,
         cycleStableKey: item.cycleStableKey,
+        configuredLocal: item.timing.configured,
         expectedLocal: item.timing.expectedToday,
         adjustedLocal: item.timing.adjusted,
         actualLocal: item.timing.actual,
+        recordedAt: item.timing.recordedAt ?? null,
         href: null,
         serviceDate: item.occurrence?.serviceDate ?? serviceDate,
         expectationId: item.occurrence?.expectationId ?? null,
@@ -195,30 +220,34 @@ function collectIssues(states: readonly RuntimeLocationState[]): EmployeeRuntime
   return rows;
 }
 
+function locationNextFromState(state: RuntimeLocationState): EmployeeRuntimeLocationNext | null {
+  if (!state.next) return null;
+  const owner =
+    state.next.kind === "key_time"
+      ? {
+          ownerKind: "OPERATING_RHYTHM_KEY_POINT" as const,
+          sourceId: state.next.sourceId,
+          keyPointSourceId: state.next.sourceId,
+        }
+      : state.next.kind === "evidence_window"
+        ? { ownerKind: "RECORD_REQUIREMENT" as const, sourceId: state.next.sourceId }
+        : {};
+  return {
+    spaceId: state.identity.location.spaceId,
+    label: state.next.label,
+    at: state.next.at,
+    ...owner,
+  };
+}
+
 function earliestLocationNext(
   states: readonly RuntimeLocationState[],
 ): EmployeeRuntimeLocationNext | null {
   let best: EmployeeRuntimeLocationNext | null = null;
   for (const state of states) {
-    if (!state.next) continue;
-    if (!best || state.next.at.getTime() < best.at.getTime()) {
-      const owner =
-        state.next.kind === "key_time"
-          ? {
-              ownerKind: "OPERATING_RHYTHM_KEY_POINT" as const,
-              sourceId: state.next.sourceId,
-              keyPointSourceId: state.next.sourceId,
-            }
-          : state.next.kind === "evidence_window"
-            ? { ownerKind: "RECORD_REQUIREMENT" as const, sourceId: state.next.sourceId }
-            : {};
-      best = {
-        spaceId: state.identity.location.spaceId,
-        label: state.next.label,
-        at: state.next.at,
-        ...owner,
-      };
-    }
+    const next = locationNextFromState(state);
+    if (!next) continue;
+    if (!best || next.at.getTime() < best.at.getTime()) best = next;
   }
   return best;
 }
@@ -228,10 +257,18 @@ function usableStates(
   assignedSpaceIds: ReadonlySet<string>,
   assignmentUnitId: string | null,
   mismatch: boolean,
+  requestDay: string | null,
+  departmentId: string | null,
 ): RuntimeLocationState[] {
   return states.filter((state) => {
     if (!assignedSpaceIds.has(state.identity.location.spaceId)) return false;
     if (mismatch && assignmentUnitId && state.identity.location.unitId !== assignmentUnitId) {
+      return false;
+    }
+    if (requestDay && state.asOf?.operationalDateKey && state.asOf.operationalDateKey !== requestDay) {
+      return false;
+    }
+    if (departmentId && state.identity.location.departmentId !== departmentId) {
       return false;
     }
     return true;
@@ -282,7 +319,16 @@ export function composeEmployeeRuntimeFlow(
   const scopeKind = assignmentScopeKind(assignment, input.assignmentLocations.length);
   const assignedSpaceIds = assignedSpaceIdSet(input.spaceRefs);
   const spaceFilter = scopeKind === "SPACES" ? assignedSpaceIds : assignedSpaceIds.size > 0 ? assignedSpaceIds : null;
-  const states = usableStates(input.states, assignedSpaceIds, assignmentUnitId, mismatch);
+  const requestDay = requestServiceDate(input);
+  const departmentId = input.spaceRefs[0]?.departmentId ?? null;
+  const states = usableStates(
+    input.states,
+    assignedSpaceIds,
+    assignmentUnitId,
+    mismatch,
+    requestDay,
+    departmentId,
+  );
 
   const evidenceMode: EmployeeRuntimeEvidenceMode = input.canonicalLogsEnabled
     ? "harbor"
@@ -295,7 +341,7 @@ export function composeEmployeeRuntimeFlow(
     evidenceMode === "template"
       ? filterTemplateEvidenceToAssignedSpaces(input.templateEvidence, spaceFilter)
       : [];
-  const milestones = collectMilestones(states);
+  const milestones = collectMilestones(states, requestDay);
   const issues = collectIssues(states);
   const locationNext = earliestLocationNext(states);
   const evaluatedAt = input.evaluatedAt ?? states.find((state) => state.asOf?.now)?.asOf.now ?? null;

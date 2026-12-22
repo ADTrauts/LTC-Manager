@@ -54,6 +54,8 @@ export type EmployeeRuntimeLocation = {
   neighborhoodName: string | null;
   operationLabel: string | null;
   operationState: "ACTIVE" | "NONE";
+  /** This room's own next event. Never borrowed from another assigned room. */
+  locationNext: EmployeeRuntimeLocationNext | null;
 };
 
 export type EmployeeRuntimeEvidenceItem = {
@@ -86,9 +88,12 @@ export type EmployeeRuntimeMilestone = {
   statusKey: string;
   /** Published Cycle stable key when the milestone is a Key Point. */
   cycleStableKey?: string | null;
+  configuredLocal?: string | null;
   expectedLocal?: string | null;
   adjustedLocal?: string | null;
   actualLocal?: string | null;
+  /** Entry instant when the owner recorded an actual. Absent when unknown. */
+  recordedAt?: Date | null;
   href?: string | null;
   /** Facility service date for this occurrence. Required to keep identity across days. */
   serviceDate?: string | null;

@@ -5,11 +5,12 @@
  * Labels and grouping only. A room's next action is chosen once from that room.
  */
 
+import { formatClock12 } from "@/lib/operational-cycles/day-expectation";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
 import { formatClock } from "@/lib/unit-workspace/space";
 
 import type { JobFlowItem, JobFlowItemAttention, JobFlowOwnerKind } from "./job-flow-item";
-import { resolveRoomNextAction } from "./next-action";
+import { resolveFollowingEmployeeAction, resolveRoomNextAction } from "./next-action";
 import { operationSummaryLabel } from "./operation";
 import type {
   EmployeeEvidenceCategory,
@@ -90,12 +91,53 @@ export type EmployeeRuntimeExperienceView = {
   spaceAssigned: boolean;
   assignmentAvailability: EmployeeRuntimeFlow["assignmentAvailability"];
   assignmentTitle: string;
+  assignmentId: string | null;
   roleLabel: string | null;
   locationSummary: string | null;
+  clockUnavailable: boolean;
   operationLabel: string | null;
   currentAssignment: { roleLabel: string; locationSummary: string | null } | null;
   upcomingAssignment: { roleLabel: string; locationSummary: string | null; startsAtLabel: string | null } | null;
-  next: { label: string; href: string | null; actionLabel: "Open" | "Start" } | null;
+  next: {
+    label: string;
+    href: string | null;
+    actionLabel: "Open" | "Start" | "Confirm service start" | null;
+    sourceId: string;
+    ownerKind: JobFlowOwnerKind | null;
+    spaceId: string | null;
+    spaceName: string | null;
+    timeLabel: string | null;
+    plannedTimeLabel?: string | null;
+    revisedTimeLabel?: string | null;
+    statusLabel: string | null;
+    upcoming: boolean;
+    controlId: string | null;
+    expectationId: string | null;
+  } | null;
+  upNext: {
+    label: string;
+    href: string | null;
+    sourceId: string;
+    ownerKind: JobFlowOwnerKind | null;
+    spaceId: string | null;
+    spaceName: string | null;
+    timeLabel: string | null;
+    statusLabel: string | null;
+    controlId: string | null;
+    expectationId: string | null;
+  } | null;
+  shiftWindowLabel: string | null;
+  nowLabel: string | null;
+  fullShift: Array<{
+    sourceId: string;
+    ownerKind: JobFlowOwnerKind;
+    label: string;
+    spaceId: string | null;
+    spaceName: string | null;
+    timeLabel: string | null;
+    statusLabel: string;
+    href: string | null;
+  }>;
   locationNext: { label: string; timeLabel: string } | null;
   deviceMismatch: boolean;
   mismatchLabel: string | null;
@@ -255,9 +297,11 @@ function presentRecordItem(
         ? recordHref
           ? "View"
           : null
-        : item.acceptsCompletion === false
+        : !flow.currentAssignment
           ? null
-          : evidenceAction(harbor.category, Boolean(harbor.href || harbor.recordId)),
+          : item.acceptsCompletion === false
+            ? null
+            : evidenceAction(harbor.category, Boolean(harbor.href || harbor.recordId)),
       ownerKind: "RECORD_REQUIREMENT",
     };
   }
@@ -275,7 +319,7 @@ function presentRecordItem(
       spaceName: spaceNameFor(template.spaceId, flow.locations),
       href: templateHref(landingUnitId, template),
       actionLabel:
-        item.acceptsCompletion === false
+        !flow.currentAssignment || item.acceptsCompletion === false
           ? null
           : evidenceAction(category, false),
       ownerKind: "RECORD_REQUIREMENT",
@@ -446,10 +490,13 @@ function spaceAttention(
     (row) =>
       row.attention === "needs_attention" &&
       (row.ownerKind === "RECORD_REQUIREMENT" ||
-        row.ownerKind === "WORK_ORDER"),
+        row.ownerKind === "WORK_ORDER" ||
+        (row.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && row.acceptsCompletion !== false)),
   );
   if (overdue) {
-    return overdue.ownerState === "OVERDUE" || overdue.ownerState === "PAST_DUE_NOT_CONFIRMED"
+    return overdue.ownerState === "OVERDUE" ||
+      overdue.ownerState === "PAST_DUE_NOT_CONFIRMED" ||
+      overdue.ownerState === "overdue"
       ? `${overdue.label} overdue`
       : `${overdue.label} needs attention`;
   }
@@ -457,7 +504,8 @@ function spaceAttention(
     (row) =>
       row.attention === "due_now" &&
       (row.ownerKind === "RECORD_REQUIREMENT" ||
-        row.ownerKind === "WORK_ORDER"),
+        row.ownerKind === "WORK_ORDER" ||
+        (row.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && row.acceptsCompletion !== false)),
   );
   if (due) return `${due.label} due now`;
   return "No work currently due";
@@ -475,11 +523,111 @@ function selectedNext(
       spaceId,
       currentAssignment: flow.currentAssignment,
       upcomingAssignment: flow.upcomingAssignment,
-      locationNext: flow.locationNext,
+      locationNext: flow.locations.find((row) => row.spaceId === spaceId)?.locationNext ?? null,
       evaluatedAt: flow.evaluatedAt ?? null,
     });
   }
   return flow.next;
+}
+
+function scopedItems(flow: EmployeeRuntimeFlow, spaceFilter: string | null): JobFlowItem[] {
+  return flow.items.filter((item) => itemMatchesSpace(item, spaceFilter));
+}
+
+function itemTimeLabel(item: JobFlowItem | undefined, timezone: string): string | null {
+  const instant = item?.time.dueAt ?? item?.time.windowStartsAt ?? null;
+  return instant ? formatClock(instant, timezone) : null;
+}
+
+function presentAction(
+  next: EmployeeRuntimeNextAction,
+  flow: EmployeeRuntimeFlow,
+  landingUnitId: string,
+  evidence: EmployeeRuntimePresentedItem[],
+  timezone: string,
+  grain: "neighborhood" | "space",
+  currentSpaceId: string | null,
+): EmployeeRuntimeExperienceView["next"] {
+  if (next.kind === "none") return null;
+  const selected = itemForNext(flow, next);
+  const upcomingAssignment = next.kind === "assignment_transition" ? flow.upcomingAssignment : null;
+  const locationNext =
+    next.kind === "location_next"
+      ? (currentSpaceId
+          ? flow.locations.find((row) => row.spaceId === currentSpaceId)?.locationNext
+          : flow.locationNext)
+      : null;
+  const timeLabel =
+    itemTimeLabel(selected, timezone) ??
+    (upcomingAssignment?.startsAt ? formatClock(upcomingAssignment.startsAt, timezone) : null) ??
+    (locationNext ? formatClock(locationNext.at, timezone) : null);
+  const milestone = next.kind === "milestone"
+    ? flow.milestones.find((row) => row.occurrenceKey === next.sourceId && row.spaceId === next.spaceId)
+    : undefined;
+  const planned = formatClock12(milestone?.configuredLocal);
+  const revised = formatClock12(milestone?.adjustedLocal);
+  const href = destinationForNext(next, landingUnitId, evidence, flow, grain, currentSpaceId);
+  const actionable =
+    next.kind !== "assignment_transition" &&
+    next.kind !== "location_next" &&
+    Boolean(href);
+  const startLabel =
+    next.kind === "milestone" && /service start/i.test(next.label)
+      ? "Confirm service start"
+      : next.kind === "due_work_order" || next.kind === "upcoming_work_order"
+        ? "Open"
+        : "Start";
+  return {
+    label: next.label,
+    href,
+    actionLabel: actionable ? startLabel : null,
+    sourceId: next.sourceId,
+    ownerKind: ownerKindForNext(next.kind),
+    spaceId: next.spaceId,
+    spaceName: spaceNameFor(next.spaceId, flow.locations),
+    timeLabel,
+    plannedTimeLabel: planned ?? (revised ? null : timeLabel),
+    revisedTimeLabel: revised !== planned ? revised : null,
+    statusLabel: selected
+      ? attentionStateLabel(selected.attention, selected.ownerState)
+      : next.kind === "assignment_transition"
+        ? "Upcoming"
+        : null,
+    upcoming:
+      selected?.attention === "upcoming" ||
+      next.kind === "upcoming_evidence" ||
+      next.kind === "upcoming_work_order" ||
+      next.kind === "assignment_transition",
+    controlId:
+      next.kind === "milestone" && expectationIdFor(flow, next.sourceId)
+        ? employeeKeyTimeControlId(expectationIdFor(flow, next.sourceId)!)
+        : next.kind === "milestone"
+          ? "canonical-space-offline"
+          : null,
+    expectationId: next.kind === "milestone" ? expectationIdFor(flow, next.sourceId) : null,
+  };
+}
+
+function ownerKindForNext(kind: EmployeeRuntimeNextAction["kind"]): JobFlowOwnerKind | null {
+  if (kind === "due_work_order" || kind === "upcoming_work_order") return "WORK_ORDER";
+  if (kind.endsWith("_evidence")) return "RECORD_REQUIREMENT";
+  if (kind === "milestone") return "OPERATING_RHYTHM_KEY_POINT";
+  return null;
+}
+
+function itemForNext(flow: EmployeeRuntimeFlow, next: EmployeeRuntimeNextAction): JobFlowItem | undefined {
+  const ownerKind = ownerKindForNext(next.kind);
+  return flow.items.find(
+    (row) => row.ownerId === next.sourceId && (ownerKind == null || row.ownerKind === ownerKind),
+  );
+}
+
+export function employeeKeyTimeControlId(expectationId: string): string {
+  return `employee-key-time-${encodeURIComponent(expectationId)}`;
+}
+
+function expectationIdFor(flow: EmployeeRuntimeFlow, sourceId: string): string | null {
+  return flow.milestones.find((row) => row.occurrenceKey === sourceId)?.expectationId ?? null;
 }
 
 function destinationForNext(
@@ -487,17 +635,29 @@ function destinationForNext(
   landingUnitId: string,
   evidence: EmployeeRuntimePresentedItem[],
   flow: EmployeeRuntimeFlow,
+  grain: "neighborhood" | "space",
+  currentSpaceId: string | null,
 ): string | null {
-  if (next.kind === "none") return null;
-  const selected = flow.items.find((row) => row.ownerId === next.sourceId);
+  if (next.kind === "none" || next.kind === "assignment_transition" || next.kind === "location_next") {
+    return null;
+  }
+  const selected = itemForNext(flow, next);
   if (next.kind === "due_work_order" || next.kind === "upcoming_work_order") {
     return selected?.href ?? null;
   }
   if (next.kind.endsWith("_evidence")) {
-    return selected?.href ?? evidence.find((row) => row.id === next.sourceId)?.href ?? null;
+    const href = selected?.href ?? evidence.find((row) => row.id === next.sourceId)?.href ?? null;
+    if (!href || grain !== "neighborhood" || !next.spaceId) return href;
+    const url = new URL(href, "https://example.invalid");
+    if (!url.searchParams.get("space")) url.searchParams.set("space", next.spaceId);
+    return `${url.pathname}${url.search}`;
   }
   if (next.kind === "milestone" && next.spaceId) {
     if (selected?.acceptsCompletion === false) return null;
+    if (grain === "space" && currentSpaceId === next.spaceId) {
+      const expectationId = expectationIdFor(flow, next.sourceId);
+      return expectationId ? `#${employeeKeyTimeControlId(expectationId)}` : "#canonical-space-offline";
+    }
     return selected?.href ?? spaceHref(landingUnitId, next.spaceId);
   }
   if (next.spaceId) return spaceHref(landingUnitId, next.spaceId);
@@ -511,6 +671,7 @@ export function presentEmployeeRuntimeExperience(input: {
   spaceId?: string | null;
   timezone: string;
   plantMessages?: readonly string[];
+  clockUnavailable?: boolean;
 }): EmployeeRuntimeExperienceView {
   const { flow, grain, landingUnitId, timezone } = input;
   const spaceId = input.spaceId ?? null;
@@ -542,8 +703,21 @@ export function presentEmployeeRuntimeExperience(input: {
 
   const current = flow.currentAssignment;
   const upcoming = flow.upcomingAssignment;
-  const locationSummary = assignmentLocationSummary(current ?? upcoming, flow.locations);
+  const selectedRoom =
+    grain === "space" && spaceId ? flow.locations.find((row) => row.spaceId === spaceId) ?? null : null;
+  const locationSummary =
+    grain === "space" && selectedRoom
+      ? selectedRoom.displayName
+      : assignmentLocationSummary(current ?? upcoming, flow.locations);
   const upcomingSummary = assignmentLocationSummary(upcoming, flow.locations);
+  const scopedLocationNext =
+    grain === "space" ? (selectedRoom?.locationNext ?? null) : flow.locationNext;
+  const scopedOperationLabel =
+    grain === "space" && selectedRoom
+      ? (selectedRoom.operationLabel ?? EMPLOYEE_NO_ACTIVE_OPERATION_LABEL)
+      : flow.operation.kind === "none"
+        ? EMPLOYEE_NO_ACTIVE_OPERATION_LABEL
+        : operationSummaryLabel(flow.operation);
 
   let assignmentTitle = "Your responsibility";
   if (flow.assignmentAvailability === "unavailable") {
@@ -571,10 +745,11 @@ export function presentEmployeeRuntimeExperience(input: {
     spaceAssigned,
     assignmentAvailability: flow.assignmentAvailability,
     assignmentTitle,
+    assignmentId: current?.id ?? upcoming?.id ?? null,
     roleLabel: flow.responsibility.roleLabel,
     locationSummary,
-    operationLabel:
-      flow.operation.kind === "none" ? EMPLOYEE_NO_ACTIVE_OPERATION_LABEL : operationSummaryLabel(flow.operation),
+    clockUnavailable: Boolean(input.clockUnavailable),
+    operationLabel: scopedOperationLabel,
     currentAssignment: current
       ? {
           roleLabel: current.roleLabel,
@@ -591,17 +766,92 @@ export function presentEmployeeRuntimeExperience(input: {
     next: (() => {
       const next = selectedNext(flow, grain, spaceId, showExecution);
       if (next.kind === "none" || (!showExecution && !showPersonalWorkOrders)) return null;
+      return presentAction(next, flow, landingUnitId, evidenceItems, timezone, grain, spaceId);
+    })(),
+    upNext: (() => {
+      if (!showExecution) return null;
+      const next = selectedNext(flow, grain, spaceId, showExecution);
+      const following = resolveFollowingEmployeeAction({
+        items: scopedItems(flow, effectiveFilter),
+        current: next,
+        currentAssignment: flow.currentAssignment,
+        upcomingAssignment: flow.upcomingAssignment,
+        evaluatedAt: flow.evaluatedAt ?? null,
+      });
+      if (following.kind === "none") return null;
+      const presented = presentAction(following, flow, landingUnitId, evidenceItems, timezone, grain, spaceId);
+      if (!presented) return null;
+      if (
+        presented.sourceId === next.sourceId &&
+        presented.ownerKind === ownerKindForNext(next.kind) &&
+        presented.label === next.label
+      ) {
+        return null;
+      }
       return {
-        label: next.label,
-        href: destinationForNext(next, landingUnitId, evidenceItems, flow),
-        actionLabel: next.kind === "due_work_order" || next.kind === "upcoming_work_order" ? "Open" : "Start",
+        label: presented.label,
+        href: presented.href,
+        sourceId: presented.sourceId,
+        ownerKind: presented.ownerKind,
+        spaceId: presented.spaceId,
+        spaceName: presented.spaceName,
+        timeLabel: presented.timeLabel,
+        statusLabel: presented.statusLabel,
+        controlId: presented.controlId,
+        expectationId: presented.expectationId,
       };
     })(),
+    shiftWindowLabel: (() => {
+      const assignment = current ?? upcoming;
+      if (!assignment?.startsAt || !assignment.endsAt) return null;
+      return `${formatClock(assignment.startsAt, timezone)} – ${formatClock(assignment.endsAt, timezone)}`;
+    })(),
+    nowLabel: flow.evaluatedAt ? formatClock(flow.evaluatedAt, timezone) : null,
+    fullShift: showExecution
+      ? scopedItems(flow, effectiveFilter)
+          .filter(
+            (item) =>
+              item.ownerKind !== "PREVENTIVE_MAINTENANCE" &&
+              item.attention !== "not_applicable" &&
+              item.attention !== "informational",
+          )
+          .slice()
+          .sort((a, b) => {
+            const aAt = a.time.dueAt ?? a.time.windowStartsAt;
+            const bAt = b.time.dueAt ?? b.time.windowStartsAt;
+            if (aAt && bAt) return aAt.getTime() - bAt.getTime();
+            if (aAt) return -1;
+            if (bAt) return 1;
+            return `${a.ownerKind}:${a.ownerId}`.localeCompare(`${b.ownerKind}:${b.ownerId}`);
+          })
+          .map((item) => ({
+            sourceId: item.ownerId,
+            ownerKind: item.ownerKind,
+            label: item.label,
+            spaceId: item.place.spaceId,
+            spaceName: spaceNameFor(item.place.spaceId, flow.locations),
+            timeLabel: itemTimeLabel(item, timezone),
+            statusLabel: (() => {
+              const due = item.time.dueAt ?? item.time.windowStartsAt;
+              if (
+                item.ownerKind === "OPERATING_RHYTHM_KEY_POINT" &&
+                item.attention === "upcoming" &&
+                due &&
+                flow.evaluatedAt &&
+                due.getTime() < flow.evaluatedAt.getTime()
+              ) {
+                return "Informational";
+              }
+              return attentionStateLabel(item.attention, item.ownerState);
+            })(),
+            href: item.href,
+          }))
+      : [],
     locationNext:
-      showExecution && flow.locationNext
+      showExecution && scopedLocationNext
         ? {
-            label: flow.locationNext.label,
-            timeLabel: formatClock(flow.locationNext.at, timezone),
+            label: scopedLocationNext.label,
+            timeLabel: formatClock(scopedLocationNext.at, timezone),
           }
         : null,
     deviceMismatch: flow.device.mismatch,

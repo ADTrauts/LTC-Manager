@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 
+import { activateFixtureAccount, linkFixtureAccount } from "./fixture-account.mjs";
+import { prepareAssignmentBoardRoom } from "./assignment-board-fixture.mjs";
 import { assertDisposableDatabaseUrl } from "./lib/database-target.mjs";
+import { tsImport } from "tsx/esm/api";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ARTIFACT_DIR = join(ROOT, "tmp", "job-flow-browser-artifacts");
@@ -53,7 +56,7 @@ function minutesToHhMm(totalMinutes) {
 async function upsertUser(db, { email, displayName, roleKey, facilityId, primaryDepartmentId }) {
   const role = await db.role.findUniqueOrThrow({ where: { key: roleKey } });
   const passwordHash = await bcrypt.hash(SYNTHETIC_PASSWORD, 12);
-  return db.user.upsert({
+  const user = await db.user.upsert({
     where: { email },
     update: {
       displayName,
@@ -75,6 +78,18 @@ async function upsertUser(db, { email, displayName, roleKey, facilityId, primary
     },
     select: { id: true, email: true },
   });
+  try {
+    return await activateFixtureAccount(db, user, { facilityId, roleKey });
+  } catch (error) {
+    if (
+      roleKey === "FACILITY_ADMINISTRATOR" &&
+      /already has a Facility Administrator/.test(String(error?.message || error))
+    ) {
+      await db.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
+      return user;
+    }
+    throw error;
+  }
 }
 
 async function ensureEmployee(db, {
@@ -267,7 +282,7 @@ async function main() {
   try {
     const facility = await db.facility.findFirstOrThrow({
       where: { displayName: "Terrace View Long Term Care" },
-      select: { id: true, timezone: true, displayName: true },
+      select: { id: true, timezone: true, displayName: true, organizationId: true },
     });
     const dietary = await db.department.findFirstOrThrow({
       where: { facilityId: facility.id, key: "DIETARY", isActive: true },
@@ -299,19 +314,42 @@ async function main() {
       facilityId: facility.id,
       primaryDepartmentId: dietary.id,
     });
-    const faWithout = await upsertUser(db, {
-      email: "jf.fa.no-dietary@ltc.local",
-      displayName: "JF FA Without Dietary",
-      roleKey: "FACILITY_ADMINISTRATOR",
-      facilityId: facility.id,
-      primaryDepartmentId: null,
-    });
     const faWith = await upsertUser(db, {
       email: "jf.fa.dietary@ltc.local",
       displayName: "JF FA With Dietary",
       roleKey: "FACILITY_ADMINISTRATOR",
       facilityId: facility.id,
       primaryDepartmentId: dietary.id,
+    });
+    let faWithoutFacility = await db.facility.findFirst({
+      where: { displayName: "JF FA Other Facility" },
+      select: { id: true },
+    });
+    if (!faWithoutFacility) {
+      faWithoutFacility = await db.facility.create({
+        data: {
+          organizationId: facility.organizationId,
+          displayName: "JF FA Other Facility",
+          timezone: facility.timezone || "America/New_York",
+          onboardingCompletedAt: new Date(),
+          onboardingCurrentStep: "complete",
+        },
+        select: { id: true },
+      });
+    }
+    const faWithoutDietary = await db.department.findFirst({
+      where: { facilityId: faWithoutFacility.id, key: "DIETARY", isActive: true },
+      select: { id: true },
+    });
+    if (faWithoutDietary) {
+      throw new Error("Isolated FA fixture facility must not have Dietary");
+    }
+    const faWithout = await upsertUser(db, {
+      email: "jf.fa.no-dietary@ltc.local",
+      displayName: "JF FA Without Dietary",
+      roleKey: "FACILITY_ADMINISTRATOR",
+      facilityId: faWithoutFacility.id,
+      primaryDepartmentId: null,
     });
 
     const staffPin = "246801";
@@ -324,6 +362,7 @@ async function main() {
       roleType: "MANAGER",
     });
     await ensureDeptMembership(db, managerEmployee.id, dietary.id);
+    await linkFixtureAccount(db, manager, managerEmployee, { facilityId: facility.id, roleKey: "MANAGER" });
 
     const supervisorEmployee = await ensureEmployee(db, {
       facilityId: facility.id,
@@ -334,6 +373,7 @@ async function main() {
       roleType: "SUPERVISOR",
     });
     await ensureDeptMembership(db, supervisorEmployee.id, dietary.id);
+    await linkFixtureAccount(db, supervisor, supervisorEmployee, { facilityId: facility.id, roleKey: "SUPERVISOR" });
 
     const staffEmployee = await ensureEmployee(db, {
       facilityId: facility.id,
@@ -344,6 +384,7 @@ async function main() {
       pinDigestValue: pinDigest(facility.id, staffPin),
     });
     await ensureDeptMembership(db, staffEmployee.id, dietary.id);
+    await linkFixtureAccount(db, staff, staffEmployee, { facilityId: facility.id, roleKey: "STAFF" });
 
     const unassignedEmployee = await ensureEmployee(db, {
       facilityId: facility.id,
@@ -378,6 +419,7 @@ async function main() {
       dietaryId: dietary.id,
     });
     await ensureDeptMembership(db, noAssignEmployee.id, dietary.id);
+    await linkFixtureAccount(db, noAssignStaffUser, noAssignEmployee, { facilityId: facility.id, roleKey: "STAFF" });
 
     const serverys = await ensureServeryUnits(db, facility.id, dietary.id, evs?.id ?? null);
     const primaryUnit = serverys.find((u) => u.name === "1A Naval Park") ?? serverys[0];
@@ -566,6 +608,111 @@ async function main() {
       select: { id: true },
     });
 
+    const room = await prepareAssignmentBoardRoom(db, {
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      employeeId: staffEmployee.id,
+      tag: "JobFlow",
+    });
+    const movedRoom = await prepareAssignmentBoardRoom(db, {
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      employeeId: staffEmployee.id,
+      tag: "JobFlowMoved",
+    });
+    await db.operationalAssignmentLocation.create({
+      data: {
+        assignmentId: staffAssignment.id,
+        unitSpaceId: room.id,
+        unitId: room.unitId,
+        labelSnapshot: room.name,
+        sortOrder: 0,
+      },
+    });
+    await db.operationalAssignment.update({
+      where: { id: staffAssignment.id },
+      data: { unitId: room.unitId },
+    });
+    await db.employeeUnitAccess.upsert({
+      where: { employeeId_unitId: { employeeId: staffEmployee.id, unitId: room.unitId } },
+      update: {},
+      create: { employeeId: staffEmployee.id, unitId: room.unitId },
+    });
+
+    const cycles = await tsImport("../../src/lib/operational-cycles/cycle-service.ts", import.meta.url);
+    const { materializeKeyTimeDayExpectations } = await tsImport(
+      "../../src/lib/operational-cycles/materialize-key-time-day-expectations.ts",
+      import.meta.url,
+    );
+    const session = {
+      uid: manager.id,
+      authKind: "user",
+      authMethod: "PASSWORD",
+      scopeKind: "facility",
+      role: "MANAGER",
+      facilityId: facility.id,
+      primaryDepartmentId: dietary.id,
+      name: manager.email,
+      email: manager.email,
+      sessionVersion: 0,
+    };
+    async function publishPoint(stableKey, draft) {
+      const existing = await db.departmentOperationalCycle.findFirst({
+        where: { departmentId: dietary.id, stableKey, status: "PUBLISHED" },
+      });
+      if (existing) return existing;
+      const created = await cycles.createDraft(session, {
+        facilityId: facility.id,
+        departmentId: dietary.id,
+        client: db,
+        actor: { userId: manager.id },
+        draft,
+      });
+      return cycles.publishCycle(session, {
+        facilityId: facility.id,
+        departmentId: dietary.id,
+        cycleId: created.id,
+        actor: { userId: manager.id },
+        allowImmediate: true,
+        client: db,
+      });
+    }
+    await publishPoint("jf_lunch_period", {
+      stableKey: "jf_lunch_period",
+      label: "Lunch Service",
+      nodeKind: "PERIOD",
+      cycleType: "SERVICE",
+      mealType: "LUNCH",
+      startLocal: "00:00",
+      endLocal: "23:59",
+      applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      effectiveFrom: serviceDateKey,
+      locationMode: "EXPLICIT_UNITS",
+      spaceIds: [room.id],
+    });
+    await publishPoint("jf_lunch_start", {
+      stableKey: "jf_lunch_start",
+      label: "Lunch start",
+      nodeKind: "KEY_TIME",
+      parentStableKey: "jf_lunch_period",
+      cycleType: "SERVICE",
+      mealType: "LUNCH",
+      applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      effectiveFrom: serviceDateKey,
+      occurrenceTracking: "REQUIRED",
+      keyPointGrain: "LOCATION",
+      locationMode: "EXPLICIT_UNITS",
+      spaceIds: [room.id],
+      keyTimeGroups: [{ dueLocal: "06:00", spaceIds: [room.id] }],
+    });
+    await materializeKeyTimeDayExpectations({
+      facilityId: facility.id,
+      departmentId: dietary.id,
+      operationalDateKey: serviceDateKey,
+      now: new Date(),
+      createIfMissing: true,
+    }, db);
+
     // Non-frontline draft-style row (no plan) must never appear in Job Flow.
     await db.operationalAssignment.create({
       data: {
@@ -689,8 +836,12 @@ async function main() {
           departmentId: dietary.id,
           unitId: primaryUnit.id,
           unitName: primaryUnit.name,
-          secondaryUnitId: secondaryUnit?.id ?? null,
-          secondaryUnitName: secondaryUnit?.name ?? null,
+          assignedUnitId: room.unitId,
+          assignedSpaceId: room.id,
+          assignedSpaceName: room.name,
+          secondaryUnitId: movedRoom.unitId,
+          secondaryUnitName: movedRoom.name,
+          secondarySpaceId: movedRoom.id,
           uncoveredUnitId: uncoveredUnit.id,
           uncoveredUnitName: uncoveredUnit.name,
           serveryCount: serverys.length,
@@ -701,6 +852,7 @@ async function main() {
           staffEmail: staff.email,
           staffNoAssignEmail: noAssignStaffUser.email,
           faWithoutDietaryEmail: faWithout.email,
+          faWithoutFacilityId: faWithoutFacility.id,
           faWithDietaryEmail: faWith.email,
           staffEmployeeId: staffEmployee.id,
           staffAssignmentId: staffAssignment.id,
@@ -710,8 +862,8 @@ async function main() {
           templateId: template.id,
           draftCycleLabel: "Evening Closeout Draft",
           retiredCycleLabel: "Retired Ghost Cycle",
-          builderCyclesPath: `/admin/departments/${dietary.id}?tab=cycles`,
-          unitWorkspacePath: `/unit/${primaryUnit.id}`,
+          builderCyclesPath: `/build/departments/${dietary.id}?tab=operating-rhythm`,
+          unitWorkspacePath: `/unit/${room.unitId}?space=${room.id}`,
           operationsBoardPath: "/staffing/operations",
           assignmentBoardPath: `/staffing/assignments?departmentId=${dietary.id}`,
           staffPinHint: "env:JOB_FLOW_BROWSER_STAFF_PIN",

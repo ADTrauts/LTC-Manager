@@ -2,8 +2,9 @@
 /**
  * Phase 9B Dietary Job Flow / Supervisor Operations Board browser certification orchestrator.
  */
+import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,6 +110,8 @@ async function main() {
     process.env.SEED_DEMO_PASSWORD = "JobFlowBrowserSeed!ChangeMe";
   }
   process.env.ALLOW_DEMO_SEED_PASSWORD = "1";
+  process.env.OFFLINE_RECOVERY_KEYS ||= JSON.stringify({ verification: randomBytes(32).toString("base64") });
+  process.env.OFFLINE_RECOVERY_ACTIVE_KEY ||= "verification";
 
   mkdirSync(ARTIFACT_DIR, { recursive: true });
   rmSync(PROFILE_DIR, { recursive: true, force: true });
@@ -131,6 +134,8 @@ async function main() {
     DIETARY_OPERATIONAL_CYCLES_ENABLED: "true",
     OPERATIONAL_ASSIGNMENTS_ENABLED: "true",
     OPERATION_ENGINE_ENABLED: "",
+    OFFLINE_RECOVERY_KEYS: process.env.OFFLINE_RECOVERY_KEYS,
+    OFFLINE_RECOVERY_ACTIVE_KEY: process.env.OFFLINE_RECOVERY_ACTIVE_KEY,
   };
 
   try {
@@ -146,7 +151,7 @@ async function main() {
     run("npx", ["prisma", "db", "seed"], baseEnv, "seed");
     run(
       "node",
-      ["scripts/verify/job-flow-browser-fixtures.mjs"],
+      ["--import", "tsx", "scripts/verify/job-flow-browser-fixtures.mjs"],
       {
         ...baseEnv,
         JOB_FLOW_BROWSER_FIXTURE_PATH: FIXTURE_PATH,
@@ -165,27 +170,29 @@ async function main() {
     writeFileSync(join(ARTIFACT_DIR, "base-url.txt"), baseUrl);
 
     console.log(`test:job-flow-browser: starting next start on ${baseUrl}`);
-    serverChild = spawn(
-      process.execPath,
-      ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)],
-      {
-        cwd: ROOT,
-        env: {
-          ...baseEnv,
-          NODE_ENV: "production",
-          PORT: String(port),
-          DIETARY_JOB_FLOW_ENABLED: "true",
-          DIETARY_OPERATIONAL_CYCLES_ENABLED: "true",
-          OPERATIONAL_ASSIGNMENTS_ENABLED: "true",
-          OPERATION_ENGINE_ENABLED: "",
+    // The synchronous Playwright run blocks the parent from draining Next's pipes.
+    const serverLog = openSync(join(ARTIFACT_DIR, "server.log"), "a");
+    try {
+      serverChild = spawn(
+        process.execPath,
+        ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", String(port)],
+        {
+          cwd: ROOT,
+          env: {
+            ...baseEnv,
+            NODE_ENV: "production",
+            PORT: String(port),
+            DIETARY_JOB_FLOW_ENABLED: "true",
+            DIETARY_OPERATIONAL_CYCLES_ENABLED: "true",
+            OPERATIONAL_ASSIGNMENTS_ENABLED: "true",
+            OPERATION_ENGINE_ENABLED: "",
+          },
+          stdio: ["ignore", serverLog, serverLog],
         },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-
-    const serverLog = join(ARTIFACT_DIR, "server.log");
-    serverChild.stdout?.on("data", (d) => writeFileSync(serverLog, d, { flag: "a" }));
-    serverChild.stderr?.on("data", (d) => writeFileSync(serverLog, d, { flag: "a" }));
+      );
+    } finally {
+      closeSync(serverLog);
+    }
 
     await waitForReady(`${baseUrl}/login`);
 

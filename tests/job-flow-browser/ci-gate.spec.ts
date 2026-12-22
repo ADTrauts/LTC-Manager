@@ -20,8 +20,12 @@ type Fixtures = {
   departmentId: string;
   unitId: string;
   unitName: string;
+  assignedUnitId: string;
+  assignedSpaceId: string;
+  assignedSpaceName: string;
   secondaryUnitId: string | null;
   secondaryUnitName: string | null;
+  secondarySpaceId?: string | null;
   uncoveredUnitId: string;
   uncoveredUnitName: string;
   serveryCount: number;
@@ -31,6 +35,7 @@ type Fixtures = {
   staffEmail: string;
   staffNoAssignEmail: string;
   faWithoutDietaryEmail: string;
+  faWithoutFacilityId?: string;
   faWithDietaryEmail: string;
   staffEmployeeId: string;
   staffAssignmentId: string;
@@ -189,32 +194,34 @@ test("staff job flow @ci-gate: PIN or password STAFF loads Job Flow with assignm
 
   try {
     if (staffPin) {
-      await loginQuickPin(page, context, fx.faWithDietaryEmail, fx.unitId, staffPin);
+      await loginQuickPin(page, context, fx.faWithDietaryEmail, fx.assignedUnitId, staffPin);
     } else {
       await loginPassword(page, fx.staffEmail);
     }
 
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     const flow = page.getByTestId("employee-job-flow");
     await expect(flow).toBeVisible({ timeout: 25_000 });
 
-    // Confirmed Assignment visible; draft-only duty never shown.
-    await expect(flow).toContainText(/Server/i);
+    const assignment = flow.getByTestId("employee-runtime-assignment");
+    await expect(assignment).toBeVisible();
+    await expect(assignment).toContainText(/Server/i);
+    await expect(assignment).toContainText(new RegExp(fx.assignedSpaceName, "i"));
     await expect(flow).not.toContainText(/Draft Only Duty/i);
-    await expect(flow).toContainText(new RegExp(fx.unitName, "i"));
 
-    // Current cycle + expectation + meal target (UnitMealTime) + progress.
-    await expect(flow).toContainText(
-      /Morning Preparation|Breakfast Service|Lunch Service|Dinner Service/i,
-    );
-    await expect(flow.getByText(/^Expectation$/i)).toBeVisible();
-    await expect(flow).toContainText(/Meal target|target:|Meal service target/i);
+    const timeline = flow.locator("#employee-job-flow-timeline").locator("xpath=ancestor::section[1]");
+    await expect(timeline).toBeVisible();
+    await expect(timeline).toContainText(/Lunch Service|Lunch/i);
+    await expect(timeline).toContainText(/Lunch start/i);
+    await expect(timeline).toContainText(/6:00 AM|06:00/);
     await expect(flow).not.toContainText(new RegExp(fx.retiredCycleLabel, "i"));
 
-    const progress = flow.getByLabel(/Progress/i);
-    if ((await progress.count()) > 0) {
-      await expect(progress).toContainText(/Upcoming|Current|Confirmed|Not confirmed|Saved on this tablet/i);
-    }
+    const next = flow.getByTestId("employee-runtime-next");
+    await expect(next).toBeVisible();
+    await expect(next.getByRole("heading").first()).toContainText(/Lunch start|Confirm service start|Service started/i);
+    const progress = next.getByLabel("Progress");
+    await expect(progress).toBeVisible();
+    await expect(progress).toContainText(/Upcoming|Current|Confirmed|Unconfirmed|Due now|Needs attention|Not confirmed|In \d+m|\d+m ago/i);
 
     // Phase 9A carry-forward: Not Confirmed is neutral (no failed / blocked language).
     const body = await flow.innerText();
@@ -232,7 +239,7 @@ test("no assignment @ci-gate: STAFF without confirmed Assignment sees neutral gu
   const { context, page } = await openPersistent("no-assign");
   try {
     await loginPassword(page, fx.staffNoAssignEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     const flow = page.getByTestId("employee-job-flow");
     await expect(flow).toBeVisible({ timeout: 25_000 });
     await expect(flow).toContainText(/No confirmed Assignment/i);
@@ -244,17 +251,14 @@ test("no assignment @ci-gate: STAFF without confirmed Assignment sees neutral gu
 
 test("assignment change @ci-gate: updated Unit becomes visible; prior Assignment row intact", async () => {
   const fx = loadFixtures();
-  if (!fx.secondaryUnitId || !fx.secondaryUnitName) {
-    test.skip(true, "secondary unit unavailable");
-    return;
-  }
+  expect(fx.secondaryUnitId && fx.secondarySpaceId, "moved assignment room").toBeTruthy();
 
   const db = prisma();
   const { context, page } = await openPersistent("assign-change");
   try {
     await loginPassword(page, fx.staffEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
-    await expect(page.getByTestId("employee-job-flow")).toContainText(new RegExp(fx.unitName, "i"), {
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("employee-job-flow")).toContainText(new RegExp(fx.assignedSpaceName, "i"), {
       timeout: 20_000,
     });
 
@@ -262,12 +266,22 @@ test("assignment change @ci-gate: updated Unit becomes visible; prior Assignment
       where: { id: fx.staffAssignmentId },
       data: { unitId: fx.secondaryUnitId, roleLabel: "Server (moved)" },
     });
+    await db.operationalAssignmentLocation.deleteMany({ where: { assignmentId: fx.staffAssignmentId } });
+    await db.operationalAssignmentLocation.create({
+      data: {
+        assignmentId: fx.staffAssignmentId,
+        unitSpaceId: fx.secondarySpaceId!,
+        unitId: fx.secondaryUnitId,
+        labelSnapshot: fx.secondaryUnitName,
+        sortOrder: 0,
+      },
+    });
 
-    await page.goto(`/unit/${fx.secondaryUnitId}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`/unit/${fx.secondaryUnitId}?space=${fx.secondarySpaceId}`, { waitUntil: "domcontentloaded" });
     const flow = page.getByTestId("employee-job-flow");
     await expect(flow).toBeVisible({ timeout: 25_000 });
     await expect(flow).toContainText(/Server \(moved\)|Server/i);
-    await expect(flow).toContainText(new RegExp(fx.secondaryUnitName, "i"));
+    await expect(flow).toContainText(new RegExp(fx.secondaryUnitName!, "i"));
 
     const stillThere = await db.operationalAssignment.findUnique({
       where: { id: fx.staffAssignmentId },
@@ -280,7 +294,19 @@ test("assignment change @ci-gate: updated Unit becomes visible; prior Assignment
     await db.operationalAssignment
       .update({
         where: { id: fx.staffAssignmentId },
-        data: { unitId: fx.unitId, roleLabel: "Server" },
+        data: { unitId: fx.assignedUnitId, roleLabel: "Server" },
+      })
+      .catch(() => {});
+    await db.operationalAssignmentLocation.deleteMany({ where: { assignmentId: fx.staffAssignmentId } }).catch(() => {});
+    await db.operationalAssignmentLocation
+      .create({
+        data: {
+          assignmentId: fx.staffAssignmentId,
+          unitSpaceId: fx.assignedSpaceId,
+          unitId: fx.assignedUnitId,
+          labelSnapshot: fx.assignedSpaceName,
+          sortOrder: 0,
+        },
       })
       .catch(() => {});
     await db.$disconnect();
@@ -294,50 +320,90 @@ test("offline ready @ci-gate: Offline Ready shows Saved on This Tablet; reconnec
   const { context, page } = await openPersistent("offline-ready");
 
   try {
+    await loginPassword(page, fx.faWithDietaryEmail);
+    await bindDevice(page, fx.assignedUnitId);
     if (staffPin) {
-      await loginQuickPin(page, context, fx.faWithDietaryEmail, fx.unitId, staffPin);
+      await loginQuickPin(page, context, fx.faWithDietaryEmail, fx.assignedUnitId, staffPin);
     } else {
-      await loginPassword(page, fx.faWithDietaryEmail);
-      await bindDevice(page, fx.unitId);
       await loginPassword(page, fx.staffEmail);
     }
 
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("employee-job-flow")).toBeVisible({ timeout: 25_000 });
 
-    try {
-      await expectOfflineControlsReady(page);
-    } catch {
-      await fetchBundleViaApi(page, fx.unitId);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await expectOfflineControlsReady(page);
-    }
+    await expect(page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
+    const prepareResponse = page.waitForResponse((r) => r.url().includes("/api/offline/runtime-bundle") && r.request().method() === "POST");
+    await page.getByTestId("space-offline-prepare").click();
+    const prepared = await prepareResponse;
+    expect(prepared.ok(), `SPACE prepare HTTP ${prepared.status()}: ${await prepared.text()}`).toBeTruthy();
+    await expect(page.getByTestId("space-offline-status")).toContainText(/Prepared on this tablet/i, { timeout: 30_000 });
 
-    const readyBtn = page.getByRole("button", { name: /Servery Ready/i }).first();
-    if ((await readyBtn.count()) === 0 || !(await readyBtn.isEnabled().catch(() => false))) {
-      test.info().annotations.push({
-        type: "note",
-        description: "Servery Ready control unavailable for current meal window; offline Ready path skipped",
-      });
-      return;
-    }
-
+    const readyBtn = page.locator('[data-testid="space-key-time-actual"][data-expectation-id]').first();
+    await expect(readyBtn).toBeVisible({ timeout: 30_000 });
+    const targetId = await readyBtn.getAttribute("data-expectation-id");
+    expect(targetId, "offline Key Point target").toBeTruthy();
     await setNetworkOffline(context, true, page);
-    await recordServeryReadyOffline(page);
+    await readyBtn.click();
+    await expect(page.getByTestId("space-command-result").first()).toContainText(/pending/i, { timeout: 15_000 });
 
-    const controls = page.getByTestId("servery-meal-service-controls");
-    await expect(controls.getByText(/Saved on this tablet/i).first()).toBeVisible({ timeout: 15_000 });
+    const pending = await page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      const id = store.activeId();
+      const row = (await store.envelopes()).find((entry: { id: string }) => entry.id === id);
+      const data = await store.read(row);
+      return {
+        issuanceId: id,
+        unitId: data.bundle?.scope?.unitId ?? null,
+        commands: data.commands as Array<{ id: string; kind: string; target: string; status: string; issuanceId: string }>,
+      };
+    });
+    const queued = pending.commands.filter((command) => command.kind === "KEY_TIME_ACTUAL" && command.target === targetId);
+    expect(queued).toHaveLength(1);
+    expect(pending.issuanceId).toBeTruthy();
+    expect(pending.unitId).toBe(fx.assignedUnitId);
+    expect(queued[0]?.id).toBeTruthy();
+    expect(queued[0]?.issuanceId).toBe(pending.issuanceId);
+    expect(queued[0]?.status).toBe("pending");
 
     await setNetworkOffline(context, false, page);
-    const retry = page.getByRole("button", { name: /Retry synchronization/i });
-    if ((await retry.count()) > 0) {
-      await retry.click();
-      await expect(controls.getByText(/Synchroniz|Accepted|Online|Saved on this tablet/i).first())
-        .toBeVisible({ timeout: 20_000 })
-        .catch(() => {
-          // Reconnect copy varies; Saved-on-tablet path already certified.
-        });
+    const sync = page.getByTestId("space-offline-sync");
+    if ((await sync.count()) > 0) {
+      await sync.click();
+    } else {
+      const retry = page.getByRole("button", { name: /Retry synchronization|Sync/i });
+      await expect(retry.first()).toBeVisible({ timeout: 15_000 });
+      await retry.first().click();
     }
+    await expect(page.getByTestId("space-command-result").first()).toContainText(/committed|reused|Already confirmed/i, {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("space-command-result").first()).not.toContainText(/conflict/i);
+
+    const readSettled = () => page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      const id = store.activeId();
+      const row = (await store.envelopes()).find((entry: { id: string }) => entry.id === id);
+      const data = await store.read(row);
+      return {
+        issuanceId: id,
+        commands: data.commands as Array<{ id: string; issuanceId: string; kind: string; target: string; status: string }>,
+      };
+    });
+    const verifyAcknowledgement = async () => {
+      const settled = await readSettled();
+      expect(settled.issuanceId).toBe(pending.issuanceId);
+      const matching = settled.commands.filter((command) => command.kind === "KEY_TIME_ACTUAL" && command.target === targetId);
+      expect(matching).toHaveLength(1);
+      expect(matching[0]?.id).toBe(queued[0]!.id);
+      expect(matching[0]?.issuanceId).toBe(pending.issuanceId);
+      expect(["committed", "reused"]).toContain(matching[0]?.status);
+    };
+    await verifyAcknowledgement();
+
+    if ((await sync.count()) > 0) {
+      await sync.click();
+    }
+    await verifyAcknowledgement();
   } finally {
     await setNetworkOffline(context, false, page).catch(() => {});
     await context.close();
@@ -402,45 +468,97 @@ test("role denial @ci-gate: STAFF and FA without Dietary cannot open Supervisor 
     await staffCtx.close();
   }
 
+  const db = prisma();
   const { context: faCtx, page: faPage } = await openPersistent("deny-fa-board");
   try {
+    const fa = await db.user.findUniqueOrThrow({
+      where: { email: fx.faWithoutDietaryEmail },
+      select: { id: true, facilityId: true, role: { select: { key: true } } },
+    });
+    expect(fa.role?.key).toBe("FACILITY_ADMINISTRATOR");
+    expect(fa.facilityId).toBeTruthy();
+    expect(fa.facilityId).not.toBe(fx.facilityId);
+    if (fx.faWithoutFacilityId) expect(fa.facilityId).toBe(fx.faWithoutFacilityId);
+    const dietaryOnFaFacility = await db.department.count({
+      where: { facilityId: fa.facilityId!, key: "DIETARY", isActive: true },
+    });
+    expect(dietaryOnFaFacility).toBe(0);
+    const grant = await db.userFacilityAccess.findFirst({
+      where: { userId: fa.id, facilityId: fa.facilityId!, isActive: true },
+    });
+    expect(grant, "isolated FA grant").toBeTruthy();
+
     await loginPassword(faPage, fx.faWithoutDietaryEmail);
+    await expect(faPage).not.toHaveURL(/\/login/);
     await faPage.goto(fx.operationsBoardPath, { waitUntil: "domcontentloaded" });
     await expect(faPage.getByTestId("supervisor-operations-board")).toHaveCount(0);
-    // May land on staffing redirect or show authority error without the board shell.
-    const denied =
-      (await faPage.getByTestId("supervisor-operations-board").count()) === 0 &&
-      !(await faPage.getByText(/Scheduled:/i).isVisible().catch(() => false));
-    expect(denied).toBeTruthy();
+    await expect(faPage.getByText(/Scheduled:/i)).toHaveCount(0);
+    await expect(faPage).not.toHaveURL(/\/login/);
   } finally {
+    await db.$disconnect();
     await faCtx.close();
   }
 });
 
 test("publish draft @ci-gate: manager publishes draft Closeout via UI; retired label stays hidden", async () => {
   const fx = loadFixtures();
+  const db = prisma();
   const { context, page } = await openPersistent("publish-draft");
   try {
+    const draft = await db.departmentOperationalCycle.findFirstOrThrow({
+      where: { departmentId: fx.departmentId, label: fx.draftCycleLabel },
+    });
+    expect(draft.status).toBe("DRAFT");
+    const currentPublished = await db.departmentOperationalCycle.count({
+      where: { departmentId: fx.departmentId, status: "PUBLISHED" },
+    });
+    expect(currentPublished).toBeGreaterThan(0);
+
     await loginPassword(page, fx.managerEmail);
     await page.goto(fx.builderCyclesPath, { waitUntil: "domcontentloaded" });
-    await expect(page.getByTestId("operational-cycles-panel")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("heading", { name: "Operating Rhythm" })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: fx.draftCycleLabel }).click();
+    await expect(page.getByText(new RegExp(fx.draftCycleLabel, "i")).first()).toBeVisible();
+    const publish = page.getByTestId("make-operating-rhythm-live");
+    await expect(publish).toBeVisible();
+    await expect(publish).toBeEnabled();
+    await publish.scrollIntoViewIfNeeded();
+    const publicationNotice = page.getByRole("status").filter({ hasText: /Scheduled|Published|effective|Saved/i });
+    await publish.click();
+    await expect(publicationNotice.first()).toBeVisible({ timeout: 10_000 });
+    await expect
+      .poll(async () => {
+        const row = await db.departmentOperationalCycle.findFirst({
+          where: { id: draft.id, departmentId: fx.departmentId, stableKey: draft.stableKey, status: "PUBLISHED" },
+          select: { id: true },
+        });
+        return Boolean(row);
+      }, { timeout: 20_000 })
+      .toBeTruthy();
+    await page.reload({ waitUntil: "domcontentloaded" });
 
-    const draftRow = page.getByTestId("cycle-row").filter({ hasText: new RegExp(fx.draftCycleLabel, "i") });
-    if ((await draftRow.count()) > 0) {
-      const publish = draftRow.first().getByRole("button", { name: /^Publish$/i });
-      if ((await publish.count()) > 0 && (await publish.isEnabled())) {
-        await publish.click();
-        await page.waitForTimeout(1500);
-        await page.reload({ waitUntil: "domcontentloaded" });
-      }
-    }
+    const published = await db.departmentOperationalCycle.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(published).toMatchObject({
+      departmentId: fx.departmentId, stableKey: draft.stableKey, version: draft.version, status: "PUBLISHED",
+    });
+    expect(published.publishedAt).toBeTruthy();
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: fx.facilityTimezone || "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(published.publishedAt!);
+    const part = (key: string) => Number(parts.find((row) => row.type === key)?.value);
+    // Use calendar arithmetic on the local date, including across DST and month boundaries.
+    const expectedDate = new Date(Date.UTC(part("year"), part("month") - 1, part("day") + 1));
+    expect(published.effectiveFrom.toISOString().slice(0, 10)).toBe(expectedDate.toISOString().slice(0, 10));
+    await expect(page.getByText(new RegExp(fx.draftCycleLabel, "i")).first()).toBeVisible();
 
     await loginPassword(page, fx.staffEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     const flow = page.getByTestId("employee-job-flow");
     await expect(flow).toBeVisible({ timeout: 25_000 });
     await expect(flow).not.toContainText(new RegExp(fx.retiredCycleLabel, "i"));
+    await expect(flow).not.toContainText(new RegExp(fx.draftCycleLabel, "i"));
   } finally {
+    await db.$disconnect();
     await context.close();
   }
 });
@@ -449,33 +567,41 @@ test("missing cycle config @ci-gate: retired published cycles produce safe Job F
   const fx = loadFixtures();
   const db = prisma();
   const { context, page } = await openPersistent("missing-cycle");
+  const publishedBefore = await db.departmentOperationalCycle.findMany({
+    where: { departmentId: fx.departmentId, status: "PUBLISHED" },
+    select: { id: true, status: true, retiredAt: true, publishedAt: true },
+  });
   try {
     await db.departmentOperationalCycle.updateMany({
-      where: { departmentId: fx.departmentId, status: "PUBLISHED" },
+      where: { id: { in: publishedBefore.map((row) => row.id) } },
       data: { status: "RETIRED", retiredAt: new Date() },
     });
 
-    await loginPassword(page, fx.staffNoAssignEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await loginPassword(page, fx.staffEmail);
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     const flow = page.getByTestId("employee-job-flow");
     await expect(flow).toBeVisible({ timeout: 25_000 });
     // Safe NOT_CONFIGURED copy — never "Blocked" / "failed".
-    await expect(flow).toContainText(/Operational cycles are not configured|No published operational cycles/i);
+    await expect(flow).toContainText(/Operational cycles are not configured|No published operational cycles|No Operating Rhythm is available/i);
     const body = await flow.innerText();
     expect(body).not.toMatch(/\bfailed\b|\bblocked\b/i);
   } finally {
-    await db.departmentOperationalCycle
-      .updateMany({
-        where: {
-          departmentId: fx.departmentId,
-          status: "RETIRED",
-          stableKey: { in: ["jf_morning_prep", "jf_breakfast_service", "jf_lunch_service", "jf_dinner_service"] },
-        },
-        data: { status: "PUBLISHED", retiredAt: null, publishedAt: new Date() },
-      })
-      .catch(() => {});
+    const cleanupErrors: string[] = [];
+    for (const row of publishedBefore) {
+      try {
+        await db.departmentOperationalCycle.update({
+          where: { id: row.id },
+          data: { status: row.status, retiredAt: row.retiredAt, publishedAt: row.publishedAt },
+        });
+      } catch (error) {
+        cleanupErrors.push(`${row.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     await db.$disconnect();
     await context.close();
+    if (cleanupErrors.length > 0) {
+      throw new Error(`missing-cycle cleanup failed: ${cleanupErrors.join("; ")}`);
+    }
   }
 });
 
@@ -487,11 +613,17 @@ test("UTC parity @ci-gate: UTC and Facility-local browsers resolve the same Job 
     const { context, page } = await openPersistent(suffix, { timezoneId });
     try {
       await loginPassword(page, fx.staffEmail);
-      await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
       const flow = page.getByTestId("employee-job-flow");
       await expect(flow).toBeVisible({ timeout: 25_000 });
-      const text = (await flow.innerText()).replace(/\s+/g, " ").trim();
-      return text;
+      await expect(page.getByTestId("space-offline-status")).toBeVisible({ timeout: 25_000 });
+      await expect(page.getByTestId("space-offline-status")).not.toContainText(/Preparing offline controls/i);
+      const liveNow = (await flow.locator(".employeeJobFlowNow span").first().innerText().catch(() => "")).trim();
+      const text = (await flow.innerText())
+        .replace(/Offline for this Space[\s\S]*?(?=Lunch Service|Report a problem)/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return liveNow ? text.replace(liveNow, "LIVE_NOW") : text;
     } finally {
       await context.close();
     }
@@ -535,7 +667,7 @@ test("pending offline sync @ci-gate: Supervisor Board shows Pending offline sync
     await expect(board).toBeVisible({ timeout: 25_000 });
 
     const pending = page
-      .getByTestId("supervisor-operations-exception")
+      .getByTestId("supervisor-ops-sync-row")
       .filter({ hasText: /Pending offline sync/i });
     await expect(pending.first()).toBeVisible({ timeout: 15_000 });
     const link = pending.first().getByRole("link").first();
@@ -578,7 +710,7 @@ test("offline conflict @ci-gate: Supervisor Board shows conflict with Unit sourc
     await expect(board).toBeVisible({ timeout: 25_000 });
 
     const conflict = page
-      .getByTestId("supervisor-operations-exception")
+      .getByTestId("supervisor-ops-sync-row")
       .filter({ hasText: /Conflict review required/i });
     await expect(conflict.first()).toBeVisible({ timeout: 15_000 });
     const link = conflict.first().getByRole("link", { name: /Resolve offline conflict/i });
@@ -595,44 +727,39 @@ test("user change @ci-gate: sign-out clears Job Flow context for next user (scen
   try {
     // User A: bind + bundle → offline Job Flow context present.
     await loginPassword(page, fx.faWithDietaryEmail);
-    await bindDevice(page, fx.unitId);
+    await bindDevice(page, fx.assignedUnitId);
     await loginPassword(page, fx.staffEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("employee-job-flow")).toBeVisible({ timeout: 25_000 });
-    await fetchBundleViaApi(page, fx.unitId);
+    await page.getByTestId("space-offline-prepare").click();
+    await expect(page.getByTestId("space-offline-status")).toContainText(/Prepared on this tablet/i, { timeout: 30_000 });
 
     await page.reload({ waitUntil: "domcontentloaded" });
-    const strip = page.getByTestId("offline-job-flow-context");
+    const strip = page.getByTestId("canonical-space-offline");
     await expect(strip).toBeVisible({ timeout: 20_000 });
-    const aContext = await readJobFlowContext(page);
-    expect(aContext.present).toBeTruthy();
-    expect(aContext.duty).toBeTruthy();
-    const aDuty = aContext.duty!;
-    const aUnit = aContext.unitName ?? fx.unitName;
-    await expect(strip).toContainText(new RegExp(aDuty, "i"));
-    await expect(strip).toContainText(new RegExp(aUnit, "i"));
+    await expect(page.getByTestId("employee-job-flow")).toContainText(/Server/i);
+    const aContext = await page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      return { activeId: store.activeId(), envelopes: (await store.envelopes()).length };
+    });
+    expect(aContext.activeId).toBeTruthy();
+    expect(aContext.envelopes).toBeGreaterThan(0);
 
     // Sign-out clears offline via clearForSignOut — A's context must be gone.
     await signOut(page);
-    const afterSignOut = await inspectIndexedDb(page);
-    expect(afterSignOut.bundle.present).toBe(false);
-    expect((await readJobFlowContext(page)).present).toBe(false);
-    await expect(page.getByTestId("offline-job-flow-context")).toHaveCount(0);
+    const afterSignOut = await page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      return store.activeId();
+    });
+    expect(afterSignOut).toBeFalsy();
+    await expect(page.getByTestId("canonical-space-offline")).toHaveCount(0);
 
     // User B: login + bundle — must not inherit A's duty.
     await loginPassword(page, fx.staffNoAssignEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
-    await fetchBundleViaApi(page, fx.unitId);
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
     await page.reload({ waitUntil: "domcontentloaded" });
 
-    const bContext = await readJobFlowContext(page);
-    if (bContext.present) {
-      expect(bContext.duty).not.toBe(aDuty);
-    }
-    const bStrip = page.getByTestId("offline-job-flow-context");
-    if ((await bStrip.count()) > 0) {
-      await expect(bStrip).not.toContainText(new RegExp(aDuty, "i"));
-    }
+    await expect(page.getByTestId("employee-job-flow")).toContainText(/No confirmed assignment/i);
   } finally {
     await context.close();
   }
@@ -640,72 +767,146 @@ test("user change @ci-gate: sign-out clears Job Flow context for next user (scen
 
 test("unit rebind @ci-gate: rebind updates Job Flow context; prior commands keep Unit A (scenario 33)", async () => {
   const fx = loadFixtures();
-  if (!fx.secondaryUnitId) {
-    test.skip(true, "secondary unit unavailable");
-    return;
-  }
+  expect(fx.secondaryUnitId, "secondary unit for rebind").toBeTruthy();
 
+  const db = prisma();
   const { context, page } = await openPersistent("unit-rebind");
   try {
-    await loginPassword(page, fx.faWithDietaryEmail);
-    await bindDevice(page, fx.unitId);
-    await loginPassword(page, fx.staffEmail);
-    await page.goto(`${fx.unitWorkspacePath}?unitTab=overview`, { waitUntil: "domcontentloaded" });
-    await expectOfflineControlsReady(page).catch(async () => {
-      await fetchBundleViaApi(page, fx.unitId);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await expectOfflineControlsReady(page);
+    await db.operationalCycleKeyPointActual.deleteMany({
+      where: { spaceId: fx.assignedSpaceId },
     });
-    await fetchBundleViaApi(page, fx.unitId);
-
-    const before = await readJobFlowContext(page);
-    expect(before.bundleUnitId).toBe(fx.unitId);
-    expect(before.unitId ?? before.bundleUnitId).toBe(fx.unitId);
-
-    let queuedCommands = 0;
-    try {
-      await setNetworkOffline(context, true, page);
-      await recordServeryReadyOffline(page);
-      queuedCommands = (await inspectIndexedDb(page)).commandCount;
-    } catch {
-      test.info().annotations.push({
-        type: "note",
-        description: "Offline Ready unavailable; asserting rebind Job Flow context only",
-      });
-    } finally {
-      await setNetworkOffline(context, false, page).catch(() => {});
-    }
-
-    // FA rebinds the tablet; staff fetches a fresh bundle for Unit B.
+    await db.operationalCycleKeyTimeDayExpectation.updateMany({
+      where: { spaceId: fx.assignedSpaceId },
+      data: { actualDueLocal: null, completedAt: null, completedByUserId: null },
+    });
     await loginPassword(page, fx.faWithDietaryEmail);
-    await bindDevice(page, fx.secondaryUnitId);
+    await bindDevice(page, fx.assignedUnitId);
     await loginPassword(page, fx.staffEmail);
-    await page.goto(`/unit/${fx.secondaryUnitId}?unitTab=overview`, { waitUntil: "domcontentloaded" });
-    const bundleB = await fetchBundleViaApi(page, fx.secondaryUnitId);
-    expect(bundleB.unitId).toBe(fx.secondaryUnitId);
+    await page.goto(`${fx.unitWorkspacePath}`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId("space-offline-prepare").click();
+    await expect(page.getByTestId("space-offline-status")).toContainText(/Prepared on this tablet/i, { timeout: 30_000 });
+    const before = await page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      const id = store.activeId();
+      const row = (await store.envelopes()).find((entry: { id: string }) => entry.id === id);
+      const data = await store.read(row);
+      return {
+        issuanceId: id,
+        unitId: data.bundle?.scope?.unitId ?? null,
+        spaceId: data.bundle?.scope?.spaceId ?? null,
+      };
+    });
+    expect(before.issuanceId).toBeTruthy();
+    expect(before.unitId).toBe(fx.assignedUnitId);
+    expect(before.spaceId).toBe(fx.assignedSpaceId);
 
-    const after = await readJobFlowContext(page);
-    // Prefer API-confirmed Unit B; IDB may be encrypted by the live Runtime writer.
-    const activeUnitId = after.bundleUnitId ?? bundleB.unitId;
-    expect(activeUnitId).toBe(fx.secondaryUnitId);
-    expect(after.unitId === fx.secondaryUnitId || activeUnitId === fx.secondaryUnitId).toBeTruthy();
-    expect(activeUnitId).not.toBe(fx.unitId);
+    const actual = page.locator('[data-testid="space-key-time-actual"][data-expectation-id]').first();
+    await expect(actual).toBeVisible({ timeout: 20_000 });
+    const targetId = await actual.getAttribute("data-expectation-id");
+    expect(targetId).toBeTruthy();
+    await setNetworkOffline(context, true, page);
+    await actual.click();
+    const queued = await page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      const id = store.activeId();
+      const row = (await store.envelopes()).find((entry: { id: string }) => entry.id === id);
+      const data = await store.read(row);
+      return {
+        issuanceId: id,
+        commands: data.commands as Array<{ id: string; kind: string; status: string; target: string; issuanceId: string }>,
+      };
+    });
+    const unitACommand = queued.commands.find((command) => command.kind === "KEY_TIME_ACTUAL" && command.target === targetId);
+    expect(unitACommand?.id).toBeTruthy();
+    expect(unitACommand?.issuanceId).toBe(before.issuanceId);
+    expect(unitACommand?.status).toBe("pending");
+    await setNetworkOffline(context, false, page);
 
-    const idb = await inspectIndexedDb(page);
-    if (queuedCommands > 0) {
-      // Prior commands must remain queued (not deleted / silently retargeted to Unit B).
-      expect(idb.commandCount).toBeGreaterThanOrEqual(1);
-      const plaintextOnA = idb.commands.some((c) => c.unitId === fx.unitId);
-      const retargetedToB = idb.commands.some((c) => c.unitId === fx.secondaryUnitId);
-      if (plaintextOnA) {
-        expect(retargetedToB).toBeFalsy();
-      } else {
-        // Encrypted command rows: count retention is the observable isolation signal.
-        expect(idb.commandCount).toBeGreaterThanOrEqual(queuedCommands);
-      }
-    }
+    // FA rebinds the tablet. Staff is assigned to Unit B so that Space can hold its own bundle.
+    expect(fx.secondarySpaceId, "secondary space for Unit B bundle").toBeTruthy();
+    await db.operationalAssignment.update({
+      where: { id: fx.staffAssignmentId },
+      data: { unitId: fx.secondaryUnitId },
+    });
+    await db.operationalAssignmentLocation.deleteMany({ where: { assignmentId: fx.staffAssignmentId } });
+    await db.operationalAssignmentLocation.create({
+      data: {
+        assignmentId: fx.staffAssignmentId,
+        unitSpaceId: fx.secondarySpaceId!,
+        unitId: fx.secondaryUnitId,
+        labelSnapshot: fx.secondaryUnitName,
+        sortOrder: 0,
+      },
+    });
+    await loginPassword(page, fx.faWithDietaryEmail);
+    await bindDevice(page, fx.secondaryUnitId!);
+    await loginPassword(page, fx.staffEmail);
+    await page.goto(`/unit/${fx.secondaryUnitId}?space=${fx.secondarySpaceId}`, { waitUntil: "domcontentloaded" });
+    const cookies = await context.cookies();
+    expect(cookies.find((cookie) => cookie.name === "ltc_device_unit")?.value).toBe(fx.secondaryUnitId);
+    await expect(page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
+    const prepareB = page.getByTestId("space-offline-prepare");
+    await expect(prepareB).toBeVisible({ timeout: 30_000 });
+    await prepareB.click();
+    await expect(page.getByTestId("space-offline-status")).toContainText(/Prepared on this tablet/i, { timeout: 30_000 });
+    const after = await page.evaluate(async (prior) => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      const rows = await store.envelopes();
+      const activeId = store.activeId();
+      const activeRow = rows.find((row: { id: string }) => row.id === activeId);
+      if (!activeRow) throw new Error("Missing active Unit B issuance");
+      const { bundle } = await store.read(activeRow);
+      if (!bundle) throw new Error("Unit B must have a readable operational bundle");
+      const commandIds = (row: { commands: Array<{ id: string }> }) => row.commands.map((command) => command.id);
+      const priorRow = rows.find((row: { id: string }) => row.id === prior.issuanceId);
+      // The old issuance may be locked. Use only its retained scope and command identifiers.
+      return {
+        activeId,
+        active: {
+          issuanceId: bundle.issuanceId,
+          unitId: bundle.scope.unitId,
+          spaceId: bundle.scope.spaceId,
+          commandIds: commandIds(activeRow),
+        },
+        unitA: priorRow ? {
+          unitId: priorRow.meta.scope.unitId,
+          spaceId: priorRow.meta.scope.spaceId,
+          commandIds: commandIds(priorRow),
+        } : null,
+      };
+    }, { issuanceId: before.issuanceId });
+    expect(after.activeId).toBeTruthy();
+    expect(after.activeId).not.toBe(before.issuanceId);
+    expect(after.active.issuanceId).toBe(after.activeId);
+    expect(after.active.unitId).toBe(fx.secondaryUnitId);
+    expect(after.active.spaceId).toBe(fx.secondarySpaceId);
+    expect(after.unitA, "Unit A issuance remains stored").toBeTruthy();
+    expect(after.unitA?.unitId).toBe(fx.assignedUnitId);
+    expect(after.unitA?.spaceId).toBe(fx.assignedSpaceId);
+    expect(after.unitA?.commandIds).toContain(unitACommand!.id);
+    expect(after.active.commandIds).not.toContain(unitACommand!.id);
   } finally {
+    await db.operationalAssignment
+      .update({
+        where: { id: fx.staffAssignmentId },
+        data: { unitId: fx.assignedUnitId, roleLabel: "Server" },
+      })
+      .catch(() => {});
+    await db.operationalAssignmentLocation.deleteMany({ where: { assignmentId: fx.staffAssignmentId } }).catch(() => {});
+    await db.operationalAssignmentLocation
+      .create({
+        data: {
+          assignmentId: fx.staffAssignmentId,
+          unitSpaceId: fx.assignedSpaceId,
+          unitId: fx.assignedUnitId,
+          labelSnapshot: fx.assignedSpaceName,
+          sortOrder: 0,
+        },
+      })
+      .catch(() => {});
     await setNetworkOffline(context, false, page).catch(() => {});
+    await db.$disconnect();
     await context.close();
   }
 });

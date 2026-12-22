@@ -15,7 +15,9 @@ async function mount(root) {
     root.className = 'rounded-xl border border-zinc-200 bg-white p-4 space-y-3';
     const liveLink = el('a', 'Return to live Space'); liveLink.href = location.href; liveLink.onclick = event => { event.preventDefault(); if (navigator.onLine) location.reload(); else status.textContent = 'Reconnect before returning to live tools.'; }; controls.append(liveLink);
     const button = (label, test, fn) => { const b = el('button', label, test); b.type = 'button'; b.className = 'rounded-md border px-3 py-2 mr-2 mt-2 text-sm'; b.onclick = async () => { if (busy)
-        return; busy = true; b.disabled = true; try {
+        return; busy = true; b.disabled = true;
+        root.setAttribute('aria-busy', 'true');
+        try {
         await fn();
     }
     catch (e) {
@@ -23,6 +25,7 @@ async function mount(root) {
     }
     finally {
         busy = false;
+        root.removeAttribute('aria-busy');
         b.disabled = false;
     } }; return b; };
     function boundary() {
@@ -57,11 +60,13 @@ async function mount(root) {
         content.replaceChildren();
         syncButton.hidden = !row;
         if (!row) {
+            delete root.dataset.hasPending;
             status.textContent = ctx?.canPrepare === false ? 'Assignment completed. Authenticate again to review pending offline actions.' : 'No unlocked offline context. Prepare online or authenticate and recover pending intent.';
             return;
         }
         const data = await store.read(row, review);
         boundary();
+        root.dataset.hasPending = String(data.commands.some(command => command.status === 'pending'));
         if (!data.bundle) {
             title.textContent = 'Offline for this Space';
             status.textContent = 'Pending intent review only — no operational instructions or new actions.';
@@ -83,6 +88,10 @@ async function mount(root) {
                     if (t.kind === 'ASSIGNMENT') card.append(el('p', 'Finish all assigned locations before completing this Assignment.'));
                     const b = button(t.kind === 'ASSIGNMENT' ? 'Complete Assignment on this tablet' : 'Record Key Time actual on this tablet', t.kind === 'ASSIGNMENT' ? 'space-assignment-complete' : 'space-key-time-actual', async () => { row = await store.queue(row, t); boundary(); await render(); });
                     b.dataset.targetOrder = String(data.bundle.targets.filter(x => x.kind === t.kind).indexOf(t));
+                    if (t.kind === 'KEY_TIME_ACTUAL') {
+                        b.id = 'employee-key-time-' + encodeURIComponent(t.id);
+                        b.dataset.expectationId = t.id;
+                    }
                     if (queued)
                         b.disabled = true;
                     card.append(b);
@@ -145,7 +154,7 @@ async function mount(root) {
                 throw Error('Context changed during recovery.'); if (ctx && (p.bundle.actorRef !== ctx.actorRef || !scopeEqual(p.bundle.scope, ctx.scope)))
                 throw Error('Wrong actor or scope.'); row = await store.install(p, old); version = store.generation(); review = true; await render(); }));
     }));
-    const locked = e => { row = null; syncButton.hidden = true; title.textContent = 'Offline for this Space'; content.replaceChildren(); status.textContent = e.detail || 'Offline data locked.'; };
+    const locked = e => { row = null; delete root.dataset.hasPending; syncButton.hidden = true; title.textContent = 'Offline for this Space'; content.replaceChildren(); status.textContent = e.detail || 'Offline data locked.'; };
     window.addEventListener('space-offline-locked', locked);
     const offline = () => { void render().catch(e => { status.textContent = e.message; content.replaceChildren(); }); };
     window.addEventListener('offline', offline);
