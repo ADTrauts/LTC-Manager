@@ -22,6 +22,10 @@ test("formatCycleClock uses 12-hour user-facing times", () => {
   assert.equal(formatCycleClock("07:00"), "7:00 AM");
   assert.equal(formatCycleClock("13:30"), "1:30 PM");
   assert.equal(formatCycleWindow("07:00", "09:00"), "7:00 AM–9:00 AM");
+  assert.equal(formatCycleWindow("06:00", "06:05"), "6:00 AM–6:05 AM");
+  assert.equal(formatCycleWindow("06:00", "06:05", true), "6:00 AM–6:05 AM next day");
+  assert.equal(formatCycleWindow("06:00", "06:00", true), "6:00 AM–6:00 AM next day");
+  assert.equal(formatCycleWindow("22:00", "06:00", true), "10:00 PM–6:00 AM next day");
 });
 
 test("formatMealLabel humanizes enums and avoids raw BREAKFAST", () => {

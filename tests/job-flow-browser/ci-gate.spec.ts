@@ -211,9 +211,20 @@ test("staff job flow @ci-gate: PIN or password STAFF loads Job Flow with assignm
 
     const timeline = flow.locator("#employee-job-flow-timeline").locator("xpath=ancestor::section[1]");
     await expect(timeline).toBeVisible();
-    await expect(timeline).toContainText(/Lunch Service|Lunch/i);
-    await expect(timeline).toContainText(/Lunch start/i);
-    await expect(timeline).toContainText(/6:00 AM|06:00/);
+    // The timeline follows the latest active period. The assigned 06:00 point belongs to
+    // jf_lunch_period, even while Breakfast or the separate midday service has the focus.
+    const dayParts = timeline.getByRole("group", { name: "Day parts" });
+    const lunch = dayParts.getByRole("button", { name: /^Lunch Service(?: · now)?$/ });
+    await expect(lunch).toHaveCount(1);
+    const currentAction = flow.getByTestId("employee-runtime-next").getByRole("heading").first();
+    await expect(currentAction).toContainText(/Lunch start|Confirm service start|Service started/i);
+    const initialAction = await currentAction.innerText();
+    if ((await lunch.getAttribute("aria-pressed")) !== "true") await lunch.click();
+    await expect(lunch).toHaveAttribute("aria-pressed", "true");
+    const lunchStart = timeline.getByText("Lunch start", { exact: true });
+    await expect(lunchStart).toBeVisible();
+    await expect(lunchStart.locator("xpath=..")).toContainText(/6:00 AM|06:00/);
+    await expect(currentAction).toHaveText(initialAction);
     await expect(flow).not.toContainText(new RegExp(fx.retiredCycleLabel, "i"));
 
     const next = flow.getByTestId("employee-runtime-next");
@@ -517,7 +528,7 @@ test("publish draft @ci-gate: manager publishes draft Closeout via UI; retired l
     await loginPassword(page, fx.managerEmail);
     await page.goto(fx.builderCyclesPath, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("heading", { name: "Operating Rhythm" })).toBeVisible({ timeout: 20_000 });
-    await page.getByRole("button", { name: fx.draftCycleLabel }).click();
+    await page.getByRole("button", { name: `Select ${fx.draftCycleLabel}` }).click();
     await expect(page.getByText(new RegExp(fx.draftCycleLabel, "i")).first()).toBeVisible();
     const publish = page.getByTestId("make-operating-rhythm-live");
     await expect(publish).toBeVisible();

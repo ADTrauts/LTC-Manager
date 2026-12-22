@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  assignOverlapSlots,
+  laneTrackAt,
+  occupiedChildTracks,
   localFromMinutes,
   minutesFromLocal,
   movePeriodMinutes,
+  overnightFromPlacedMinutes,
+  periodCrossesMidnight,
   placeOperatingDay,
+  planDayLanes,
+  resizePeriodMinutes,
   weekdayFromServiceDateKey,
   type DayColumnInput,
 } from "./day-column-layout";
+import { buildCafeteriaDefaultCyclePlans } from "./cafeteria-starter";
 
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 
@@ -121,4 +129,127 @@ test("movePeriodMinutes does not wrap a root period into the previous evening", 
   const moved = movePeriodMinutes({ start: 330, end: 600, delta: -400 });
   assert.equal(moved.start, 0);
   assert.equal(moved.end, 270);
+});
+
+test("resizePeriodMinutes keeps a short child inside a parent shorter than 15 minutes", () => {
+  const resized = resizePeriodMinutes({
+    start: 660,
+    end: 667,
+    edge: "end",
+    minute: 672,
+    parentStart: 660,
+    parentEnd: 670,
+  });
+  assert.equal(resized.start, 660);
+  assert.ok(resized.end <= 670);
+});
+
+test("assignOverlapSlots gives chained overlaps distinct slots while they share time", () => {
+  const slots = assignOverlapSlots([
+    { id: "a", startMinute: 600, endMinute: 660 },
+    { id: "b", startMinute: 630, endMinute: 750 },
+    { id: "c", startMinute: 720, endMinute: 780 },
+  ]);
+  assert.notEqual(slots.get("a")?.slot, slots.get("b")?.slot);
+  assert.notEqual(slots.get("b")?.slot, slots.get("c")?.slot);
+});
+
+test("overnightFromPlacedMinutes keeps a lengthened full-day interval overnight", () => {
+  assert.equal(overnightFromPlacedMinutes(360, 1805, "06:00", "06:05"), true);
+  assert.equal(overnightFromPlacedMinutes(360, 1440, "06:00", "06:00"), true);
+  assert.equal(overnightFromPlacedMinutes(1320, 1380, "22:00", "23:00"), false);
+});
+
+test("movePeriodMinutes preserves a valid seven-minute duration", () => {
+  const moved = movePeriodMinutes({
+    start: 663,
+    end: 670,
+    delta: 5,
+    parentStart: 600,
+    parentEnd: 720,
+  });
+  assert.equal(moved.start, 670);
+  assert.equal(moved.end, 677);
+  assert.equal(moved.end - moved.start, 7);
+});
+
+test("child lanes omit unused tracks and keep the original Cycle lane identity", () => {
+  const owners = [0, 1, 2].map((lane) => ({ lane, laneCount: 3 }));
+  const base = planDayLanes(owners, [], new Map());
+  const single = occupiedChildTracks(base, [{ lane: 1 }, { lane: 1 }]);
+  assert.equal(single.tracks.length, 1);
+  assert.equal(laneTrackAt(single, 1).left, 0);
+  assert.equal(single.width, base.tracks[1]!.width);
+  const two = occupiedChildTracks(base, [{ lane: 2 }, { lane: 0 }]);
+  assert.deepEqual(two.tracks.map((track) => track.lane), [0, 2]);
+  const last = laneTrackAt(two, 2);
+  assert.equal(last.lane, 2);
+  assert.ok(last.left > two.tracks[0]!.width);
+  assert.equal(last.left + last.width, two.width);
+  assert.ok(two.width < base.width);
+  assert.ok(occupiedChildTracks(base, []).width > 0);
+  const plain = planDayLanes([{ lane: 0, laneCount: 1 }], [], new Map());
+  assert.equal(occupiedChildTracks(plain, []), plain);
+});
+
+test("planDayLanes sizes overlapping owner tracks from simultaneous content", () => {
+  const plan = planDayLanes(
+    [
+      { lane: 0, laneCount: 3 },
+      { lane: 1, laneCount: 3 },
+      { lane: 2, laneCount: 3 },
+    ],
+    [
+      { id: "prep", lane: 1 },
+      { id: "service", lane: 1 },
+    ],
+    new Map([
+      ["prep", { slot: 0, slotCount: 1 }],
+      ["service", { slot: 0, slotCount: 1 }],
+    ]),
+  );
+  assert.equal(plan.overlapping, true);
+  assert.equal(plan.tracks.length, 3);
+  assert.ok(plan.tracks[2]!.left > plan.tracks[1]!.left);
+  assert.ok(plan.tracks[1]!.left + plan.tracks[1]!.width <= plan.tracks[2]!.left);
+  assert.ok(plan.width >= plan.tracks[2]!.left + plan.tracks[2]!.width);
+  const split = planDayLanes(
+    [{ lane: 0, laneCount: 2 }],
+    [
+      { id: "a", lane: 0 },
+      { id: "b", lane: 0 },
+    ],
+    new Map([
+      ["a", { slot: 0, slotCount: 2 }],
+      ["b", { slot: 1, slotCount: 2 }],
+    ]),
+  );
+  assert.equal(split.tracks[0]!.phaseSlots, 2);
+  assert.ok(split.tracks[0]!.width >= 440);
+});
+
+test("placeOperatingDay keeps a Tuesday-only Closing phase after midnight", () => {
+  const night = buildCafeteriaDefaultCyclePlans()
+    .filter((plan) => plan.stableKey === "weekday_overnight" || plan.parentStableKey === "weekday_overnight")
+    .map((plan) => ({
+      id: plan.stableKey,
+      parentId: plan.parentStableKey,
+      kind: (plan.parentStableKey ? "phase" : "cycle") as "cycle" | "phase",
+      label: plan.label,
+      startLocal: plan.startLocal ?? "",
+      endLocal: plan.endLocal,
+      overnight: plan.overnight,
+      days: plan.applicableDaysOfWeek,
+      editable: true,
+      attention: false,
+    }));
+  const layout = placeOperatingDay(night, 1);
+  assert.ok(layout);
+  const closing = layout.segments.find((segment) => segment.id === "weekday_overnight_closing");
+  assert.ok(closing);
+  assert.equal(closing.startMinute, 1770);
+  assert.equal(closing.endMinute, 1800);
+  assert.equal(closing.overnight, false);
+  assert.equal(periodCrossesMidnight("05:30", "06:00"), false);
+  assert.equal(periodCrossesMidnight("22:30", "05:30"), true);
 });

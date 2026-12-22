@@ -22,6 +22,7 @@ import {
   type CycleUserScope,
   type StandardRoomTypeOption,
 } from "@/lib/operational-cycles/cycle-scope";
+import { overnightFromWindow } from "@/lib/operational-cycles/operating-rhythm-draft";
 
 const inputClass =
   "mt-1 w-full rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm";
@@ -380,8 +381,15 @@ export function CycleEditorFields({
   const [unitIds, setUnitIds] = useState<string[]>(defaults.unitIds ?? []);
   const [spaceIds, setSpaceIds] = useState<string[]>(defaults.spaceIds ?? []);
   const [cycleType, setCycleType] = useState(defaults.cycleType ?? "SERVICE");
+  const [startLocal, setStartLocal] = useState(normalizeTimeInput(defaults.startLocal));
+  const [endLocal, setEndLocal] = useState(normalizeTimeInput(defaults.endLocal));
+  const overnight = overnightFromWindow(startLocal, endLocal, {
+    startLocal: normalizeTimeInput(defaults.startLocal),
+    endLocal: normalizeTimeInput(defaults.endLocal),
+    overnight: defaults.overnight === true,
+  });
   const [mealType, setMealType] = useState(
-    defaults.mealType ?? (showMeal && !inheritedMealType ? "BREAKFAST" : defaults.mealType ?? ""),
+    defaults.mealType ?? (compactCreate || inheritedMealType || !showMeal ? "" : "BREAKFAST"),
   );
   const [milestones, setMilestones] = useState<string[]>(
     defaults.expectedMilestones ?? [],
@@ -447,6 +455,13 @@ export function CycleEditorFields({
         name="locationInheritFromParent"
         value={locationInheritFromParent ? "true" : "false"}
       />
+      {compactCreate ? (
+        <>
+          <input type="hidden" name="description" value={defaults.description ?? ""} />
+          <input type="hidden" name="effectiveTo" value={defaults.effectiveTo ?? ""} />
+          <input type="hidden" name="overnight" value={overnight ? "true" : "false"} />
+        </>
+      ) : null}
       <div className="space-y-3">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
           {nodeKind === "KEY_TIME" ? "Key Point" : isNested ? "Phase" : "Operational Cycle"} basics
@@ -480,6 +495,8 @@ export function CycleEditorFields({
                 cycle.
               </p>
             </div>
+          ) : defaults.parentStableKey && parentOptions.length === 0 ? (
+            <input type="hidden" name="parentStableKey" value={parentStableKey} />
           ) : parentOptions.length > 0 || defaults.parentStableKey || requireParent ? (
             <label className="block text-xs font-medium text-zinc-700 sm:col-span-2">
               Part of
@@ -524,7 +541,8 @@ export function CycleEditorFields({
                   name="startLocal"
                   required
                   type="time"
-                  defaultValue={normalizeTimeInput(defaults.startLocal)}
+                  value={startLocal}
+                  onChange={(event) => setStartLocal(event.target.value)}
                   className={inputClass}
                 />
               </label>
@@ -534,10 +552,14 @@ export function CycleEditorFields({
                   name="endLocal"
                   required
                   type="time"
-                  defaultValue={normalizeTimeInput(defaults.endLocal)}
+                  value={endLocal}
+                  onChange={(event) => setEndLocal(event.target.value)}
                   className={inputClass}
                 />
               </label>
+              {overnight ? (
+                <p className="text-xs text-zinc-600 sm:col-span-2">Ends next day</p>
+              ) : null}
             </>
           ) : (
             <>

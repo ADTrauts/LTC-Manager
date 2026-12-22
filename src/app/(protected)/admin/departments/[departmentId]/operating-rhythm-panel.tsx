@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { DepartmentAdminActionForm } from "@/app/(protected)/admin/departments/[departmentId]/action-form";
 import { CycleEditorFields } from "@/app/(protected)/admin/departments/[departmentId]/cycles-builder-controls";
@@ -21,6 +21,16 @@ import type { ResolvedCycleStarter } from "@/lib/department-products/cycle-start
 import type { CycleBuilderCatalog } from "@/lib/operational-cycles/load-cycle-builder";
 import { formatCycleClock } from "@/lib/operational-cycles/cycle-display";
 import type { DayColumnInput, PlacedDaySegment } from "@/lib/operational-cycles/day-column-layout";
+import {
+  appendKeyPointDraftFields,
+  appendPeriodDraftFields,
+  findKeyPointChild,
+  findKeyTimeGroup,
+  keyPointColumnId,
+  replaceKeyTimeGroupDue,
+  resolveRhythmSelection,
+  rootColumnId,
+} from "@/lib/operational-cycles/operating-rhythm-draft";
 
 type Props = {
   departmentId: string;
@@ -52,21 +62,63 @@ export function OperatingRhythmPanel({
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingKeyPointId, setEditingKeyPointId] = useState<string | null>(null);
-  const draftCount = roots.filter((root) => root.draftCycleId).length;
+  const [selectionFallback, setSelectionFallback] = useState<{
+    cycleId: string;
+    spaceIds: string[];
+    dueLocal?: string;
+  } | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastFocusId = useRef<string | null>(null);
+  const draftCount = roots.reduce(
+    (count, root) =>
+      count + (root.draftCycleId ? 1 : 0) + root.children.filter((child) => child.status === "DRAFT").length,
+    0,
+  );
   const showStarter = Boolean(canManage && starter && starterWouldCreate > 0);
-  const inputs = dayInputs(roots, canManage);
+  const inputs = dayInputs(roots, canManage, catalog);
+  const resolvedSelectedId = resolveRhythmSelection(roots, selectedId, selectionFallback);
   const selectedRoot =
-    roots.find((root) => rootColumnId(root) === selectedId) ??
+    roots.find((root) => rootColumnId(root) === resolvedSelectedId) ??
     roots.find((root) =>
       root.children.some(
-        (child) => child.cycleId === selectedId || selectedId?.startsWith(`${child.cycleId}:`),
+        (child) => child.cycleId === resolvedSelectedId || resolvedSelectedId?.startsWith(`${child.cycleId}:`),
       ),
     ) ??
     null;
   const selectedChild =
     selectedRoot?.children.find(
-      (child) => child.cycleId === selectedId || selectedId?.startsWith(`${child.cycleId}:`),
+      (child) => child.cycleId === resolvedSelectedId || resolvedSelectedId?.startsWith(`${child.cycleId}:`),
     ) ?? null;
+  const selectedGroup =
+    selectedChild && resolvedSelectedId
+      ? findKeyTimeGroup(selectedChild, resolvedSelectedId)
+      : null;
+
+  useEffect(() => {
+    if (!resolvedSelectedId) {
+      if (lastFocusId.current) {
+        document.querySelector<HTMLElement>(`[data-item="${lastFocusId.current}"] .od-hit`)?.focus();
+        lastFocusId.current = null;
+      }
+      return;
+    }
+    lastFocusId.current = resolvedSelectedId;
+    editorRef.current?.scrollIntoView({ block: "nearest" });
+    const firstField = editorRef.current?.querySelector<HTMLElement>("input,select,textarea,button");
+    firstField?.focus();
+  }, [resolvedSelectedId]);
+
+  function selectItem(id: string) {
+    setSelectedId(id);
+    const child = findKeyPointChild(roots, id);
+    const group = child ? findKeyTimeGroup(child, id) : null;
+    setSelectionFallback(
+      child && group
+        ? { cycleId: child.cycleId, spaceIds: [...group.group.spaceIds], dueLocal: group.group.dueLocal }
+        : null,
+    );
+    if (child) setEditingKeyPointId(child.cycleId);
+  }
 
   async function commitTime(
     segment: PlacedDaySegment,
@@ -78,7 +130,7 @@ export function OperatingRhythmPanel({
     if (segment.kind === "cycle") {
       const root = roots.find((item) => rootColumnId(item) === segment.id);
       if (!root?.draftCycleId) return { ok: false, message: "This period is live. Create a draft before moving it." };
-      fillPeriodForm(form, {
+      appendPeriodDraftFields(form, {
         cycleId: root.draftCycleId,
         label: root.label,
         description: root.draftDescription,
@@ -92,9 +144,13 @@ export function OperatingRhythmPanel({
         locationMode: root.draftLocationMode,
         unitIds: root.draftUnitIds,
         spaceIds: root.draftSpaceIds,
-        overnight: draggedPastMidnight(segment),
         inherit: false,
         mealType: root.mealType,
+        overnight:
+          segment.endMinute != null
+            ? segment.endMinute - segment.startMinute >= 24 * 60 ||
+              Boolean(endLocal && startLocal && (endLocal === startLocal || endLocal < startLocal))
+            : root.draftOvernight,
         expectedMilestones: root.draftExpectedMilestones,
         milestoneTimes: root.draftMilestoneTimes,
       });
@@ -103,7 +159,7 @@ export function OperatingRhythmPanel({
       if (!child || child.status !== "DRAFT") {
         return { ok: false, message: "This phase is live. Create a draft before moving it." };
       }
-      fillPeriodForm(form, {
+      appendPeriodDraftFields(form, {
         cycleId: child.cycleId,
         label: child.label,
         description: child.description,
@@ -117,42 +173,40 @@ export function OperatingRhythmPanel({
         locationMode: child.locationMode,
         unitIds: child.unitIds,
         spaceIds: child.spaceIds,
-        overnight: draggedPastMidnight(segment),
         inherit: child.locationInheritFromParent,
         mealType: child.mealType,
+        overnight:
+          segment.endMinute != null
+            ? segment.endMinute - segment.startMinute >= 24 * 60 ||
+              Boolean(endLocal && startLocal && (endLocal === startLocal || endLocal < startLocal))
+            : child.overnight,
         expectedMilestones: child.expectedMilestones,
         milestoneTimes: child.milestoneTimes,
       });
     } else {
-      const child = roots
-        .flatMap((root) => root.children)
-        .find((item) => segment.id.startsWith(`${item.cycleId}:`));
-      if (!child || child.status !== "DRAFT" || segment.groupIndex == null) {
+      const child = findKeyPointChild(roots, segment.id);
+      const match = child ? findKeyTimeGroup(child, segment.id, segment.groupIndex) : null;
+      if (!child || child.status !== "DRAFT" || !match) {
         return { ok: false, message: "This key point is live. Create a draft before moving it." };
       }
-      const groups = child.keyTimeGroups.map((group, index) =>
-        index === segment.groupIndex ? { ...group, dueLocal: startLocal } : group,
-      );
-      form.set("cycleId", child.cycleId);
-      form.set("label", child.label);
-      form.set("description", child.description ?? "");
-      form.set("cycleType", child.cycleType);
-      form.set("nodeKind", "KEY_TIME");
-      form.set("applicableDaysOfWeek", child.applicableDaysOfWeek.join(","));
-      form.set("effectiveFrom", child.effectiveFrom ?? nextDayKey);
-      form.set("effectiveTo", child.effectiveTo ?? "");
-      form.set("parentStableKey", child.parentStableKey ?? "");
-      form.set("locationMode", "EXPLICIT_UNITS");
-      form.set("locationInheritFromParent", child.locationInheritFromParent ? "true" : "false");
-      form.set("overnight", "false");
-      form.set("keyTimeGroups", JSON.stringify(groups));
+      const groups = replaceKeyTimeGroupDue(child.keyTimeGroups, { id: match.group.id, index: match.index }, startLocal);
+      appendKeyPointDraftFields(form, child, groups, nextDayKey);
     }
-    const result = await updateCycleDraftAction(form);
-    if (result.ok) router.refresh();
-    return {
-      ok: result.ok,
-      message: result.ok ? (result.message ?? "Draft times saved.") : result.message,
-    };
+    try {
+      const result = await updateCycleDraftAction(form);
+      if (result.ok) router.refresh();
+      return {
+        ok: result.ok,
+        message: result.ok
+          ? "Draft times saved. Run is unchanged until you make the operating rhythm live."
+          : [result.message, ...(result.errors ?? [])].filter(Boolean).join(" "),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : "The draft times could not be saved.",
+      };
+    }
   }
 
   return (
@@ -210,24 +264,58 @@ export function OperatingRhythmPanel({
         <OperatingDayColumn
           inputs={inputs}
           todayKey={todayKey}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
+          selectedId={resolvedSelectedId}
+          onSelect={selectItem}
           onCommit={commitTime}
+          onWeekdayChange={() => {
+            setSelectedId(null);
+            setSelectionFallback(null);
+            setEditingKeyPointId(null);
+          }}
         />
       ) : null}
 
       {selectedRoot ? (
-        <div className="rounded-md border border-zinc-200 px-3 py-2.5">
-          <p className="text-sm font-semibold text-zinc-900">
-            {selectedChild ? `${selectedRoot.label} → ${selectedChild.label}` : selectedRoot.label}
-          </p>
+        <div ref={editorRef} className="rounded-md border border-zinc-200 px-3 py-2.5" data-testid="operating-rhythm-editor">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-sm font-semibold text-zinc-900">
+              {selectedChild ? `${selectedRoot.label} → ${selectedChild.label}` : selectedRoot.label}
+              {selectedGroup ? ` · ${formatCycleClock(selectedGroup.group.dueLocal)}` : ""}
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              onClick={() => {
+                setSelectedId(null);
+                setSelectionFallback(null);
+                setEditingKeyPointId(null);
+              }}
+            >
+              Close
+            </Button>
+          </div>
           {selectedRoot.liveWindow ? (
             <p className="text-xs text-zinc-600" data-testid="rhythm-live">
               Live {selectedRoot.liveWindow}
             </p>
+          ) : selectedRoot.draftCycleId ? (
+            <p className="text-xs text-zinc-500">Draft — not used in Run</p>
+          ) : selectedRoot.scheduledEffectiveFrom ? (
+            <p className="text-xs text-zinc-500">Scheduled — not used in Run yet</p>
           ) : (
             <p className="text-xs text-zinc-500">Draft — not used in Run</p>
           )}
+          {selectedChild ? (
+            <p className="text-xs text-zinc-600">
+              {selectedChild.status === "DRAFT"
+                ? "Draft — not used in Run"
+                : selectedChild.effectiveFrom && selectedChild.effectiveFrom > todayKey
+                  ? "Scheduled"
+                  : "Live"}
+              {selectedChild.window ? ` · ${selectedChild.window}` : ""}
+            </p>
+          ) : null}
           {selectedRoot.draftWindow && selectedRoot.liveWindow ? (
             <p className="text-xs text-amber-800" data-testid="rhythm-draft-changes">
               Draft changes {selectedRoot.draftWindow}
@@ -236,8 +324,9 @@ export function OperatingRhythmPanel({
           {selectedRoot.scheduledEffectiveFrom ? (
             <p className="text-xs text-zinc-500">Scheduled for {selectedRoot.scheduledEffectiveFrom}</p>
           ) : null}
-          {selectedId === rootColumnId(selectedRoot) && selectedRoot.draftCycleId ? (
+          {resolvedSelectedId === rootColumnId(selectedRoot) && selectedRoot.draftCycleId && canManage ? (
             <DepartmentAdminActionForm
+              key={`root-form-${draftRevision(selectedRoot)}`}
               action={updateCycleDraftAction}
               className="mt-3 space-y-3 border-t border-zinc-100 pt-3"
               onSuccess={() => router.refresh()}
@@ -245,6 +334,7 @@ export function OperatingRhythmPanel({
               <input type="hidden" name="departmentId" value={departmentId} />
               <input type="hidden" name="cycleId" value={selectedRoot.draftCycleId} />
               <CycleEditorFields
+                key={`root-fields-${draftRevision(selectedRoot)}`}
                 idPrefix={`rhythm-edit-${selectedRoot.stableKey}`}
                 showMeal={showMeal}
                 compactCreate
@@ -267,6 +357,8 @@ export function OperatingRhythmPanel({
                   spaceIds: selectedRoot.draftSpaceIds,
                   parentStableKey: null,
                   mealType: showMeal ? selectedRoot.mealType : null,
+                  expectedMilestones: selectedRoot.draftExpectedMilestones,
+                  milestoneTimes: selectedRoot.draftMilestoneTimes,
                 }}
               />
               <Button type="submit" size="compact">
@@ -274,9 +366,62 @@ export function OperatingRhythmPanel({
               </Button>
             </DepartmentAdminActionForm>
           ) : null}
+          {selectedChild &&
+          selectedChild.nodeKind === "PERIOD" &&
+          canManage &&
+          selectedChild.status === "DRAFT" &&
+          resolvedSelectedId === selectedChild.cycleId ? (
+            <DepartmentAdminActionForm
+              key={`phase-form-${childRevision(selectedChild)}`}
+              action={updateCycleDraftAction}
+              className="mt-3 space-y-3 border-t border-zinc-100 pt-3"
+              onSuccess={() => router.refresh()}
+            >
+              <input type="hidden" name="departmentId" value={departmentId} />
+              <input type="hidden" name="cycleId" value={selectedChild.cycleId} />
+              <CycleEditorFields
+                key={`phase-fields-${childRevision(selectedChild)}`}
+                idPrefix={`rhythm-edit-${selectedChild.stableKey}`}
+                showMeal={showMeal}
+                compactCreate
+                catalog={{
+                  locations: catalog.locations,
+                  roomTypes: catalog.roomTypes,
+                }}
+                parentOptions={roots.map((root) => ({
+                  stableKey: root.stableKey,
+                  label: root.label,
+                  displayPath: root.label,
+                }))}
+                defaults={{
+                  label: selectedChild.label,
+                  startLocal: selectedChild.startLocal,
+                  endLocal: selectedChild.endLocal,
+                  applicableDaysOfWeek: selectedChild.applicableDaysOfWeek,
+                  effectiveFrom: selectedChild.effectiveFrom ?? nextDayKey,
+                  effectiveTo: selectedChild.effectiveTo,
+                  description: selectedChild.description,
+                  overnight: selectedChild.overnight,
+                  cycleType: selectedChild.cycleType,
+                  locationMode: selectedChild.locationMode,
+                  unitIds: selectedChild.unitIds,
+                  spaceIds: selectedChild.spaceIds,
+                  parentStableKey: selectedChild.parentStableKey,
+                  locationInheritFromParent: selectedChild.locationInheritFromParent,
+                  mealType: showMeal ? selectedChild.mealType : null,
+                  expectedMilestones: selectedChild.expectedMilestones,
+                  milestoneTimes: selectedChild.milestoneTimes,
+                }}
+              />
+              <Button type="submit" size="compact">
+                Save phase
+              </Button>
+            </DepartmentAdminActionForm>
+          ) : null}
           {selectedChild && selectedChild.nodeKind === "KEY_TIME" ? (
             <div className="mt-3" data-testid="operating-rhythm-key-point">
               <KeyPointLocations
+                key={`key-point-${selectedChild.cycleId}-${selectedGroup?.group.id ?? selectedGroup?.index ?? "none"}-${selectedGroup?.group.dueLocal ?? ""}`}
                 rootLabel={selectedRoot.label}
                 child={selectedChild}
                 departmentId={departmentId}
@@ -303,6 +448,7 @@ export function OperatingRhythmPanel({
           selectedChild.cycleType === "SERVICE" &&
           !selectedChild.mealType ? (
             <ServicePhaseMeal
+              key={`meal-${childRevision(selectedChild)}`}
               child={selectedChild}
               departmentId={departmentId}
               suggestedMeal={selectedRoot.mealType}
@@ -338,11 +484,62 @@ export function OperatingRhythmPanel({
   );
 }
 
-function rootColumnId(root: OperatingRhythmRootView): string {
-  return root.draftCycleId ?? `live:${root.stableKey}`;
+function draftRevision(root: OperatingRhythmRootView): string {
+  return JSON.stringify({
+    id: root.draftCycleId,
+    label: root.label,
+    type: root.draftCycleType,
+    effectiveFrom: root.draftEffectiveFrom,
+    start: root.draftStartLocal,
+    end: root.draftEndLocal,
+    days: root.draftDays,
+    spaces: root.draftSpaceIds,
+    units: root.draftUnitIds,
+    meal: root.mealType,
+    milestones: root.draftExpectedMilestones,
+    times: root.draftMilestoneTimes,
+    description: root.draftDescription,
+    overnight: root.draftOvernight,
+    locationMode: root.draftLocationMode,
+    effectiveTo: root.draftEffectiveTo,
+  });
 }
 
-function dayInputs(roots: readonly OperatingRhythmRootView[], canManage: boolean): DayColumnInput[] {
+function childRevision(child: OperatingRhythmChildView): string {
+  return JSON.stringify({
+    id: child.cycleId,
+    label: child.label,
+    parentStableKey: child.parentStableKey,
+    inherit: child.locationInheritFromParent,
+    locationMode: child.locationMode,
+    effectiveFrom: child.effectiveFrom,
+    effectiveTo: child.effectiveTo,
+    start: child.startLocal,
+    end: child.endLocal,
+    days: child.applicableDaysOfWeek,
+    spaces: child.spaceIds,
+    units: child.unitIds,
+    meal: child.mealType,
+    milestones: child.expectedMilestones,
+    times: child.milestoneTimes,
+    description: child.description,
+    overnight: child.overnight,
+    type: child.cycleType,
+    groups: child.keyTimeGroups,
+  });
+}
+
+function roomNames(catalog: CycleBuilderCatalog, spaceIds: readonly string[]): string {
+  return spaceIds
+    .map((spaceId) => catalog.locations.find((location) => location.id === spaceId)?.name ?? "Saved location")
+    .join(", ");
+}
+
+function dayInputs(
+  roots: readonly OperatingRhythmRootView[],
+  canManage: boolean,
+  catalog: CycleBuilderCatalog,
+): DayColumnInput[] {
   const inputs: DayColumnInput[] = [];
   for (const root of roots) {
     if (!root.windowStartLocal || !root.windowEndLocal) continue;
@@ -358,6 +555,7 @@ function dayInputs(roots: readonly OperatingRhythmRootView[], canManage: boolean
       days: root.daysOfWeek,
       editable: Boolean(canManage && root.draftCycleId),
       attention: false,
+      mealType: root.mealType,
     });
     for (const child of root.children) {
       if (child.nodeKind === "PERIOD" && child.startLocal && child.endLocal) {
@@ -372,13 +570,23 @@ function dayInputs(roots: readonly OperatingRhythmRootView[], canManage: boolean
           days: child.applicableDaysOfWeek,
           editable: canManage && child.status === "DRAFT",
           attention: false,
+          mealType: child.mealType ?? root.mealType,
         });
       }
       if (child.nodeKind === "KEY_TIME") {
         child.keyTimeGroups.forEach((group, index) => {
           if (!group.dueLocal) return;
+          const sameTime = child.keyTimeGroups.filter((other) => other.dueLocal === group.dueLocal);
+          const rooms =
+            child.keyPointGrain === "LOCATION"
+              ? group.spaceIds.length === 0
+                ? "No locations yet"
+                : sameTime.length > 1
+                  ? roomNames(catalog, group.spaceIds)
+                  : `${group.spaceIds.length} location${group.spaceIds.length === 1 ? "" : "s"}`
+              : null;
           inputs.push({
-            id: `${child.cycleId}:${index}`,
+            id: keyPointColumnId(child, group, index),
             parentId: id,
             kind: "keypoint",
             label: child.label,
@@ -389,6 +597,8 @@ function dayInputs(roots: readonly OperatingRhythmRootView[], canManage: boolean
             editable: canManage && child.status === "DRAFT",
             attention: child.keyPointGrain === "LOCATION" && group.spaceIds.length === 0,
             groupIndex: index,
+            mealType: child.mealType ?? root.mealType,
+            detail: rooms,
           });
         });
       }
@@ -397,72 +607,8 @@ function dayInputs(roots: readonly OperatingRhythmRootView[], canManage: boolean
   return inputs;
 }
 
-function fillPeriodForm(
-  form: FormData,
-  input: {
-    cycleId: string;
-    label: string;
-    description: string | null;
-    cycleType: string;
-    startLocal: string;
-    endLocal: string;
-    days: readonly number[];
-    effectiveFrom: string;
-    effectiveTo: string | null;
-    parentStableKey: string | null;
-    locationMode: string;
-    unitIds: readonly string[];
-    spaceIds: readonly string[];
-    overnight: boolean;
-    inherit: boolean;
-    mealType: string | null;
-    expectedMilestones: readonly string[];
-    milestoneTimes: ReadonlyArray<{ unitId: string; configuredTime: string }>;
-  },
-) {
-  form.set("cycleId", input.cycleId);
-  form.set("label", input.label);
-  form.set("description", input.description ?? "");
-  form.set("cycleType", input.cycleType);
-  form.set("nodeKind", "PERIOD");
-  form.set("startLocal", input.startLocal);
-  form.set("endLocal", input.endLocal);
-  form.set("applicableDaysOfWeek", input.days.join(","));
-  form.set("effectiveFrom", input.effectiveFrom);
-  form.set("effectiveTo", input.effectiveTo ?? "");
-  form.set("parentStableKey", input.parentStableKey ?? "");
-  form.set("locationMode", input.locationMode);
-  form.set("unitIds", input.unitIds.join(","));
-  form.set("spaceIds", input.spaceIds.join(","));
-  form.set("overnight", String(input.overnight));
-  form.set("locationInheritFromParent", input.inherit ? "true" : "false");
-  form.set("expectedMilestones", input.expectedMilestones.join(","));
-  form.set(
-    "serviceStartTimes",
-    JSON.stringify(
-      input.milestoneTimes.map((time) => ({
-        unitId: time.unitId,
-        configuredTime: time.configuredTime,
-      })),
-    ),
-  );
-  if (input.mealType) form.set("mealType", input.mealType);
-}
-
-function draggedPastMidnight(segment: PlacedDaySegment): boolean {
-  if (segment.endMinute == null) return false;
-  return segment.endMinute >= 24 * 60;
-}
-
 function locationName(catalog: CycleBuilderCatalog, spaceId: string): string {
   return catalog.locations.find((location) => location.id === spaceId)?.name ?? "Saved location";
-}
-
-function mealLabel(mealType: string): string {
-  if (mealType === "BREAKFAST") return "Breakfast";
-  if (mealType === "LUNCH") return "Lunch";
-  if (mealType === "DINNER") return "Dinner";
-  return mealType;
 }
 
 function ServicePhaseMeal({
@@ -502,6 +648,18 @@ function ServicePhaseMeal({
         type="hidden"
         name="locationInheritFromParent"
         value={child.locationInheritFromParent ? "true" : "false"}
+      />
+      <input type="hidden" name="expectedMilestones" value={child.expectedMilestones.join(",")} />
+      <input
+        type="hidden"
+        name="serviceStartTimes"
+        value={JSON.stringify(
+          child.milestoneTimes.map((time) => ({
+            unitId: time.unitId,
+            milestone: time.milestone,
+            configuredTime: time.configuredTime,
+          })),
+        )}
       />
       <label className="block text-xs font-medium text-zinc-700">
         Meal
@@ -551,7 +709,13 @@ function KeyPointLocations({
   onToggle: () => void;
   onSaved: () => void;
 }) {
+  const groupSignature = JSON.stringify(child.keyTimeGroups);
   const [groups, setGroups] = useState(child.keyTimeGroups);
+  const [seenSignature, setSeenSignature] = useState(groupSignature);
+  if (seenSignature !== groupSignature) {
+    setSeenSignature(groupSignature);
+    setGroups(child.keyTimeGroups);
+  }
   const editable = canManage && child.status === "DRAFT";
   const shown = open ? groups : child.keyTimeGroups;
   const locationScoped = child.keyPointGrain === "LOCATION";
@@ -619,8 +783,19 @@ function KeyPointLocations({
             value={child.applicableDaysOfWeek.join(",")}
           />
           <input type="hidden" name="effectiveFrom" value={child.effectiveFrom ?? nextDayKey} />
+          <input type="hidden" name="effectiveTo" value={child.effectiveTo ?? ""} />
           <input type="hidden" name="parentStableKey" value={child.parentStableKey ?? ""} />
-          <input type="hidden" name="locationMode" value="EXPLICIT_UNITS" />
+          <input type="hidden" name="locationMode" value={child.locationMode} />
+          <input type="hidden" name="unitIds" value={child.unitIds.join(",")} />
+          <input type="hidden" name="spaceIds" value={child.spaceIds.join(",")} />
+          <input type="hidden" name="overnight" value={child.overnight ? "true" : "false"} />
+          <input
+            type="hidden"
+            name="locationInheritFromParent"
+            value={child.locationInheritFromParent ? "true" : "false"}
+          />
+          <input type="hidden" name="expectedMilestones" value={child.expectedMilestones.join(",")} />
+          {child.mealType ? <input type="hidden" name="mealType" value={child.mealType} /> : <input type="hidden" name="mealType" value="" />}
           <KeyTimeGroupsEditor
             locations={catalog.locations}
             groups={groups}

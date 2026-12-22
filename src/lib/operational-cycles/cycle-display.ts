@@ -18,9 +18,14 @@ export function formatCycleClock(localHhMm: string): string {
   return `${hour12}:${minutes} ${period}`;
 }
 
-export function formatCycleWindow(startLocal: string | null, endLocal: string | null): string {
+export function formatCycleWindow(
+  startLocal: string | null,
+  endLocal: string | null,
+  overnight = false,
+): string {
   if (!startLocal?.trim() || !endLocal?.trim()) return "Key Point";
-  return `${formatCycleClock(startLocal)}–${formatCycleClock(endLocal)}`;
+  const window = `${formatCycleClock(startLocal)}–${formatCycleClock(endLocal)}`;
+  return overnight ? `${window} next day` : window;
 }
 
 export function formatMealLabel(mealType: string | null | undefined): string | null {

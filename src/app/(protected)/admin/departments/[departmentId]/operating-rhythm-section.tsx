@@ -43,7 +43,9 @@ export async function OperatingRhythmSection({
         milestoneTimes: { select: { unitId: true, milestone: true, configuredTime: true } },
         keyTimeGroups: {
           select: {
+            id: true,
             dueLocal: true,
+            displaySequence: true,
             rooms: { select: { spaceId: true } },
           },
           orderBy: { displaySequence: "asc" },
