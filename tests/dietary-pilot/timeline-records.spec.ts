@@ -149,7 +149,7 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     const next = staff.page.getByTestId("employee-runtime-next");
 
     if (!saved) {
-      await expect(next.locator("p").first()).toHaveText("Food Temperature", { timeout: 30_000 });
+      await expect(next.getByRole("heading").first()).toHaveText("Food Temperature", { timeout: 30_000 });
       const start = next.getByRole("link", { name: "Start" });
       const startHref = await start.getAttribute("href");
       expect(startHref).toContain("/staffing/logs/open");
@@ -184,13 +184,18 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
         description: `reused record ${saved.id} status ${saved.status}; the form was not submitted again`,
       });
     }
-    await expect(next.locator("p").first()).toHaveText("Second side");
+    await expect(next.getByRole("heading").first()).toHaveText("Second side");
     const food = staff.page.getByTestId("employee-runtime-evidence-item").filter({ hasText: "Food Temperature" });
-    await expect(food.getByRole("link", { name: "View" })).toHaveAttribute(
-      "href",
-      `/staffing/logs/records/${saved.id}`,
-    );
+    const view = food.getByRole("link", { name: "View" });
+    await expect(view).toHaveAttribute("href", `/staffing/logs/records/${saved.id}`);
     await expect(food.getByRole("link", { name: "Start" })).toHaveCount(0);
+    const countBeforeView = await db.operationalEvidenceRecord.count({ where: savedWhere });
+    await view.click();
+    await expect(staff.page).toHaveURL(new RegExp(`/staffing/logs/records/${saved.id}`));
+    expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(countBeforeView);
+    expect(countBeforeView).toBe(1);
+    await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
+    await expect(next.getByRole("heading").first()).toHaveText("Second side");
 
     if (saved.status === "COMPLETED_WITH_CORRECTIVE_ACTION") {
       await db.operationalEvidenceRecord.update({
@@ -199,13 +204,17 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
       });
       info.annotations.push({
         type: "owner-seed",
-        description: `record ${saved.id} status set to NEEDS_REVIEW after the form save`,
+        description: `record ${saved.id} form status was COMPLETED_WITH_CORRECTIVE_ACTION; NEEDS_REVIEW is owner-seeded, not a second exception save`,
       });
     } else {
       expect(saved.status).toBe("NEEDS_REVIEW");
+      info.annotations.push({
+        type: "seeded-review",
+        description: `record ${saved.id} already NEEDS_REVIEW from a prior owner seed`,
+      });
     }
     await staff.page.reload({ waitUntil: "domcontentloaded" });
-    await expect(next.locator("p").first()).toHaveText("Second side");
+    await expect(next.getByRole("heading").first()).toHaveText("Second side");
     await expect(food.getByRole("link", { name: "View" })).toBeVisible();
     await expect(food.getByRole("link", { name: "Start" })).toHaveCount(0);
     await expect(food).toContainText("Completed with exception");

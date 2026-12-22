@@ -233,7 +233,7 @@ test("a later informational marker stays visible and does not take Second side o
   assert.equal(row.flow.next.label, "Second side");
   assert.equal(row.flow.next.sourceId, "key-point:2026-12-14:exp-side");
   assert.equal(row.view.next?.label, "Second side");
-  assert.equal(row.view.next?.href, "/unit/u?space=s");
+  assert.equal(row.view.next?.href, "#employee-key-time-exp-side");
   assert.equal(row.flow.items.find((item) => item.label === "Service marker")?.acceptsCompletion, false);
 });
 

@@ -22,6 +22,8 @@ import {
   loadEmployeeRuntimeFlow,
   presentEmployeeRuntimeExperience,
 } from "@/lib/employee-runtime-flow";
+import { projectEmployeeJobFlowClock } from "@/lib/employee-runtime-flow/job-flow-clock";
+import { loadPublishedCyclesWithKeyTimesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
 import { resolveSpaceWorkspaceViewer } from "@/lib/unit-workspace/space";
 import { renderServeryActionChrome } from "./servery-action-chrome";
@@ -72,13 +74,48 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
   });
   if (!loaded) return null;
 
-  const view = presentEmployeeRuntimeExperience({
+  let clockUnavailable = false;
+  let clock = null as ReturnType<typeof projectEmployeeJobFlowClock>;
+  const grain = input.spaceId ? "space" : "neighborhood";
+  const viewBase = presentEmployeeRuntimeExperience({
     flow: loaded.flow,
-    grain: input.spaceId ? "space" : "neighborhood",
+    grain,
     landingUnitId: input.unitId,
     spaceId: input.spaceId ?? null,
     timezone: loaded.timezone,
     plantMessages: loaded.plantAttention.map((row) => row.message),
+  });
+  if (viewBase.showExecution && loaded.flow.responsibility.assignedSpaceIds.length > 0) {
+    try {
+      clock = projectEmployeeJobFlowClock({
+        cycles: await loadPublishedCyclesWithKeyTimesForDate(
+          input.session.facilityId,
+          department.id,
+          loaded.operationalDateKey,
+        ),
+        states: loaded.states,
+        assignedSpaceIds:
+          input.spaceId && viewBase.spaceAssigned
+            ? [input.spaceId]
+            : loaded.flow.responsibility.assignedSpaceIds,
+        now: loaded.now,
+        facilityTimezone: loaded.timezone,
+        operationalDateKey: loaded.operationalDateKey,
+        departmentId: department.id,
+      });
+    } catch {
+      clockUnavailable = true;
+      clock = null;
+    }
+  }
+  const view = presentEmployeeRuntimeExperience({
+    flow: loaded.flow,
+    grain,
+    landingUnitId: input.unitId,
+    spaceId: input.spaceId ?? null,
+    timezone: loaded.timezone,
+    plantMessages: loaded.plantAttention.map((row) => row.message),
+    clockUnavailable,
   });
 
   const evidenceKey = firstSearchValue(input.query?.evidence);
@@ -118,17 +155,28 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
       key={view.showExecution ? "space-offline" : "space-offline-review"}
       scope={{ facilityId: input.session.facilityId, departmentId: department.id, unitId: input.unitId, spaceId }}
       session={input.session}
-      canPrepare={view.showExecution}
+      canPrepare={Boolean(view.showExecution && loaded.flow.currentAssignment)}
     />);
   }
 
   if (
     view.showExecution &&
+    loaded.flow.currentAssignment &&
     loaded.flow.evidenceMode === "template" &&
     evidenceKey &&
     department
   ) {
-    const requirement = loaded.flow.templateEvidence.find((row) => row.requirementKey === evidenceKey);
+    const assignedSpaceIds = loaded.flow.responsibility.assignedSpaceIds;
+    const assignmentUnitId = loaded.flow.currentAssignment.unitId ?? input.unitId;
+    const requirement = loaded.flow.templateEvidence.find((row) => {
+      if (row.requirementKey !== evidenceKey) return false;
+      if (row.operationalDateKey && row.operationalDateKey !== loaded.operationalDateKey) return false;
+      if (input.spaceId) {
+        return row.spaceId === input.spaceId && assignedSpaceIds.includes(input.spaceId);
+      }
+      if (row.spaceId) return assignedSpaceIds.includes(row.spaceId);
+      return Boolean(row.unitId && row.unitId === assignmentUnitId);
+    });
     if (requirement) {
       extras.push(
         <EvidenceEntryForm
@@ -181,6 +229,7 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
   return (
     <EmployeeRuntimeExperience
       view={view}
+      clock={clock}
       extras={extras.length > 0 ? <div className="space-y-3">{extras}</div> : null}
     />
   );

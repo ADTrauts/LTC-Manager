@@ -98,7 +98,7 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
   const db = new PrismaClient({
     datasources: { db: { url: process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL } },
   });
-  const staff = await openPersistent("timeline-staff");
+  const staff = await openPersistent(`timeline-staff-${Date.now()}`);
   const supervisor = await openPersistent("timeline-supervisor");
   const manager = await openPersistent("timeline-manager");
   try {
@@ -117,29 +117,60 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await loginPassword(staff.page, fx.staffEmail);
 
     const spaceUrl = `/unit/${fx.unitId}?space=${fx.assignedSpaceId}`;
+    let preparations = 0;
+    staff.page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/offline/runtime-bundle" &&
+        request.postDataJSON()?.action === "prepare"
+      ) {
+        preparations += 1;
+      }
+    });
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
     await expect(staff.page.getByTestId("employee-runtime-experience")).toBeVisible({ timeout: 30_000 });
     const next = staff.page.getByTestId("employee-runtime-next");
-    await expect(next.locator("p").first()).toHaveText("Lunch start");
-    const start = next.getByRole("link", { name: "Start" });
-    const startHref = await start.getAttribute("href");
-    expect(startHref, "Employee Next Start link").toBeTruthy();
+    await expect(next.getByRole("heading").first()).toHaveText("Lunch start");
+    const start = next.getByRole("button", { name: /Start|Confirm service start/ });
+    await expect(start).toBeVisible();
+    const controlId = await start.getAttribute("aria-controls");
+    expect(controlId, "Employee Next focuses the Lunch start control").toBeTruthy();
     const here = new URL(staff.page.url());
-    const destination = new URL(startHref!, here);
-    const sameScreen =
-      destination.pathname === here.pathname &&
-      destination.searchParams.get("space") === fx.assignedSpaceId;
-    info.annotations.push({
-      type: "start-destination",
-      description: `${startHref} sameScreen=${sameScreen}`,
+    expect(here.pathname).toBe(`/unit/${fx.unitId}`);
+    expect(here.searchParams.get("space")).toBe(fx.assignedSpaceId);
+    const actualsBefore = await db.operationalCycleKeyPointActual.count({
+      where: { cycleId: fx.lunchStartCycleId, spaceId: fx.assignedSpaceId },
     });
-    expect(destination.pathname).toBe(`/unit/${fx.unitId}`);
-    expect(destination.searchParams.get("space")).toBe(fx.assignedSpaceId);
+    await expect(staff.page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
+    const prepare = staff.page.getByTestId("space-offline-prepare");
+    await expect(prepare, "Lunch certification starts from an unprepared room").toBeVisible({ timeout: 30_000 });
     await start.click();
     await expect(staff.page).toHaveURL(here.href);
-    await expect(next.locator("p").first()).toHaveText("Lunch start");
-
+    await expect(prepare).toBeFocused();
+    await expect(staff.page.locator(`#${controlId}`)).toHaveCount(0);
+    expect(preparations, "Opening Start must not prepare the room").toBe(0);
     await expectCanonicalOfflinePreparation(staff.page);
+    expect(preparations).toBe(1);
+    const preparedId = await staff.page.evaluate(async () => {
+      const store = await import(/* webpackIgnore: true */ String("/space-offline-store.js"));
+      return store.activeId() as string | null;
+    });
+    expect(preparedId, "Expected an active issuance after Save").toBeTruthy();
+    await expect(staff.page.getByTestId("space-offline-status")).toContainText(/Prepared on this tablet/i, { timeout: 30_000 });
+    await expect(staff.page.locator(`#${controlId}`)).toBeFocused();
+    await expect(staff.page.locator(`#${controlId}`)).toHaveAttribute("data-expectation-id", fx.assignedExpectationId);
+    await start.click();
+    await expect(staff.page.locator(`#${controlId}`)).toBeFocused();
+    await expect(staff.page.locator(`#${controlId}`)).toHaveAttribute("data-expectation-id", fx.assignedExpectationId);
+    expect(
+      await db.operationalCycleKeyPointActual.count({
+        where: { cycleId: fx.lunchStartCycleId, spaceId: fx.assignedSpaceId },
+      }),
+    ).toBe(actualsBefore);
+    await expect(next.getByRole("heading").first()).toHaveText("Lunch start");
+
+    const lunchActual = staff.page.locator(`[data-testid="space-key-time-actual"][data-expectation-id="${fx.assignedExpectationId}"]`);
+    await expect(lunchActual).toBeVisible();
     const markerOffered = await staff.page.getByTestId("space-key-time-actual").evaluateAll((buttons) =>
       buttons.some((button) => (button.parentElement?.textContent ?? "").includes("Service marker")),
     );
@@ -148,13 +179,7 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await setNetworkOffline(staff.context, true, staff.page);
     await staff.page.reload({ waitUntil: "domcontentloaded" });
     await expect(staff.page.getByTestId("space-offline-status")).toContainText("Offline — prepared");
-    const clickedLunch = await staff.page.getByTestId("space-key-time-actual").evaluateAll((buttons) => {
-      const match = buttons.find((button) => (button.parentElement?.textContent ?? "").includes("Lunch start"));
-      if (!(match instanceof HTMLButtonElement)) return false;
-      match.click();
-      return true;
-    });
-    expect(clickedLunch).toBe(true);
+    await lunchActual.click();
     await expect(staff.page.getByTestId("space-command-result")).toContainText("pending");
 
     const queued = await staff.page.evaluate(async () => {
@@ -164,9 +189,13 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
       const { commands } = await store.read(row);
       return {
         id,
-        commands: commands as Array<{ id: string; kind: string; target: string; status: string }>,
+        commands: commands as Array<{ id: string; issuanceId: string; kind: string; target: string; status: string }>,
       };
     });
+    expect(queued.id, "Offline reload must preserve the initial issuance").toBe(preparedId);
+    expect(queued.commands[0]?.issuanceId).toBe(preparedId);
+    expect(queued.commands[0]?.id).toBeTruthy();
+    expect(queued.commands[0]?.status).toBe("pending");
     expect(queued.commands.map((command) => command.kind)).toEqual(["KEY_TIME_ACTUAL"]);
     expect(queued.commands[0]?.target).toBe(fx.assignedExpectationId);
 
@@ -180,6 +209,9 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await staff.page.getByTestId("space-offline-sync").click();
     const syncResponse = await synced;
     expect(syncResponse.ok()).toBeTruthy();
+    expect(syncResponse.request().postDataJSON().commands).toMatchObject([
+      { id: queued.commands[0]!.id, issuanceId: preparedId, kind: "KEY_TIME_ACTUAL", target: fx.assignedExpectationId },
+    ]);
     const { outcomes } = await syncResponse.json();
     expect(outcomes[0]?.id).toBe(queued.commands[0]!.id);
     expect(outcomes[0]?.status).toBe("committed");
@@ -217,11 +249,12 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     expect(assignment.status).not.toBe("COMPLETED");
 
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
-    await expect(staff.page.getByTestId("employee-runtime-next").locator("p").first()).toHaveText("Second side");
+    await expect(staff.page.getByTestId("employee-runtime-next").getByRole("heading").first()).toHaveText("Second side");
     const markerStillOffered = await staff.page.getByTestId("space-key-time-actual").evaluateAll((buttons) =>
       buttons.some((button) => (button.parentElement?.textContent ?? "").includes("Service marker")),
     );
     expect(markerStillOffered).toBe(false);
+    expect(preparations, "The entire Lunch journey uses exactly one Save").toBe(1);
 
     await loginPassword(supervisor.page, accounts.supervisorEmail);
     await supervisor.page.goto("/staffing/cycles", { waitUntil: "domcontentloaded" });

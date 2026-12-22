@@ -17,5 +17,5 @@ export function CanonicalSpacePanel({ scope, session, canPrepare = true }: {
     session: FacilitySession;
     canPrepare?: boolean;
 }) {
-    return <div data-testid="canonical-space-offline" data-space-offline={JSON.stringify({ scope, actorRef: `${session.authKind}:${session.uid}`, sessionVersion: session.sessionVersion, canPrepare })}>Preparing offline controls…</div>;
+    return <div id="canonical-space-offline" data-testid="canonical-space-offline" data-space-offline={JSON.stringify({ scope, actorRef: `${session.authKind}:${session.uid}`, sessionVersion: session.sessionVersion, canPrepare })}>Preparing offline controls…</div>;
 }

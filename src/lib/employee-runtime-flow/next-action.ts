@@ -121,6 +121,23 @@ function resolveFromItems(input: {
   evaluatedAt?: Date | null;
 }): EmployeeRuntimeNextAction {
   const evaluatedAt = input.evaluatedAt ?? null;
+  if (!input.currentAssignment && input.upcomingAssignment) {
+    const dueRepair = pickItem(
+      input.items.filter((item) => item.ownerKind === "WORK_ORDER"),
+      ["needs_attention", "due_now"],
+      evaluatedAt,
+    );
+    if (dueRepair) {
+      return itemAction(dueRepair, dueRepair.attention === "needs_attention" ? "due" : "due");
+    }
+    return {
+      kind: "assignment_transition",
+      label: `Next assignment: ${input.upcomingAssignment.roleLabel}`,
+      spaceId: null,
+      sourceId: input.upcomingAssignment.id,
+    };
+  }
+
   const needsAttention = pickItem(input.items, ["needs_attention"], evaluatedAt);
   if (needsAttention) {
     const band = needsAttention.ownerKind === "RECORD_REQUIREMENT" ? "overdue" : "due";
@@ -129,15 +146,6 @@ function resolveFromItems(input: {
 
   const dueNow = pickItem(input.items, ["due_now"], evaluatedAt);
   if (dueNow) return itemAction(dueNow, "due");
-
-  if (!input.currentAssignment && input.upcomingAssignment) {
-    return {
-      kind: "assignment_transition",
-      label: `Next assignment: ${input.upcomingAssignment.roleLabel}`,
-      spaceId: null,
-      sourceId: input.upcomingAssignment.id,
-    };
-  }
 
   const upcoming = pickItem(input.items, ["upcoming"], evaluatedAt);
   if (upcoming) return itemAction(upcoming, "upcoming");
@@ -195,4 +203,39 @@ export function resolveRoomNextAction(input: {
     locationNext,
     evaluatedAt: input.evaluatedAt ?? null,
   });
+}
+
+/** The next distinct eligible item after the current winner. */
+export function resolveFollowingEmployeeAction(input: {
+  items: readonly JobFlowItem[];
+  current: EmployeeRuntimeNextAction;
+  currentAssignment: JobFlowAssignmentSnapshot | null;
+  upcomingAssignment: JobFlowAssignmentSnapshot | null;
+  evaluatedAt?: Date | null;
+}): EmployeeRuntimeNextAction {
+  if (input.current.kind === "none") return none();
+  const remaining = input.items.filter((item) => {
+    if (item.ownerId !== input.current.sourceId) return true;
+    if (input.current.kind === "milestone") return item.ownerKind !== "OPERATING_RHYTHM_KEY_POINT";
+    if (input.current.kind.endsWith("_evidence")) return item.ownerKind !== "RECORD_REQUIREMENT";
+    if (input.current.kind === "due_work_order" || input.current.kind === "upcoming_work_order") {
+      return item.ownerKind !== "WORK_ORDER";
+    }
+    return false;
+  });
+  const following = resolveEmployeeNextAction({
+    items: remaining,
+    currentAssignment: input.currentAssignment,
+    upcomingAssignment: input.upcomingAssignment,
+    locationNext: null,
+    evaluatedAt: input.evaluatedAt ?? null,
+  });
+  if (following.kind === "none") return none();
+  if (
+    following.sourceId === input.current.sourceId &&
+    following.kind === input.current.kind
+  ) {
+    return none();
+  }
+  return following;
 }

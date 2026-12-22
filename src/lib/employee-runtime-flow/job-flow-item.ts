@@ -430,7 +430,7 @@ export function jobFlowItemFromPreventiveMaintenance(
       windowEndLocal: null,
     },
     ownerState: row.status,
-    attention: row.status === "COMPLETED" || row.status === "SKIPPED" ? "completed" : "due_now",
+    attention: row.status === "COMPLETED" || row.status === "SKIPPED" ? "completed" : "informational",
     label: row.label,
     href: `/preventive-maintenance/${row.id}`,
   };

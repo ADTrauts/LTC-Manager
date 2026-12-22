@@ -79,6 +79,11 @@ export {
   type LoadedEmployeeRuntimeFlow,
 } from "./load-flow";
 export {
+  projectEmployeeJobFlowClock,
+  timingsFromAssignedStates,
+  type EmployeeJobFlowClock,
+} from "./job-flow-clock";
+export {
   EMPLOYEE_DEVICE_MISMATCH_LABEL,
   EMPLOYEE_NO_CONFIRMED_ASSIGNMENT_LABEL,
   EMPLOYEE_SPACE_NOT_ASSIGNED_LABEL,
