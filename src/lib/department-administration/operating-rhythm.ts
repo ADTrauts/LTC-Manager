@@ -13,8 +13,10 @@ import { isCanonicalCycleLocationMode } from "@/lib/operational-cycles/effective
 import { toServiceDateKey } from "@/lib/operational-time";
 
 export type OperatingRhythmKeyTimeGroupView = {
+  id?: string;
   dueLocal: string;
   spaceIds: string[];
+  displaySequence?: number;
 };
 
 export type OperatingRhythmChildView = {
@@ -40,6 +42,7 @@ export type OperatingRhythmChildView = {
   effectiveTo: string | null;
   expectedMilestones: string[];
   milestoneTimes: Array<{ unitId: string; milestone: string; configuredTime: string }>;
+  occurrenceTracking?: "NONE" | "OPTIONAL" | "REQUIRED";
   /** Explicit room groups. Empty space ids are not a saved location. */
   keyPointGrain: "DEPARTMENT" | "LOCATION";
   keyTimeGroups: OperatingRhythmKeyTimeGroupView[];
@@ -97,12 +100,14 @@ export function presentOperatingRhythmRoots(
     const live = rootCurrent.find((row) => row.stableKey === stableKey) ?? null;
     const upcoming = rootScheduled.find((row) => row.stableKey === stableKey) ?? null;
     const drawn = draft ?? live ?? upcoming;
-    const childCandidates = canonicalRows.filter(
-      (row) =>
-        row.parentStableKey === stableKey &&
-        (row.status === "DRAFT" ||
-          (row.status === "PUBLISHED" && isCycleEffectiveOnDate(row, todayKey))),
-    );
+    const scheduledOnly = Boolean(upcoming && !draft && !live);
+    const childCandidates = canonicalRows.filter((row) => {
+      if (row.parentStableKey !== stableKey) return false;
+      if (row.status === "DRAFT") return !scheduledOnly;
+      if (row.status !== "PUBLISHED") return false;
+      if (scheduledOnly) return toServiceDateKey(row.effectiveFrom) > todayKey;
+      return isCycleEffectiveOnDate(row, todayKey);
+    });
     const childrenByKey = new Map<string, CycleLifecycleRow>();
     for (const row of childCandidates) {
       const current = childrenByKey.get(row.stableKey);
@@ -127,7 +132,7 @@ export function presentOperatingRhythmRoots(
         cycleId: row.id,
         nodeKind: row.nodeKind === "KEY_TIME" ? ("KEY_TIME" as const) : ("PERIOD" as const),
         label: row.label,
-        window: formatCycleWindow(row.startLocal, row.endLocal),
+        window: formatCycleWindow(row.startLocal, row.endLocal, row.overnight),
         status: row.status === "DRAFT" ? ("DRAFT" as const) : ("PUBLISHED" as const),
         description: row.description,
         cycleType: row.cycleType,
@@ -149,18 +154,21 @@ export function presentOperatingRhythmRoots(
           milestone: time.milestone,
           configuredTime: time.configuredTime,
         })),
+        occurrenceTracking: row.occurrenceTracking,
         keyPointGrain: row.keyPointGrain ?? "LOCATION",
         keyTimeGroups: (row.keyTimeGroups ?? []).map((group) => ({
+          ...(group.id ? { id: group.id } : {}),
           dueLocal: group.dueLocal,
           spaceIds: [...group.spaceIds],
+          ...(group.displaySequence != null ? { displaySequence: group.displaySequence } : {}),
         })),
       }));
 
     return {
       stableKey,
       label: draft?.label ?? live?.label ?? upcoming?.label ?? stableKey,
-      liveWindow: live ? formatCycleWindow(live.startLocal, live.endLocal) : null,
-      draftWindow: draft ? formatCycleWindow(draft.startLocal, draft.endLocal) : null,
+      liveWindow: live ? formatCycleWindow(live.startLocal, live.endLocal, live.overnight) : null,
+      draftWindow: draft ? formatCycleWindow(draft.startLocal, draft.endLocal, draft.overnight) : null,
       draftStartLocal: draft?.startLocal ?? null,
       draftEndLocal: draft?.endLocal ?? null,
       draftCycleId: draft?.id ?? null,
@@ -179,7 +187,7 @@ export function presentOperatingRhythmRoots(
         milestone: time.milestone,
         configuredTime: time.configuredTime,
       })),
-      mealType: draft?.mealType ?? live?.mealType ?? null,
+      mealType: draft ? draft.mealType : (live?.mealType ?? upcoming?.mealType ?? null),
       scheduledEffectiveFrom: upcoming ? toServiceDateKey(upcoming.effectiveFrom) : null,
       windowStartLocal: drawn?.startLocal ?? null,
       windowEndLocal: drawn?.endLocal ?? null,

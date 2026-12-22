@@ -492,7 +492,7 @@ async function main() {
       facilityId: facility.id,
       departmentId: dietary.id,
       stableKey: "jf_lunch_service",
-      label: "Lunch Service",
+      label: "Lunch Service (midday)",
       description: null,
       cycleType: "SERVICE",
       displaySequence: 50,
