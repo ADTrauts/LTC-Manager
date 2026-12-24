@@ -94,6 +94,24 @@ async function readRhythm(
   });
 }
 
+function rhythmContext(scope: PreviewAccess) {
+  const day = facilityLocalDateToServiceDate(scope.serviceDate);
+  const hasOperatorBoundary =
+    scope.operatingModel === "CONTRACTED" ||
+    scope.operatorPeriods.some(
+      (period) => period.organizationId !== scope.facilityOrganizationId && period.effectiveFrom <= day,
+    );
+  return { day, hasOperatorBoundary };
+}
+
+/** Full authorized definitions before weekday filtering. The caller obtains
+ * fresh PreviewAccess in this same read-only transaction. */
+export async function loadAuthorizedCalendarRhythm(db: Prisma.TransactionClient, scope: PreviewAccess) {
+  const { day, hasOperatorBoundary } = rhythmContext(scope);
+  const rows = await readRhythm(db, scope, day, hasOperatorBoundary);
+  return rows.map(mapCycleRow);
+}
+
 /** All calls use the same authorized transaction and service date as the facility's published occurrence. */
 export async function loadPreviewComparison(
   db: Prisma.TransactionClient,
@@ -101,12 +119,7 @@ export async function loadPreviewComparison(
   selection: PreviewSelection | null = null,
 ) {
   const { facilityId, departmentId, serviceDate } = scope;
-  const day = facilityLocalDateToServiceDate(serviceDate);
-  const hasOperatorBoundary =
-    scope.operatingModel === "CONTRACTED" ||
-    scope.operatorPeriods.some(
-      (period) => period.organizationId !== scope.facilityOrganizationId && period.effectiveFrom <= day,
-    );
+  const { day, hasOperatorBoundary } = rhythmContext(scope);
   const [rhythm, history] = await Promise.all([
     readRhythm(db, scope, day, hasOperatorBoundary),
     // Coverage has no operator stamp. Verify creation/publication and predecessor provenance
