@@ -31,6 +31,8 @@ The [Harbor v1 closeout](console/HARBOR_CONSOLE_V1_CLOSEOUT.md) is **CURRENT** f
 | File | Status |
 | --- | --- |
 | [AGENTS.md](../AGENTS.md) | CURRENT |
+| [AI-ready development standard](../CONTRIBUTING.md) | CURRENT |
+| [PR template](../.github/pull_request_template.md) | CURRENT |
 | [Repository README](../README.md) | CURRENT WITH GAPS |
 | [CLAUDE.md](../CLAUDE.md) | CURRENT |
 

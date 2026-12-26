@@ -18,4 +18,6 @@ Start with **one** question below. Open that card, then its source and test. Thi
 
 ## Keep the map useful
 
+For change scope, evidence and when to add a card, use the [AI-ready development standard](../CONTRIBUTING.md#maintain-the-route).
+
 The author changing a cited rule, reader or test checks incoming callers and updates the affected card in the same review. Verify links, symbols and both sides of the change boundary. Refresh the date and inspected revision or mark the card stale. External consumers are unverified. If the question falls outside this slice, return to the [documentation index](../docs/README.md).

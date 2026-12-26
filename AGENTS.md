@@ -33,6 +33,8 @@ On Andrew’s Mac, each project has its own Git working folder under `/Users/and
 
 On November 6, 2026 a squash from a branch cut before November 1 was pushed to `main` and overwrote five days of work. On November 23 a session ran on an old checkout and rebuilt work `main` already had.
 
+For changes, follow the [AI-ready development standard](CONTRIBUTING.md). Match the evidence to the scope. Include the owner, what changes and stays unchanged, verification and documentation impact in the PR.
+
 For Timeline and Records questions about a saved check, employee work, supervisor review or Dashboard attention, start with the [Timeline and Records system map](map/AGENTS.md). Follow the owning code and tests before changing a rule.
 
 Start with the [canonical documentation index](docs/README.md). For a new Department Product follow the [implementation guide](docs/product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md), then verify the owning services, schema and relevant tests. The [status register](docs/DOCUMENTATION_STATUS.md) identifies approved targets and historical or superseded material.
