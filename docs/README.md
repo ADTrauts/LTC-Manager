@@ -4,6 +4,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 
 ## Current contracts
 
+- [Vssyl system map](../map/AGENTS.md) for a question, its owning rule, affected readers and focused tests
 - [AI-ready development standard](../CONTRIBUTING.md) for change scope, ownership, verification and map maintenance
 - [Product Constitution and accepted amendments](product/README.md)
 - [Department Product contract](product/13_DEPARTMENT_PRODUCT.md) and [Department Builder architecture](product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md)
