@@ -6,6 +6,7 @@ The module is `src/lib/timeline`. It is a projection. Operational Time remains t
 
 | Document | Role |
 | --- | --- |
+| [Timeline and Records system map](../../map/AGENTS.md) | Trace a saved check to employee completion, supervisor review and Dashboard attention. Find the owning code and focused tests. |
 | [Architecture](ARCHITECTURE.md) | The shared contract, Key Points, Record requirements, Coverage, Work Orders, and the notification decisions that read them |
 | [Consumers](CONSUMERS.md) | How each surface reads the projection |
 | [Phase tracker](PHASE_TRACKER.md) | Status, evidence, and the next phase |
