@@ -35,9 +35,9 @@ On November 6, 2026 a squash from a branch cut before November 1 was pushed to `
 
 For changes, follow the [AI-ready development standard](CONTRIBUTING.md). Match the evidence to the scope. Include the owner, what changes and stays unchanged, verification and documentation impact in the PR.
 
-For Timeline and Records questions about a saved check, employee work, supervisor review or Dashboard attention, start with the [Timeline and Records system map](map/AGENTS.md). Follow the owning code and tests before changing a rule.
+To find the rule and focused test for an existing feature, start at the [Vssyl system map](map/AGENTS.md). Choose one question, then check the owning code and tests.
 
-Start with the [canonical documentation index](docs/README.md). For a new Department Product follow the [implementation guide](docs/product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md), then verify the owning services, schema and relevant tests. The [status register](docs/DOCUMENTATION_STATUS.md) identifies approved targets and historical or superseded material.
+For design guidance or questions outside the map, start with the [canonical documentation index](docs/README.md). For a new Department Product follow the [implementation guide](docs/product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md), then verify the owning services, schema and relevant tests. The [status register](docs/DOCUMENTATION_STATUS.md) identifies approved targets and historical or superseded material.
 
 The accepted onboarding program lives in [docs/onboarding](docs/onboarding/README.md). Its phase tracker records authorized scope; ONB identifiers do not replace historical wave numbers.
 
