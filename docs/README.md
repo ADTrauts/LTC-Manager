@@ -4,6 +4,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 
 ## Current contracts
 
+- [AI-ready development standard](../CONTRIBUTING.md) for change scope, ownership, verification and map maintenance
 - [Product Constitution and accepted amendments](product/README.md)
 - [Department Product contract](product/13_DEPARTMENT_PRODUCT.md) and [Department Builder architecture](product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md)
 - [Platform Primitives & Engines Registry](product/15_PLATFORM_PRIMITIVES_AND_ENGINES_REGISTRY.md) and [source owner map](product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md#3-reuse-the-owning-engines)

@@ -14,6 +14,8 @@ npm run dev
 
 The active migration history starts with `20261111120000_canonical_baseline`. Apply it only to a clean canonical database. Use `npm run db:seed:canonical` with the explicit operator inputs in the [canonical baseline instructions](../architecture/PRELAUNCH_CANONICAL_BASELINE_2026-11-11.md) to create a local owner and Facility. Use the demo seed and verification fixtures for disposable tests. Keep the previous migration chain available through Git history at `9e3ab45`. Add subsequent schema changes as new migrations.
 
+Use the [AI-ready development standard](../../CONTRIBUTING.md) to scope the change and the [PR template](../../.github/pull_request_template.md) to report the evidence.
+
 Choose local checks based on the change. For application changes, use `npm run typecheck`, `npm run test:hermetic`, and `npm run verify:build` as appropriate. Run relevant SQL and browser tests with `VERIFY_DATABASE_URL` pointing to a disposable local database. Set `VERIFY_DATABASE_ADMIN_URL` and `VERIFY_MANAGE_DATABASE=1` only for a test cluster where the runner may recreate its named test databases.
 
 | Environment | Database and release behavior |
