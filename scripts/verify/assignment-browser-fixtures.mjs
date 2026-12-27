@@ -262,12 +262,36 @@ async function main() {
                 unitId: servery.id,
                 sortOrder: 1,
               },
+              {
+                roleKey: "SERVER",
+                roleLabel: "Server",
+                requiredCount: 2,
+                spaceId: room.id,
+                sortOrder: 2,
+              },
             ],
           },
         },
         select: { id: true },
       });
     }
+
+    const repairCode = `R-BOARD-${room.id}`;
+    const repair = await db.repair.upsert({
+      where: { repairCode },
+      update: {},
+      create: {
+        repairCode,
+        title: "Check the door closer",
+        description: "The door swings shut too quickly.",
+        unitId: room.unitId,
+        spaceId: room.id,
+        responsibleDepartmentId: dietary.id,
+        assignedEmployeeId: staffEmployee.id,
+        status: "ASSIGNED",
+      },
+      select: { id: true },
+    });
 
     mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
     writeFileSync(
@@ -281,6 +305,7 @@ async function main() {
           unitId: servery.id,
           unitName: servery.name,
           assignmentRoom: room,
+          repairId: repair.id,
           serviceDateKey,
           supervisorEmail: supervisor.email,
           staffEmail: staff.email,

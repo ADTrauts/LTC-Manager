@@ -41,6 +41,9 @@ import {
   projectRecordedExpense,
   validateWorkOrderCloseout,
 } from "@/lib/asset-operations";
+import { loadCloseoutSnapshot } from "@/lib/asset-operations/closeout-snapshot";
+import { resolveWorkOrderActorAuthority } from "@/lib/asset-operations/work-order-access";
+import { closeoutMissingLabels } from "@/lib/asset-operations/work-order-closeout-gate";
 import { getSession } from "@/lib/auth";
 import { departmentFilterIdsForSession } from "@/lib/department-scope";
 import { isAiRecoveryAssistantEnabled } from "@/lib/feature-flags";
@@ -305,15 +308,14 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     hasAsset: Boolean(repair.assetId),
     assetConditionReview: repair.assetConditionReview,
   });
-  const closeoutMissing: string[] = [];
-  for (const fact of closeoutValidation.missing) {
-    if (fact === "WORK_PERFORMED") closeoutMissing.push("Work performed");
-    if (fact === "LABOR") closeoutMissing.push("Labor time");
-    if (fact === "ASSET_CONDITION_REVIEW") closeoutMissing.push("Asset condition review");
-    if (fact === "REQUIRED_RECORD") {
-      closeoutMissing.push(...closeoutValidation.missingRecordLabels);
-    }
-  }
+  const closeoutSnapshot = plantOrAssetOps && canAssign && repair.responsibleDepartment?.id === repair.responsibleDepartmentId
+    ? await loadCloseoutSnapshot(session, repair, { repairId, viewerDepartmentIds, timezone: tz, now },
+        async departmentId => {
+          if (repair.responsibleDepartment?.key !== "PLANT") return responseAuthority?.canManageWorkOrders === true;
+          const actor = await resolveWorkOrderActorAuthority(session, session.facilityId, departmentId, { purpose: "read" });
+          return actor.kind === "plant" && actor.canManage;
+        })
+    : undefined;
   const aiEnabled = isAiRecoveryAssistantEnabled();
   const canViewRecoveryAssistant = hasAtLeastRole(session.role, "SUPERVISOR");
   const canRefreshRecovery = hasAtLeastRole(session.role, "MANAGER");
@@ -857,6 +859,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
           subtitle="Work performed, labor, parts, required evidence, and recorded material & vendor expense"
         >
           <WorkOrderCloseoutPanel
+            key={repair.id}
             repairId={repair.id}
             departmentId={closeoutDepartmentId}
             issueId={linkedIssue?.id ?? null}
@@ -908,7 +911,8 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
               closeoutExpense.recordedMaterialVendorExpense,
             )}
             assetReview={repair.assetConditionReview}
-            missing={closeoutMissing}
+            missing={closeoutMissingLabels(closeoutValidation)}
+            snapshot={closeoutSnapshot}
           />
         </AppCard>
         </>
