@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 26062afefcbbe911e889be81bec539d97c6c1cd1
+revision: f2c0b87ba361fb335f7408e860845f59c7f1069f
 ---
 
 # What is running at midnight?
@@ -14,8 +14,8 @@ Trace [alternative hours](calendar-preview.md) separately. For a time-triggered 
 
 ## Why this status on the Timeline?
 
-From Today’s timeline, expand a Key Point and select a room. The [manager’s Department read](../../src/lib/dashboard/facts.ts#L249-L261) opts in for that Facility day. [Match a unique stored expectation](../../src/lib/dashboard/clock-detail.ts#L436-L473) to its governing version, group and room. [The room projection](../../src/lib/dashboard/clock-detail.ts#L164-L224) uses the [Key Point owner’s decision](../../src/lib/timeline/project-key-point.ts#L75-L105). A group total, untracked marker or empty slot cannot explain an individual room.
+From Today’s timeline, expand a Key Point and select a room. The [manager’s Department read](../../src/lib/dashboard/facts.ts#L249-L261) opts in for that Facility day only for a direct password session with MANAGE access to the selected Department. [Match a unique stored expectation](../../src/lib/dashboard/clock-detail.ts#L436-L473) to its governing version, group and room. [The room projection](../../src/lib/dashboard/clock-detail.ts#L164-L224) uses the [Key Point owner’s decision](../../src/lib/timeline/project-key-point.ts#L75-L105). A group total, untracked marker or empty slot cannot explain an individual room.
 
 The [room sheet](../../src/components/dashboard/clock-pair/clock-detail.tsx#L839-L867) can show [fixed wording](../../src/lib/explanations/room-status.ts) at that snapshot. A revised time can still be ahead. The due minute is still within the confirmation window. An overdue confirmation does not prove service failed. A late actual closes execution and keeps review. Recording later is different from doing the work late.
 
-Check [clock cases](../../src/lib/dashboard/clock-detail.hermetic.test.ts#L488-L532), [scope](../../src/lib/dashboard/facts.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-lunch.spec.ts#L297-L347). Opening the reason leaves the confirmation, time and review decision unchanged. Follow [room risk](room-and-shift.md) for the separate Locations badge.
+Check [clock cases](../../src/lib/dashboard/clock-detail.hermetic.test.ts#L488-L532), [scope](../../src/lib/dashboard/facts.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-lunch.spec.ts#L299-L361). Opening the reason leaves the confirmation, time and review decision unchanged. Follow [room risk](room-and-shift.md) for the separate Locations badge.
