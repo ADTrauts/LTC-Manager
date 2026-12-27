@@ -107,7 +107,7 @@ export async function loadRunLogRecordView(input: {
   session: FacilitySession;
   facilityId: string;
   recordId: string;
-}): Promise<RunLogRecordView | null> {
+}) {
   if (!isCanonicalLogsEnabled()) return null;
 
   const stub = await input.client.operationalEvidenceRecord.findFirst({
@@ -115,24 +115,6 @@ export async function loadRunLogRecordView(input: {
     select: {
       id: true,
       departmentId: true,
-      logAttachmentId: true,
-      templateName: true,
-      templateVersion: true,
-      status: true,
-      outOfStandard: true,
-      correctiveActionText: true,
-      occurredAt: true,
-      recordedAt: true,
-      recordedByLabel: true,
-      operationalDate: true,
-      cycleLabel: true,
-      windowStartLocal: true,
-      windowEndLocal: true,
-      unitId: true,
-      spaceId: true,
-      assetId: true,
-      followsRecordId: true,
-      templateSnapshotJson: true,
       department: { select: { name: true } },
     },
   });
@@ -151,13 +133,15 @@ export async function loadRunLogRecordView(input: {
     return null;
   }
 
-  return composeRunLogRecordView({
+  const view = await composeRunLogRecordView({
     client: input.client,
     facilityId: input.facilityId,
-    stub,
+    stub: { ...detail.record, department: stub.department },
     values: detail.record.values,
     corrections: detail.record.corrections,
   });
+  // Bind the displayed status and values to the same authorized revision.
+  return { ...view, status: detail.record.status, revision: detail.record.updatedAt.toISOString() };
 }
 
 export async function loadDepartmentScopedRunLogRecordView(input: {

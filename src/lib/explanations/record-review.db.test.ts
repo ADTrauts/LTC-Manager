@@ -6,6 +6,7 @@ import { PrismaClient } from "@prisma/client";
 
 import { buildLogRequirementKey } from "@/lib/logs-architecture/requirement-key";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
+import { readRecordFlag, type FlagTarget } from "./record-flag";
 import { readRecordReviewEvidence, type RecordReaders, type RecordSlot } from "./record-review";
 
 const databaseUrl = process.env.VERIFY_DATABASE_URL;
@@ -36,6 +37,10 @@ test("the scoped Record query separates two windows, linked rechecks and a chang
           facilityId, departmentId, stableKey: tag, catalogDefinitionId: catalog.id,
           catalogStableKey: tag, catalogVersion: 1, effectiveFrom: operationalDate,
           targetKind: "DEPARTMENT", targetDepartmentId: departmentId, timingMode: "DAILY_WINDOWS",
+          dailyWindows: { create: [
+            { label: "AM", startLocal: "08:00", endLocal: "10:00", displaySequence: 1 },
+            { label: "PM", startLocal: "14:00", endLocal: "16:00", displaySequence: 2 },
+          ] },
         },
       });
       const slot: RecordSlot = {
@@ -78,13 +83,35 @@ test("the scoped Record query separates two windows, linked rechecks and a chang
         authority: async () => ({ canViewDepartment: true, canViewLogBook: true }),
         timeZone: async () => "America/New_York",
       };
+      const target: FlagTarget = {
+        facilityId, departmentId, recordId: first.id, operationalDateKey: slot.operationalDateKey,
+        status: first.status, logAttachmentId: attachment.id, followsRecordId: null,
+        revision: first.updatedAt.toISOString(),
+      };
+      const open = (current = target, revision = current.revision) =>
+        readRecordFlag(current, revision, { ...readers, db });
+      assert.deepEqual(await readRecordFlag(target, undefined, { ...readers, db }), {
+        revision: target.revision, evidence: null,
+      });
+      assert.equal(await open({ ...target, followsRecordId: first.id }), null);
+      assert.equal(await open({ ...target, status: "COMPLETED" }), null);
+      assert.equal(await readRecordFlag(target, target.revision, {
+        ...readers, db, access: async () => ({
+          departmentId, mode: "MANAGE", operatingModel: "CONTRACTED", operatorPeriodId: "other",
+        }),
+      }), null);
       const fresh = await readRecordReviewEvidence(slot, readers);
       assert.equal(fresh.state, "verified");
       assert.equal(fresh.facts.needsSupervisorReview, true);
+      assert.deepEqual((await open())?.evidence, fresh);
       assert.deepEqual(await readRecordReviewEvidence({ ...later, requirementKey: laterKey }, readers), { state: "denied" });
       assert.deepEqual(await readRecordReviewEvidence(slot, {
         ...readers, access: async () => ({ departmentId, mode: "MANAGE", operatingModel: "CONTRACTED", operatorPeriodId: "other" }),
       }), { state: "denied" });
+      const morning = { attachmentId: attachment.id, label: "AM" };
+      await db.logAttachmentDailyWindow.updateMany({ where: morning, data: { endLocal: "09:30" } });
+      assert.deepEqual((await open())?.evidence, { state: "partial" });
+      await db.logAttachmentDailyWindow.updateMany({ where: morning, data: { endLocal: "10:00" } });
       await db.operationalEvidenceRecord.update({
         where: { id: first.id },
         data: { status: "COMPLETED_WITH_CORRECTIVE_ACTION", updatedAt: new Date("2026-12-26T15:00:00Z") },
@@ -97,6 +124,11 @@ test("the scoped Record query separates two windows, linked rechecks and a chang
       assert.equal(corrected.facts.needsSupervisorReview, false);
       assert.equal(corrected.source.recordedAt, fresh.source.recordedAt);
       assert.notEqual(corrected.source.revision, fresh.source.revision);
+      const amended: FlagTarget = {
+        ...target, status: "COMPLETED_WITH_CORRECTIVE_ACTION", revision: corrected.source.revision,
+      };
+      assert.deepEqual((await open(amended, target.revision))?.evidence, { state: "stale" });
+      assert.deepEqual((await open(amended))?.evidence, corrected);
       const refresh = { ...slot, recordStatus: "COMPLETED_WITH_CORRECTIVE_ACTION" as const, needsSupervisorReview: false };
       await db.operationalEvidenceRecord.update({
         where: { id: first.id }, data: { windowEndLocal: "16:00", updatedAt: new Date("2026-12-26T16:00:00Z") },
@@ -108,6 +140,8 @@ test("the scoped Record query separates two windows, linked rechecks and a chang
       assert.equal((await readRecordReviewEvidence(refresh, readers)).state, "verified");
       await db.operationalEvidenceRecord.create({ data: { ...data, logRequirementKey: null } });
       assert.deepEqual(await readRecordReviewEvidence(refresh, readers), { state: "partial" });
+      const latest = { ...amended, revision: "2026-12-26T17:00:00.000Z" };
+      assert.deepEqual((await open(latest))?.evidence, { state: "partial" });
       throw rollback;
     }, { timeout: 20_000 }), (error: unknown) => error === rollback);
   } finally {
