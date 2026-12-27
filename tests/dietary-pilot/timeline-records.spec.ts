@@ -274,9 +274,16 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     await expect(staff.page.getByTestId("canonical-log-record")).toBeVisible();
     await expect(staff.page.locator('#record-explanation, a[href="#recorded-values"]')).toHaveCount(0);
 
-    const logout = await supervisor.page.request.post("/api/auth/logout", { data: {} });
-    expect(logout.ok()).toBe(true);
-    expect((await logout.json()).outcome).toBe("revoked");
+    // Use the signed-in browser's same-origin request, as the account menu does.
+    const logout = await supervisor.page.evaluate(async () => {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST", credentials: "same-origin", redirect: "manual",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({}),
+      });
+      const body = await response.json().catch(() => null);
+      return { status: response.status, outcome: body?.outcome };
+    });
+    expect(logout).toEqual({ status: 200, outcome: "revoked" });
     await supervisor.page.goto(explained.href, { waitUntil: "domcontentloaded" });
     await supervisor.page.waitForURL(url => url.pathname === "/login");
     await expect(supervisor.page.getByTestId("canonical-log-record")).toHaveCount(0);
