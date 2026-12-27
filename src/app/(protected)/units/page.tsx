@@ -9,6 +9,9 @@ import { redirect } from "next/navigation";
 import { ExceptionFirstLocationsBoard } from "@/components/exception-first-locations-board";
 import { RoundsScreen } from "@/components/locations/rounds-screen";
 import { getSession } from "@/lib/auth";
+import { resolveDepartmentAccess } from "@/lib/department-authority/resolve";
+import { locationReasonScope } from "@/lib/locations/exception-first/explain-risk";
+import { prisma } from "@/lib/prisma";
 import { hasAtLeastRole } from "@/lib/access";
 import {
   collectActionableLandingSpaces,
@@ -53,15 +56,17 @@ export default async function UnitsPage({
     loaded.view && !loaded.error
       ? collectActionableLandingSpaces(loaded.view)
       : { refs: [], ancestry: [] };
-  const runtime =
+  const now = new Date();
+  const [runtime, reasonScope] = await Promise.all([
     collected.refs.length > 0
-      ? await loadRuntimeLocationStates({
-          facilityId: session.facilityId,
-          spaceRefs: collected.refs,
-        })
-      : { states: [] };
+      ? loadRuntimeLocationStates({ facilityId: session.facilityId, spaceRefs: collected.refs, now })
+      : { states: [] },
+    locationReasonScope(session, loaded.view, collected.refs, now, departmentId =>
+      resolveDepartmentAccess(prisma, session, { facilityId: session.facilityId, departmentId, now })),
+  ]);
   const board = presentExceptionFirstLocationBoard({
     states: runtime.states,
+    reasonScope,
     spaceOrder: collected.refs.map((ref) => ref.spaceId),
   });
 

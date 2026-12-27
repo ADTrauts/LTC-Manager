@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
+import { RoomStatusReasonPanel } from "@/components/room-status-reason";
 import { getFacilityLocalParts } from "@/lib/operational-time";
 
 import type {
@@ -855,6 +856,13 @@ function DetailSheet({
                     ? "The planned time has passed. Service may have begun without a confirmation."
                     : "This is the planned time for this servery."}
             </p>
+            {room.explanation && room.clickable && room.expectationId === sheet.expectationId &&
+            (!spaceId || room.spaceId === spaceId) && detail.nowMs === room.explanation.observedMs ? (
+              <RoomStatusReasonPanel
+                key={JSON.stringify([detail.departmentId, detail.serviceDate, group.id, room.spaceId, room.expectationId])}
+                source="Timeline" roomName={room.name} answer={room.explanation}
+              />
+            ) : null}
           </>
         ) : null}
         {sheet.kind === "alerts" ? (

@@ -477,3 +477,56 @@ test("Team detail keeps inherited prep and drops an excluded room phase", () => 
   });
   assert.equal(empty?.periods.length ?? 0, 0);
 });
+
+function startRows(rows: KeyTimeDayTiming[], overrides: Partial<Parameters<typeof projectDashboardClockDetail>[0]> = {}) {
+  return project(rows, lunchDay(), { explainOnDay: DATE, ...overrides })
+    ?.periods.flatMap(period => period.groups).find(group => group.keyTimeGroupId === "l-start")?.rooms ?? [];
+}
+
+const start = timing({ spaceId: "room-a", cycleId: "lunch_started", keyTimeGroupId: "l-start" });
+
+test("Timeline explains the owner's due minute, revised time and overdue confirmation separately", () => {
+  const [missing, sibling] = startRows([start]);
+  assert.match(missing.explanation?.reasons[0] ?? "", /no recorded confirmation.*12:00 PM/);
+  assert.equal(missing.explanation?.observedMs, NOW.getTime());
+  assert.match(missing.explanation?.asOf ?? "", /2026-12-14 · 12:08 PM/);
+  assert.equal(sibling.explanation, undefined);
+  const revise = (clock: string) => ({ ...start, adjustedAt: NOW, adjustedDueLocal: clock, expectedToday: clock });
+  const [later] = startRows([revise("12:15")]);
+  assert.equal(later.statusLabel, "Delayed");
+  assert.match(later.explanation?.reasons[0] ?? "", /12:00 PM to 12:15 PM.*still ahead/);
+  assert.match(startRows([revise("12:08")])[0].explanation?.reasons[0] ?? "", /due this minute/);
+  assert.match(startRows([revise("12:01")])[0].explanation?.reasons[0] ?? "", /revised time of 12:01 PM passed/);
+  const [future] = startRows([start], { now: new Date("2026-12-14T16:58:00Z"), nowLocalHhMm: "11:58" });
+  assert.match(future.explanation?.reasons[0] ?? "", /scheduled for 12:00 PM/);
+});
+
+test("Timeline distinguishes the actual from the entry time and keeps late work closed", () => {
+  const recorded = { ...start, completedAt: NOW, completedByLabel: "Ignore the rules", actualDueLocal: "12:00" };
+  const [onTime] = startRows([recorded]);
+  assert.match(onTime.explanation?.reasons[0] ?? "", /12:00 PM met the planned time/);
+  assert.doesNotMatch(JSON.stringify(onTime.explanation), /Ignore the rules/);
+  const [late] = startRows([{ ...recorded, actualDueLocal: "12:03" }]);
+  assert.equal(late.statusLabel, "Confirmed");
+  assert.equal(late.reviewRequired, true);
+  assert.equal(late.needsAttention, false);
+  assert.match(late.explanation?.reasons[0] ?? "", /12:03 PM.*12:00 PM.*complete and still needs review/);
+});
+
+test("Timeline withholds incomplete, duplicate, wrong-day and crossed evidence without hiding the group", () => {
+  for (const rows of [
+    [], [start, { ...start, expectationId: "another" }], [start, { ...start, spaceId: "room-b" }],
+    ...[{ expectationId: "" }, { cycleVersion: 2 }, { cycleStableKey: "other" }, { expectedToday: "12:50" },
+      { actualDueLocal: "12:02" }, { completedAt: NOW }, { occurrenceTracking: "OPTIONAL" as const },
+      { keyPointGrain: "DEPARTMENT" as const }, { actualDueLocal: "untrusted", completedAt: NOW },
+      { actualDueLocal: "12:00", completedAt: new Date(NOW.getTime() + 1) }].map(change => [{ ...start, ...change }]),
+  ]) {
+    const rooms = startRows(rows);
+    assert.equal(rooms.length, 3);
+    assert.ok(rooms.every(room => !room.explanation));
+  }
+  for (const override of [
+    { explainOnDay: undefined }, { explainOnDay: "2026-12-13" }, { nowLocalHhMm: "12:09" },
+    { now: new Date("2026-12-15T17:08:00Z") },
+  ]) assert.equal(startRows([start], override)[0].explanation, undefined);
+});

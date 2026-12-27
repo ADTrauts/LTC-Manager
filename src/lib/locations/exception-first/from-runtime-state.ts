@@ -7,6 +7,7 @@
 
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
 
+import { explainLocationRisk } from "./explain-risk";
 import {
   EXCEPTION_FIRST_WRONG_LIMIT,
   type ExceptionFirstLocationBoardView,
@@ -125,10 +126,18 @@ export function presentExceptionFirstLocationBoard(input: {
   states: readonly RuntimeLocationState[];
   /** Visible rooms in the same depth-first hierarchy order as location navigation. */
   spaceOrder: readonly string[];
+  reasonScope?: Parameters<typeof explainLocationRisk>[1];
 }): ExceptionFirstLocationBoardView {
   const orderIndex = new Map(input.spaceOrder.map((id, index) => [id, index]));
   const cards = input.states
-    .map((state) => presentExceptionFirstLocationCard(state))
+    .map((state) => {
+      const card = presentExceptionFirstLocationCard(state);
+      if (input.reasonScope) {
+        const explanation = explainLocationRisk(state, input.reasonScope);
+        if (explanation) card.explanation = explanation;
+      }
+      return card;
+    })
     .sort((a, b) => {
       return (orderIndex.get(a.spaceId) ?? Number.MAX_SAFE_INTEGER) -
         (orderIndex.get(b.spaceId) ?? Number.MAX_SAFE_INTEGER);

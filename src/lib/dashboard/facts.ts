@@ -63,7 +63,7 @@ export type DashboardRunPresentation = RunDepartmentOperationPresentation & {
 };
 
 async function loadDepartmentRunWithClock(
-  input: Parameters<typeof loadDepartmentRunRead>[0],
+  input: Parameters<typeof loadDepartmentRunRead>[0] & { explainOnDay?: string },
 ): Promise<DashboardRunPresentation | null> {
   const read = await loadDepartmentRunRead(input);
   if (!read) return null;
@@ -81,7 +81,7 @@ async function loadDepartmentRunWithClock(
   return {
     ...presentation,
     dashboardClock: projectDashboardClock(clockInput),
-    dashboardClockDetail: projectDashboardClockDetail(clockInput),
+    dashboardClockDetail: projectDashboardClockDetail({ ...clockInput, explainOnDay: input.explainOnDay }),
   };
 }
 
@@ -249,6 +249,11 @@ export function createDashboardFactPack(
     runPresentation: (departmentId) =>
       scoped("runPresentation", departmentId, () =>
         sources.loadDepartmentRunPresentation({
+          explainOnDay: session.scopeKind === "facility" && session.accessKind == null &&
+            session.facilityId === viewer.facilityId && session.authKind === "user" && session.authMethod === "PASSWORD" &&
+            viewer.scope?.kind === "DEPARTMENT" && viewer.scope.departmentId === departmentId &&
+            viewer.authority === "MANAGER" && viewer.departmentAccess[departmentId] === "MANAGE"
+            ? viewer.serviceDate : undefined,
           session: facilitySession(),
           facilityId,
           departmentId,

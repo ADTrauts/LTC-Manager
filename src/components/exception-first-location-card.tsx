@@ -1,3 +1,4 @@
+import { RoomStatusReasonPanel } from "@/components/room-status-reason";
 import {
   OperationalListRow,
   StatusBadge,
@@ -45,6 +46,9 @@ export function ExceptionFirstLocationCard({
         </StatusBadge>
       }
       details={details}
+      afterRow={card.explanation && card.href && card.pace === "at_risk" && card.happeningState !== "unprogrammed" ? (
+        <RoomStatusReasonPanel source="Locations" roomName={card.name} answer={card.explanation} />
+      ) : null}
     />
   );
 }

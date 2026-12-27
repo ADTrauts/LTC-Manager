@@ -8,10 +8,10 @@ Find **one question**. Open its card, then verify the rule, caller and focused t
 | --- | --- | --- |
 | A Department can see the neighborhood. Which rooms and Menus apply? | [Place and responsibility](objects/place.md) | Visible parent or assigned room? |
 | An available Product is missing from Build. Can a Supervisor use it? | [Product access](processes/product-access.md) | Trial, billing, installation and personal authority. |
-| Which Cycle, Phase or Key Point applies after midnight? | [Operating day](processes/operating-day.md) | Draft, published window or recorded actual? |
+| Which Cycle, Phase or Key Point applies after midnight? Why this status on the Timeline? | [Operating day](processes/operating-day.md) | Draft, published window or recorded actual? |
 | A manager previews shorter hours. What survives reload and who still works? | [Calendar preview](processes/calendar-preview.md) | Comparison, governing decision or Run? |
 | A vendor shift shows a gap. What counts in the room and who can see names? | [People, Assignments and Coverage](objects/coverage.md) | Check operator authority and the actual plan. |
-| Why is this next in my room? How do Ready and Shift now differ? | [Room and shift](processes/room-and-shift.md) | Pace, employee action or supervisor group? |
+| Why is my room at risk in Locations? Why is this next? How do Ready and Shift now differ? | [Room and shift](processes/room-and-shift.md) | Pace, employee action or supervisor group? |
 | How does a saved temperature exception affect the employee and supervisor? When can Vssyl explain its review flag? | [Record requirement and saved evidence](objects/record-requirement.md) | Status and review originate in Records. A notification only reports an event. |
 | Why is a check still due, missing from Next or showing View? Which slot did a recheck satisfy? | [Record on the Timeline](objects/record-entry.md) | Follow one dated key. Keep the next window and any separately keyed follow-up independent. |
 | Why is this flagged on the Dashboard? Why is there one alert instead of two? Does history change? | [From a saved check to Dashboard attention](processes/record-attention.md) | Identify the exact surface before editing wording. Keep severity and history separate. |

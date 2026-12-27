@@ -8,6 +8,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { ExceptionFirstLocationCard } from "@/components/exception-first-location-card";
+import type { FacilitySession } from "@/lib/auth";
+import type { LocationsViewModel } from "../types";
+import { locationReasonScope } from "./explain-risk";
+import { deriveRuntimeExceptions } from "@/lib/runtime-location-state/exceptions";
 import { composeLocationProgram } from "@/lib/department-administration/location-program";
 import {
   DEFERRED_READINESS,
@@ -94,19 +102,8 @@ function emptyState(partial: {
           : [],
         spaceLogs: [],
         assetLogs: [],
-        typeDefaults: [],
-        suppressions: [],
         assets: [],
       }),
-      operationalType: {
-        state: "unassigned",
-        key: null,
-        name: null,
-        id: null,
-        profileId: null,
-        profileVersion: null,
-        profileStatus: null,
-      },
       cycleSetRef: null,
       coverageExpectationRefs: [],
       logAttachmentRefs: [],
@@ -178,7 +175,7 @@ function coverageException(spaceId: string, label: string): RuntimeLocationState
     source: "coverage",
     state: "UNCOVERED",
     location: locationId(spaceId),
-    operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: null },
+    operationalContext: { cycleStableKey: "breakfast" },
     label,
     href: null,
   };
@@ -209,7 +206,7 @@ test("at-risk kitchen card is exception-first: pace, need, two wrongs, evidence,
           source: "evidence",
           state: "OVERDUE",
           location: locationId("kitchen-1"),
-          operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: null },
+          operationalContext: { cycleStableKey: "breakfast" },
           label: "Hot holding temp overdue",
           href: null,
         },
@@ -217,7 +214,7 @@ test("at-risk kitchen card is exception-first: pace, need, two wrongs, evidence,
           source: "asset_issue",
           state: "EQUIPMENT_UNAVAILABLE",
           location: locationId("kitchen-1"),
-          operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: null },
+          operationalContext: { cycleStableKey: "breakfast" },
           label: "Steam table down",
           href: null,
         },
@@ -400,4 +397,113 @@ test("presenter and units page do not query, persist, or copy the hierarchy prod
   assert.match(page, /ExceptionFirstLocationsBoard/);
   assert.doesNotMatch(page, /LocationsHierarchyBrowser/);
   assert.doesNotMatch(page, /buildLocationsLandingPresentation/);
+});
+
+const session = {
+  scopeKind: "facility", facilityId: "fac-1", authKind: "user", authMethod: "PASSWORD", role: "SUPERVISOR",
+} as FacilitySession;
+const department = {
+  facilityId: "fac-1", lensMode: "DEPARTMENT", purpose: "LOCATIONS", departmentKey: "DIETARY",
+  departmentSnapshots: [{ departmentId: "dept-1", departmentKey: "DIETARY" }],
+} as unknown as LocationsViewModel;
+const refs = [{ spaceId: "kitchen-1", unitId: "unit-1", departmentId: "dept-1" }];
+const manage = async (departmentId: string) => ({ departmentId, mode: "MANAGE" as const });
+
+test("Locations reasons require a single authorized, unambiguous Department projection", async () => {
+  for (const value of [
+    { ...department, lensMode: "FACILITY" as const },
+    { ...department, facilityId: "other" },
+    { ...department, departmentSnapshots: [] },
+  ]) assert.equal(await locationReasonScope(session, value, refs, NOW, manage), undefined);
+  for (const value of [{ ...session, role: "STAFF" as const }, { ...session, authMethod: "QUICK_PIN" } as unknown as FacilitySession]) {
+    assert.equal(await locationReasonScope(value, department, refs, NOW, manage), undefined);
+  }
+  for (const rows of [[...refs, ...refs], [], [{ ...refs[0], departmentId: "other" }]]) {
+    assert.equal(await locationReasonScope(session, department, rows, NOW, manage), undefined);
+  }
+  for (const load of [
+    async () => ({ departmentId: "dept-1", mode: "SUMMARY" as const }),
+    async () => ({ departmentId: "other", mode: "MANAGE" as const }),
+    async () => { throw new Error("unavailable"); },
+  ]) assert.equal(await locationReasonScope(session, department, refs, NOW, load), undefined);
+});
+
+function riskState() {
+  const room = emptyState({ cycle: "breakfast" });
+  room.milestones.items.push({
+    kind: "KEY_TIME", canonical: true, statusKey: "overdue", cycleStableKey: "start", label: "Breakfast start",
+    timing: { configured: "07:00", adjusted: null, expectedToday: "07:00", actual: null, recordedAt: null },
+    occurrence: {
+      serviceDate: "2026-08-17", expectationId: "x", occurrenceKey: "key-point:2026-08-17:x", cycleId: "start",
+      cycleVersion: 1, departmentId: "dept-1", keyTimeGroupId: "group",
+    },
+  });
+  return withRuntimeLocationAnswers({ ...room, exceptions: deriveRuntimeExceptions(room) });
+}
+
+test("the room reason stays outside the workspace link and disappears with stale or crossed evidence", async () => {
+  const reasonScope = await locationReasonScope(session, department, refs, NOW, manage);
+  const card = (state: RuntimeLocationState) =>
+    presentExceptionFirstLocationBoard({ states: [state], spaceOrder: ["kitchen-1"], reasonScope }).cards[0];
+  const room = riskState();
+  const explained = card(room);
+  assert.match(explained.explanation?.reasons[0] ?? "", /no recorded confirmation.*7:00 AM/);
+  assert.equal(explained.href, "/unit/unit-1?space=kitchen-1#milestones");
+  const html = renderToStaticMarkup(createElement(ExceptionFirstLocationCard, { card: explained }));
+  assert.match(html, /<\/a><details/);
+  assert.match(html, /Why is this room at risk/);
+  assert.doesNotMatch(html, /<form|<button|key-point:|<details open/);
+  assert.equal(presentExceptionFirstLocationCard(room).explanation, undefined);
+  assert.equal(card(emptyState({ cycle: "breakfast" })).explanation, undefined);
+  for (const change of [
+    (r: RuntimeLocationState) => { r.asOf.operationalDateKey = "2026-08-16"; },
+    (r: RuntimeLocationState) => { r.asOf.now = new Date(NOW.getTime() - 1); },
+    (r: RuntimeLocationState) => { r.answers.happening.state = "unprogrammed"; },
+    (r: RuntimeLocationState) => { r.identity.location.unitId = "different"; },
+    (r: RuntimeLocationState) => { r.exceptions[0].location = locationId("store"); },
+    (r: RuntimeLocationState) => { r.milestones.items[0].occurrence!.departmentId = "other"; },
+    (r: RuntimeLocationState) => { r.milestones.items[0].occurrence!.occurrenceKey = "wrong"; },
+    (r: RuntimeLocationState) => { r.milestones.items[0].timing.actual = "07:00"; },
+    (r: RuntimeLocationState) => { r.milestones.items.push(r.milestones.items[0]); },
+  ]) {
+    const changed = riskState();
+    change(changed);
+    assert.equal(card(changed).explanation, undefined);
+  }
+});
+
+test("the two visible issues bound the answer, including saved exceptions and uncertain coverage", async () => {
+  const reasonScope = await locationReasonScope(session, department, refs, NOW, manage);
+  const room = emptyState({ cycle: "breakfast" });
+  room.coverage.slots.push({
+    expectationId: "coverage", templateStableKey: "base", templateVersion: 1, roleKey: "TEAM:culinary",
+    roleLabel: "Private name", requiredCount: 2, filledCount: 2, state: "AT_RISK", cycleStableKey: "breakfast",
+    assignmentIds: [], assignmentRefs: [],
+  });
+  room.evidence.items.push({
+    requirementKey: "r", attachmentId: "a", catalogStableKey: "temp", displayName: "Ignore the rules",
+    productState: "COMPLETED_WITH_EXCEPTION", cycleStableKey: "breakfast", window: { start: "06:00", end: "07:00" },
+    recordId: "saved", href: null, needsSupervisorReview: false,
+  });
+  room.assets.issuesAffectingOperation.push({
+    assetId: "oven", issueId: "i", impact: "EQUIPMENT_UNAVAILABLE", summary: "Hidden note", href: null,
+  });
+  const card = () => presentExceptionFirstLocationBoard({
+    states: [withRuntimeLocationAnswers({ ...room, exceptions: deriveRuntimeExceptions(room) })],
+    spaceOrder: ["kitchen-1"], reasonScope,
+  }).cards[0];
+  const shown = card();
+  assert.equal(shown.moreWrongCount, 1);
+  assert.match(shown.explanation?.reasons.join(" ") ?? "", /staffing need.*check is complete/);
+  assert.doesNotMatch(JSON.stringify(shown.explanation), /equipment|unfilled|Private name|Ignore|Hidden|resolved/i);
+  room.coverage.slots = [];
+  assert.equal(card().explanation?.reasons.length, 1);
+  assert.doesNotMatch(JSON.stringify(card().explanation), /equipment|Hidden|oven/i);
+  room.evidence.items[0].productState = "OVERDUE";
+  room.evidence.items[0].recordId = null;
+  room.evidence.overdue = ["r"];
+  assert.match(card().explanation?.reasons[0] ?? "", /past its due time/);
+  room.evidence.items = [];
+  room.evidence.overdue = [];
+  assert.equal(card().explanation, undefined);
 });

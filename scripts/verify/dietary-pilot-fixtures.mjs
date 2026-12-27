@@ -224,6 +224,25 @@ async function main() {
     await linkFixtureAccount(db, gm, gmEmp, { facilityId: facility.id, roleKey: "GM" });
     await ensureDeptMembership(db, gmEmp.id, dietary.id);
 
+    // The GM leads the Department. A separate non-head manager gets Today's timeline.
+    const timelineManager = await upsertUser(db, {
+      email: "pilot.timeline.manager@ltc.local",
+      displayName: "Pilot Timeline Manager",
+      roleKey: "MANAGER",
+      facilityId: facility.id,
+      primaryDepartmentId: dietary.id,
+    });
+    const timelineEmployee = await ensureEmployee(db, {
+      facilityId: facility.id,
+      email: timelineManager.email,
+      firstName: "Pilot",
+      lastName: "TimelineManager",
+      dietaryId: dietary.id,
+      roleType: "MANAGER",
+    });
+    await linkFixtureAccount(db, timelineManager, timelineEmployee, { facilityId: facility.id, roleKey: "MANAGER" });
+    await ensureDeptMembership(db, timelineEmployee.id, dietary.id);
+
     // ~100 scale employees + schedule slice.
     const scaleIds = [];
     for (let i = 0; i < 100; i++) {
@@ -335,6 +354,7 @@ async function main() {
           serveryCount: serverys.length,
           supervisorEmail: supervisor.email,
           gmEmail: gm.email,
+          timelineManagerEmail: timelineManager.email,
           staffEmail: staff.email,
           adminEmail: admin.email,
           staffEmployeeId: staffEmp.id,
