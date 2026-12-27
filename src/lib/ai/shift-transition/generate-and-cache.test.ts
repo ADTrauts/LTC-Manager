@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadAiConfiguration } from "@/lib/ai/configuration";
+import { formatShiftWindowLabel } from "./context";
 import { AiTimeoutError } from "@/lib/ai/errors";
 import { createMemoryBriefCacheStore } from "@/lib/ai/morning-brief/cache-store";
 import type { OperationalSnapshot } from "@/lib/ai/operational-snapshot/types";
@@ -152,6 +153,21 @@ test("baseline from prior persisted snapshot enables change summary", async () =
   assert.equal(view.result.baselineAvailable, true);
   assert.equal(view.baselineSnapshotHash, "baseline-hash");
   assert.equal(view.cardTitle, "Operational Change Summary");
+
+  // A recent cache write cannot make an old or future observation comparable.
+  const record = await cache.findLatest({
+    facilityId: "fac-2", departmentKey: "DIETARY", briefType: "MORNING_BRIEF",
+    serviceDate: new Date("2026-07-13T00:00:00.000Z"),
+  });
+  assert.ok(record);
+  for (const generatedAt of ["2026-07-13T02:00:00Z", "2026-07-13T16:00:00Z"]) {
+    await cache.upsert({ ...record, snapshotJson: { ...earlier, generatedAt } });
+    const rejected = await getOrGenerateShiftTransition(
+      { facilityId: "fac-2", allowProvider: false, now: new Date("2026-07-13T14:00:00Z") },
+      { cache, enabled: true, lookbackMs: 6 * 60 * 60 * 1000, buildSnapshot: async () => snapshot() },
+    );
+    assert.equal(rejected.result.baselineAvailable, false);
+  }
 });
 
 test("stale baseline outside lookback is ignored", async () => {
@@ -278,22 +294,7 @@ test("same snapshot+baseline returns cached AI result; morning briefs unaffected
 
   setAiProviderForTests(
     stubProvider(async () => ({
-      rawText: JSON.stringify({
-        title: "Lunch handoff",
-        summary: "Carry forward 2A MLK.",
-        resolved: [],
-        carryForward: [
-          {
-            title: "2A MLK",
-            reason: "No server assigned for lunch",
-            sourcePath: unitWorkspacePath("u1"),
-            urgency: "attention",
-          },
-        ],
-        changed: [],
-        generatedAt: "2026-07-13T14:10:00.000Z",
-        baselineAvailable: false,
-      }),
+      rawText: JSON.stringify({ focus: 0 }),
       provider: "mock",
       model: "test-model",
       latencyMs: 4,
@@ -390,4 +391,109 @@ test("refresh requires Manager+; view aligns with Supervisor+", () => {
   assert.equal(hasAtLeastRole("MANAGER", "MANAGER"), true);
   assert.equal(hasAtLeastRole("SUPERVISOR", "MANAGER"), false);
   assert.equal(hasAtLeastRole("STAFF", "MANAGER"), false);
+});
+
+test("old, expired or forged summaries cannot return through cache, SSR or rate limits", async () => {
+  const cache = createMemoryBriefCacheStore();
+  const now = new Date(snapshot().generatedAt);
+  const input = { facilityId: "test-cache", now, allowProvider: true };
+  const deps = {
+    config: loadAiConfiguration({ AI_DAILY_REQUEST_LIMIT: "1" }),
+    cache, enabled: true, buildSnapshot: async () => snapshot(),
+  };
+  let calls = 0;
+  setAiProviderForTests(stubProvider(async () => {
+    calls++;
+    return { rawText: '{"focus":0}', provider: "mock", model: "test", latencyMs: 1 };
+  }));
+  try {
+    const first = await getOrGenerateShiftTransition(input, deps);
+    assert.equal(first.origin, "ai");
+    const saved = await cache.findLatest({
+      facilityId: input.facilityId, departmentKey: "DIETARY", serviceDate: new Date("2026-07-13"),
+    });
+    assert.ok(saved);
+    const poisoned = {
+      ...first.result, summary: "Incorrect all clear", resolved: [{ text: "Closed", sourcePath: "/staffing" }],
+    };
+    const later = new Date(now.getTime() + 1000);
+    for (const change of [
+      { promptVersion: "shift-transition-v1" },
+      { status: "FALLBACK" as const, promptVersion: "shift-transition-v1" },
+      { expiresAt: now }, { generatedAt: later }, { baselineSnapshotHash: "other" },
+    ]) {
+      await cache.upsert({ ...saved, resultJson: poisoned, ...change });
+      for (const allowProvider of [false, true]) {
+        if (allowProvider && "status" in change) continue;
+        const view = await getOrGenerateShiftTransition({ ...input, allowProvider, forceRefresh: true }, deps);
+        assert.equal(view.origin, "fallback");
+        assert.deepEqual(view.result.resolved, []);
+        assert.doesNotMatch(view.result.summary, /Incorrect/);
+      }
+    }
+    await cache.upsert({ ...saved, resultJson: poisoned });
+    const reused = await getOrGenerateShiftTransition(input, deps);
+    assert.equal(reused.origin, "cached");
+    assert.deepEqual(reused.result, first.result);
+    const off = await getOrGenerateShiftTransition(input, { ...deps, enabled: false });
+    assert.equal(off.origin, "fallback");
+    assert.equal(calls, 1);
+  } finally {
+    setAiProviderForTests(null);
+  }
+});
+
+test("a provider claiming closure at an allowed URL fails closed on generation and reload", async () => {
+  const cache = createMemoryBriefCacheStore();
+  const input = { facilityId: "test-reload", now: new Date(snapshot().generatedAt) };
+  const deps = { cache, enabled: true, buildSnapshot: async () => snapshot() };
+  setAiProviderForTests(stubProvider(async () => ({
+    rawText: JSON.stringify({ focus: 0, summary: "Finished", resolved: [{ text: "Closed", sourcePath: "/staffing" }] }),
+    provider: "mock", model: "test", latencyMs: 1,
+  })));
+  try {
+    const first = await getOrGenerateShiftTransition({ ...input, allowProvider: true }, deps);
+    assert.equal(first.fallbackReason, "INVALID_RESPONSE");
+    const next = await getOrGenerateShiftTransition({ ...input, allowProvider: false }, deps);
+    for (const view of [first, next]) {
+      assert.deepEqual(view.result.resolved, []);
+      assert.doesNotMatch(view.result.summary, /Finished/);
+    }
+  } finally {
+    setAiProviderForTests(null);
+  }
+});
+
+test("the comparison uses Facility time even when the host is on another clock", () => {
+  const window = {
+    windowStart: "2026-07-13T10:00:00Z", windowEnd: "2026-07-13T14:00:00Z", baselineAvailable: true,
+  };
+  assert.match(formatShiftWindowLabel({ ...window, timezone: "America/New_York" }), /6:00.+10:00/);
+  assert.match(formatShiftWindowLabel({ ...window, timezone: "UTC" }), /10:00.+2:00/);
+});
+
+test("the local mock can highlight current evidence without inventing prose", async () => {
+  const config = loadAiConfiguration({ AI_BRIEF_ENABLED: "true", AI_PROVIDER: "mock" });
+  const view = await getOrGenerateShiftTransition(
+    { facilityId: "mock-only", allowProvider: true, now: new Date("2026-07-13T14:00:00Z") },
+    { cache: createMemoryBriefCacheStore(), config: { ...config, provider: "mock" }, enabled: true,
+      buildSnapshot: async () => snapshot() },
+  );
+  assert.equal(view.origin, "ai");
+  assert.equal(view.result.focus, 0);
+  assert.deepEqual(view.result.resolved, []);
+});
+
+test("a custom Department without an operation never presents its count as Facility-wide", async () => {
+  const view = await getOrGenerateShiftTransition(
+    { facilityId: "f", departmentId: "d", departmentKey: "LAUNDRY", includeOperation: false,
+      allowProvider: false, now: new Date("2026-07-13T14:00:00Z") },
+    { cache: createMemoryBriefCacheStore(), enabled: true, buildSnapshot: async (scope) => {
+      assert.equal(scope.includeOperation, false);
+      assert.equal(scope.departmentContext, "LAUNDRY");
+      return snapshot({ departmentId: "d", activeDepartment: "LAUNDRY", activeOperation: null });
+    } },
+  );
+  assert.equal(view.contextLabel, "Department handoff");
+  assert.equal(view.result.title, view.contextLabel);
 });

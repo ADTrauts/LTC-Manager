@@ -52,25 +52,26 @@ function compareCounts(
   items: SnapshotDiffItem[],
   category: SnapshotDiffItem["category"],
   label: string,
-  before: number,
-  after: number,
+  before: number | null | undefined,
+  after: number | null | undefined,
   sourcePath: string | null,
   worsenIsNew = true,
 ): void {
-  if (before === after) return;
-  const delta = after - before;
-  const direction: SnapshotDiffDirection =
-    delta > 0 ? (worsenIsNew ? "new" : "worsened") : "improved";
-  const verb =
-    delta > 0
-      ? `${Math.abs(delta)} new ${label}`
-      : `${Math.abs(delta)} ${label} resolved`;
+  if (before == null || after == null || before === after) return;
+  // A lower count does not identify what happened to any one item.
   pushItem(items, {
     category,
-    text: verb,
-    direction: delta > 0 && !worsenIsNew ? "worsened" : direction,
+    text: `Reported ${label} changed from ${before} to ${after}.`,
+    direction: after < before ? "decreased" : worsenIsNew ? "new" : "worsened",
     sourcePath,
   });
+}
+
+export function sameSnapshotScope(current: OperationalSnapshot, baseline: OperationalSnapshot): boolean {
+  return baseline.serviceDate === current.serviceDate &&
+    baseline.timezone === current.timezone &&
+    baseline.activeDepartment === current.activeDepartment &&
+    baseline.departmentId === current.departmentId;
 }
 
 /**
@@ -80,23 +81,17 @@ function compareCounts(
 export function diffOperationalSnapshots(
   input: DiffOperationalSnapshotsInput,
 ): OperationalSnapshotDiff {
-  const { current, baseline } = input;
+  const { current } = input;
+  const baseline = input.baseline && sameSnapshotScope(current, input.baseline) ? input.baseline : null;
   const currentHash = input.currentHash || hashOperationalSnapshot(current);
-  const allowed = Array.from(
-    new Set([
-      ...current.allowedSourcePaths,
-      ...(baseline?.allowedSourcePaths ?? []),
-      ...current.priorityLocations.map((l) => l.sourcePath),
-      ...current.handoffs.map((h) => h.sourcePath),
-    ]),
-  );
+  const allowed = Array.from(new Set(current.allowedSourcePaths));
 
   if (!baseline) {
     return {
       baselineAvailable: false,
       baselineHash: null,
       currentHash,
-      windowStart: input.windowStart ?? null,
+      windowStart: null,
       windowEnd: current.generatedAt,
       items: [],
       readinessMoves: { toReady: 0, toInProgress: 0, toNeedsAttention: 0 },
@@ -110,35 +105,19 @@ export function diffOperationalSnapshots(
 
   const beforeLocs = locationMap(baseline);
   const afterLocs = locationMap(current);
-  const allUnitIds = new Set([...beforeLocs.keys(), ...afterLocs.keys()]);
-
-  for (const unitId of Array.from(allUnitIds).sort()) {
+  // Both lists are samples. Only a current observation can supply a row or link.
+  for (const unitId of Array.from(afterLocs.keys()).sort()) {
     const before = beforeLocs.get(unitId);
     const after = afterLocs.get(unitId);
 
-    if (!before && after) {
-      if (after.state === "needs_attention") readinessMoves.toNeedsAttention += 1;
-      if (after.state === "in_progress") readinessMoves.toInProgress += 1;
+    if (!before && after && after.state !== "ready") {
       pushItem(items, {
         category: "location",
-        text: `${after.name} moved to ${labelState(after.state)}: ${after.primaryReason}`,
-        direction: after.state === "ready" ? "improved" : "new",
+        text: `${after.name} is listed as ${labelState(after.state)}. ${after.primaryReason}`,
+        direction: "new",
         sourcePath: after.sourcePath,
         sortKey: `location:new:${after.name}`,
       });
-      continue;
-    }
-
-    if (before && !after) {
-      readinessMoves.toReady += 1;
-      pushItem(items, {
-        category: "location",
-        text: `${before.name} no longer needs attention`,
-        direction: "improved",
-        sourcePath: before.sourcePath,
-        sortKey: `location:resolved:${before.name}`,
-      });
-      continue;
     }
 
     if (before && after) {
@@ -168,7 +147,7 @@ export function diffOperationalSnapshots(
   compareCounts(
     items,
     "staffing",
-    "coverage gap(s)",
+    "coverage gaps",
     baseline.staffing.gaps,
     current.staffing.gaps,
     "/today/coverage",
@@ -176,7 +155,7 @@ export function diffOperationalSnapshots(
   compareCounts(
     items,
     "staffing",
-    "thin coverage location(s)",
+    "thin coverage locations",
     baseline.staffing.thinCoverage,
     current.staffing.thinCoverage,
     "/today/coverage",
@@ -184,78 +163,70 @@ export function diffOperationalSnapshots(
   compareCounts(
     items,
     "staffing",
-    "open call-down(s)",
+    "call-offs",
     baseline.staffing.openCallDowns,
     current.staffing.openCallDowns,
     "/staffing",
   );
 
-  const urgentHighBefore = baseline.issues.urgent + baseline.issues.high;
-  const urgentHighAfter = current.issues.urgent + current.issues.high;
-  compareCounts(items, "issues", "urgent/high issue(s)", urgentHighBefore, urgentHighAfter, "/repairs");
+  const urgentHighBefore = baseline.issues && baseline.issues.urgent + baseline.issues.high;
+  const urgentHighAfter = current.issues && current.issues.urgent + current.issues.high;
+  compareCounts(items, "issues", "urgent/high issues", urgentHighBefore, urgentHighAfter, "/repairs");
   compareCounts(
     items,
     "issues",
-    "issue(s) in progress",
-    baseline.issues.inProgress,
-    current.issues.inProgress,
+    "issues in progress",
+    baseline.issues?.inProgress,
+    current.issues?.inProgress,
     "/repairs",
     false,
   );
   compareCounts(
     items,
     "issues",
-    "supply shortage(s)",
-    baseline.issues.supplyShorts,
-    current.issues.supplyShorts,
+    "supply shortages",
+    baseline.issues?.supplyShorts,
+    current.issues?.supplyShorts,
     "/repairs",
   );
 
   compareCounts(
     items,
     "inspections",
-    "overdue inspection(s)",
-    baseline.inspections.overdue,
-    current.inspections.overdue,
+    "overdue inspections",
+    baseline.inspections?.overdue,
+    current.inspections?.overdue,
     "/admin/inspections",
   );
   compareCounts(
     items,
     "inspections",
-    "due-now inspection(s)",
-    baseline.inspections.dueNow,
-    current.inspections.dueNow,
+    "due-now inspections",
+    baseline.inspections?.dueNow,
+    current.inspections?.dueNow,
     "/admin/inspections",
   );
   compareCounts(
     items,
     "inspections",
-    "open inspection finding(s)",
-    baseline.inspections.openFindings,
-    current.inspections.openFindings,
+    "open inspection findings",
+    baseline.inspections?.openFindings,
+    current.inspections?.openFindings,
     "/admin/inspections",
   );
 
   const beforeHandoffs = handoffMap(baseline);
   const afterHandoffs = handoffMap(current);
-  for (const key of Array.from(new Set([...beforeHandoffs.keys(), ...afterHandoffs.keys()])).sort()) {
+  for (const key of Array.from(afterHandoffs.keys()).sort()) {
     const before = beforeHandoffs.get(key);
     const after = afterHandoffs.get(key);
     if (!before && after) {
       pushItem(items, {
         category: "handoffs",
-        text: `New handoff: ${after.summary}`,
+        text: `Now listed in handoffs — ${after.summary}`,
         direction: "new",
         sourcePath: after.sourcePath,
         sortKey: `handoffs:new:${key}`,
-      });
-    } else if (before && !after) {
-      pushItem(items, {
-        category: "handoffs",
-        text: `Resolved handoff: ${before.summary}`,
-        direction: "improved",
-        sourcePath: before.sourcePath,
-        sortKey: `handoffs:resolved:${key}`,
       });
     }
   }
@@ -268,7 +239,9 @@ export function diffOperationalSnapshots(
     currentHash,
     windowStart: input.windowStart ?? baseline.generatedAt,
     windowEnd: current.generatedAt,
-    items,
+    items: items.map((item) =>
+      item.sourcePath && !allowed.includes(item.sourcePath) ? { ...item, sourcePath: null } : item,
+    ),
     readinessMoves,
     allowedSourcePaths: allowed,
   };

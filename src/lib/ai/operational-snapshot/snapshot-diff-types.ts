@@ -1,6 +1,6 @@
 import type { OperationalSnapshot } from "./types";
 
-export type SnapshotDiffDirection = "new" | "improved" | "worsened" | "unchanged";
+export type SnapshotDiffDirection = "new" | "improved" | "worsened" | "unchanged" | "decreased";
 
 export type SnapshotDiffItem = {
   category:

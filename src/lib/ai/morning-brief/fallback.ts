@@ -14,8 +14,30 @@ function urgencyForState(state: string): MorningBriefUrgency {
   return "monitor";
 }
 
+type MeasuredSnapshot = OperationalSnapshot & {
+  readiness: NonNullable<OperationalSnapshot["readiness"]>;
+  staffing: { gaps: number; thinCoverage: number };
+  issues: NonNullable<OperationalSnapshot["issues"]>;
+  inspections: NonNullable<OperationalSnapshot["inspections"]>;
+};
+
+export function hasBriefMeasurements(snapshot: OperationalSnapshot): snapshot is MeasuredSnapshot {
+  return snapshot.readiness != null && snapshot.issues != null && snapshot.inspections != null &&
+    snapshot.staffing.gaps != null && snapshot.staffing.thinCoverage != null;
+}
+
 /** Deterministic brief from the same snapshot — never labeled as AI-generated. */
 export function buildFallbackMorningBrief(snapshot: OperationalSnapshot): MorningBriefResult {
+  if (!hasBriefMeasurements(snapshot)) {
+    const count = snapshot.staffing.openCallDowns;
+    return {
+      headline: "Some operational information is unavailable.",
+      summary: "Check current assignments and room status before assessing coverage or readiness.",
+      priorities: [],
+      watchItems: [`${count} call-off${count === 1 ? "" : "s"} recorded today.`],
+      generatedAt: snapshot.generatedAt,
+    };
+  }
   const attention = snapshot.priorityLocations.filter((l) => l.state === "needs_attention");
   const inProgress = snapshot.priorityLocations.filter((l) => l.state === "in_progress");
   const ordered = [...attention, ...inProgress, ...snapshot.priorityLocations].filter(

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { diffOperationalSnapshots } from "@/lib/ai/operational-snapshot/diff-operational-snapshots";
-import { hashOperationalSnapshot } from "@/lib/ai/operational-snapshot/sanitize-snapshot";
+import { enforceSnapshotSize, hashOperationalSnapshot, sanitizeOperationalSnapshot } from "@/lib/ai/operational-snapshot/sanitize-snapshot";
 import type { OperationalSnapshot } from "@/lib/ai/operational-snapshot/types";
 import { unitWorkspacePath } from "@/lib/ai/operational-snapshot/source-paths";
 
@@ -57,7 +57,7 @@ test("diff with no baseline reports baselineAvailable false and no invented chan
   assert.equal(diff.items.length, 0);
 });
 
-test("Ready → Needs Attention and Needs Attention → Ready are detected", () => {
+test("only matched locations establish readiness transitions", () => {
   const baseline = baseSnapshot({
     generatedAt: "2026-07-13T10:00:00.000Z",
     priorityLocations: [
@@ -98,12 +98,19 @@ test("Ready → Needs Attention and Needs Attention → Ready are detected", () 
     baselineHash: "b",
   });
   assert.ok(diff.items.some((i) => /West Servery.*Needs Attention/i.test(i.text)));
-  assert.ok(diff.items.some((i) => /2A MLK.*no longer needs attention/i.test(i.text)));
+  assert.ok(!diff.items.some((i) => i.text.includes("2A MLK")));
   assert.equal(diff.readinessMoves.toNeedsAttention >= 1, true);
-  assert.equal(diff.readinessMoves.toReady >= 1, true);
+  assert.equal(diff.readinessMoves.toReady, 0);
+
+  const ready = baseSnapshot({
+    priorityLocations: [{ ...baseline.priorityLocations[1]!, state: "ready" }],
+  });
+  const verified = diffOperationalSnapshots({ current: ready, baseline, currentHash: "ready" });
+  assert.equal(verified.readinessMoves.toReady, 1);
+  assert.ok(verified.items.some((i) => i.direction === "improved" && /to Ready/.test(i.text)));
 });
 
-test("new and resolved issues, staffing gaps, and inspections appear", () => {
+test("count changes do not establish individual resolutions", () => {
   const baseline = baseSnapshot({
     staffing: { gaps: 0, thinCoverage: 0, openCallDowns: 1 },
     issues: { urgent: 0, high: 0, inProgress: 0, supplyShorts: 0 },
@@ -121,15 +128,16 @@ test("new and resolved issues, staffing gaps, and inspections appear", () => {
     baselineHash: "b",
   });
   assert.ok(diff.items.some((i) => /coverage gap/i.test(i.text) && i.direction === "new"));
-  assert.ok(diff.items.some((i) => /call-down/i.test(i.text) && i.direction === "improved"));
+  assert.ok(diff.items.some((i) => /call-off/i.test(i.text) && i.direction === "decreased"));
   assert.ok(diff.items.some((i) => /urgent\/high/i.test(i.text)));
   assert.ok(diff.items.some((i) => /supply shortage/i.test(i.text)));
   assert.ok(diff.items.some((i) => /overdue inspection/i.test(i.text) && i.direction === "new"));
-  assert.ok(diff.items.some((i) => /open inspection finding/i.test(i.text) && i.direction === "improved"));
+  assert.ok(diff.items.some((i) => /open inspection finding/i.test(i.text) && i.direction === "decreased"));
 });
 
-test("handoff added and removed are detected; ordering is deterministic", () => {
+test("only current handoff details appear and ordering is deterministic", () => {
   const baseline = baseSnapshot({
+    allowedSourcePaths: ["/repairs/1"],
     handoffs: [
       {
         type: "open_repair",
@@ -156,7 +164,7 @@ test("handoff added and removed are detected; ordering is deterministic", () => 
     b.items.map((i) => i.sortKey),
   );
   assert.ok(a.items.some((i) => i.direction === "new" && /Coverage gap/i.test(i.text)));
-  assert.ok(a.items.some((i) => i.direction === "improved" && /Dishwasher/i.test(i.text)));
+  assert.doesNotMatch(JSON.stringify(a), /Dishwasher|resolved|repairs\/1/i);
 });
 
 test("diff output does not include PII-shaped fields", () => {
@@ -172,4 +180,62 @@ test("diff output does not include PII-shaped fields", () => {
   });
   const json = JSON.stringify(diff);
   assert.doesNotMatch(json, /employeeName|email|@example\.com/i);
+});
+
+test("a seventh call-off displaces an open item, even when all seven still exist", () => {
+  const rows = Array.from({ length: 7 }, (_, i) => ({
+    type: "call_down", location: `Room ${i}`, summary: `Call-off ${i}`, sourcePath: "/staffing",
+  }));
+  const baseline = sanitizeOperationalSnapshot(baseSnapshot({ handoffs: rows.slice(1) }));
+  const current = sanitizeOperationalSnapshot(baseSnapshot({ handoffs: rows }));
+  assert.equal(baseline.handoffs.length, 6);
+  assert.equal(current.handoffs.length, 6);
+  const three = enforceSnapshotSize(current, JSON.stringify(current).length - 1);
+  const none = enforceSnapshotSize(current, 1);
+  assert.deepEqual([three.handoffs.length, none.handoffs.length], [3, 0]);
+  for (const sample of [current, three, none]) {
+    const diff = diffOperationalSnapshots({ current: sample, baseline, currentHash: "sample" });
+    assert.doesNotMatch(JSON.stringify(diff), /resolved|improved|Call-off 6/i);
+  }
+});
+
+test("lists can lose a row at the same address without establishing a resolution", () => {
+  const current = baseSnapshot();
+  const baseline = baseSnapshot({ handoffs: [
+    ...current.handoffs, { ...current.handoffs[0]!, summary: "Other handoff" },
+  ] });
+  assert.deepEqual(diffOperationalSnapshots({ current, baseline, currentHash: "a" }).items, []);
+});
+
+test("different days and Departments cannot supply changes or prior links", () => {
+  const current = baseSnapshot();
+  for (const change of [
+    { serviceDate: "2026-07-12" }, { activeDepartment: "EVS" as const },
+    { departmentId: "different" }, { timezone: "UTC-other" },
+  ]) {
+    const baseline = baseSnapshot({ ...change, allowedSourcePaths: ["/repairs/old"] });
+    const diff = diffOperationalSnapshots({ current, baseline, currentHash: "c" });
+    assert.equal(diff.baselineAvailable, false);
+    assert.equal(diff.baselineHash, null);
+    assert.deepEqual(diff.items, []);
+    assert.ok(!diff.allowedSourcePaths.includes("/repairs/old"));
+  }
+});
+
+test("unmeasured metrics cannot become decreases and current permissions govern links", () => {
+  const baseline = baseSnapshot();
+  const current = baseSnapshot({
+    issues: null, inspections: null, readiness: null,
+    staffing: { gaps: null, thinCoverage: null, openCallDowns: baseline.staffing.openCallDowns },
+    allowedSourcePaths: [],
+  });
+  for (const [left, right] of [[current, baseline], [baseline, current]] as const) {
+    const diff = diffOperationalSnapshots({ current: left, baseline: right, currentHash: "new" });
+    assert.deepEqual(diff.items, []);
+  }
+  const changed = { ...current, staffing: { ...current.staffing, openCallDowns: 20 } };
+  const diff = diffOperationalSnapshots({ current: changed, baseline, currentHash: "new" });
+  assert.deepEqual(diff.allowedSourcePaths, []);
+  assert.equal(diff.items.length, 1);
+  assert.equal(diff.items[0]?.sourcePath, null);
 });

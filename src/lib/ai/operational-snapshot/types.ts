@@ -31,26 +31,29 @@ export type OperationalSnapshot = {
   timezone: string;
   serviceDate: string;
   activeDepartment: OperationalDepartmentKey | "ALL";
+  /** Server-selected Department. Older unscoped cache entries lack this ID. */
+  departmentId?: string;
   /** Published Cycle and Phase underway now. Null when none is. */
   activeOperation: OperationalSnapshotActiveOperation | null;
-  readiness: {
+  /** Null means the reader did not establish this signal. Zero is a measured count. */
+  readiness: null | {
     ready: number;
     inProgress: number;
     needsAttention: number;
   };
   priorityLocations: OperationalSnapshotPriorityLocation[];
   staffing: {
-    gaps: number;
-    thinCoverage: number;
+    gaps: number | null;
+    thinCoverage: number | null;
     openCallDowns: number;
   };
-  issues: {
+  issues: null | {
     urgent: number;
     high: number;
     inProgress: number;
     supplyShorts: number;
   };
-  inspections: {
+  inspections: null | {
     overdue: number;
     dueNow: number;
     openFindings: number;
@@ -63,5 +66,7 @@ export type OperationalSnapshot = {
 export type BuildOperationalSnapshotInput = {
   facilityId: string;
   departmentContext?: OperationalDepartmentKey | null;
+  departmentId?: string;
+  includeOperation?: boolean;
   now?: Date;
 };

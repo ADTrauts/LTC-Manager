@@ -58,6 +58,7 @@ export function sanitizeOperationalSnapshot(snapshot: OperationalSnapshot): Oper
     timezone: snapshot.timezone,
     serviceDate: snapshot.serviceDate,
     activeDepartment: snapshot.activeDepartment,
+    departmentId: snapshot.departmentId,
     activeOperation: snapshot.activeOperation
       ? {
           label: snapshot.activeOperation.label,
@@ -66,7 +67,7 @@ export function sanitizeOperationalSnapshot(snapshot: OperationalSnapshot): Oper
           source: snapshot.activeOperation.source,
         }
       : null,
-    readiness: {
+    readiness: snapshot.readiness && {
       ready: snapshot.readiness.ready,
       inProgress: snapshot.readiness.inProgress,
       needsAttention: snapshot.readiness.needsAttention,
@@ -77,13 +78,13 @@ export function sanitizeOperationalSnapshot(snapshot: OperationalSnapshot): Oper
       thinCoverage: snapshot.staffing.thinCoverage,
       openCallDowns: snapshot.staffing.openCallDowns,
     },
-    issues: {
+    issues: snapshot.issues && {
       urgent: snapshot.issues.urgent,
       high: snapshot.issues.high,
       inProgress: snapshot.issues.inProgress,
       supplyShorts: snapshot.issues.supplyShorts,
     },
-    inspections: {
+    inspections: snapshot.inspections && {
       overdue: snapshot.inspections.overdue,
       dueNow: snapshot.inspections.dueNow,
       openFindings: snapshot.inspections.openFindings,

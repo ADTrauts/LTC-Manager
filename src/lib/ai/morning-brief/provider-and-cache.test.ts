@@ -346,3 +346,28 @@ test("SSR path does not call provider", async () => {
     setAiProviderForTests(null);
   }
 });
+
+test("unmeasured readiness and coverage bypass cached prose and the provider, even with zero call-offs", async () => {
+  const cache = createMemoryBriefCacheStore();
+  let calls = 0;
+  cache.findByHash = async () => { calls++; throw new Error("no cached prose"); };
+  setAiProviderForTests(stubProvider(async () => { calls++; throw new Error("no provider"); }));
+  try {
+    const view = await getOrGenerateMorningBrief({ facilityId: "synthetic", allowProvider: true }, {
+      config: loadAiConfiguration({ AI_BRIEF_ENABLED: "true" }),
+      cache,
+      buildSnapshot: async () => ({
+        ...snapshot(), readiness: null, priorityLocations: [],
+        staffing: { gaps: null, thinCoverage: null, openCallDowns: 0 },
+        issues: null, inspections: null,
+      }),
+    });
+    assert.equal(view.origin, "fallback");
+    assert.equal(view.fallbackReason, "incomplete_snapshot");
+    assert.equal(calls, 0);
+    assert.match(view.result.watchItems[0]!, /0 call-offs/);
+    assert.doesNotMatch(JSON.stringify(view.result), /on track|no needs attention|routine work can wait/i);
+  } finally {
+    setAiProviderForTests(null);
+  }
+});

@@ -11,6 +11,7 @@ import { generateStructuredResponse, parseJsonObject } from "@/lib/ai/generate-s
 import {
   buildOperationalSnapshot,
   hashOperationalSnapshot,
+  type BuildOperationalSnapshotInput,
   type OperationalSnapshot,
 } from "@/lib/ai/operational-snapshot";
 import type { MorningBriefResult, MorningBriefView } from "@/lib/ai/types";
@@ -18,7 +19,7 @@ import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 
 import { createMemoryBriefCacheStore, type MorningBriefCacheStore } from "./cache-store";
-import { buildFallbackMorningBrief } from "./fallback";
+import { buildFallbackMorningBrief, hasBriefMeasurements } from "./fallback";
 import { createPrismaBriefCacheStore } from "./prisma-cache-store";
 import {
   buildMorningBriefSystemPrompt,
@@ -34,6 +35,8 @@ const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 export type GenerateMorningBriefInput = {
   facilityId: string;
   departmentKey?: OperationalDepartmentKey | null;
+  departmentId?: string;
+  includeOperation?: boolean;
   now?: Date;
   forceRefresh?: boolean;
   /** When true, may call the provider. Default false for SSR. */
@@ -43,11 +46,7 @@ export type GenerateMorningBriefInput = {
 export type MorningBriefDeps = {
   config?: AiConfiguration;
   cache?: MorningBriefCacheStore;
-  buildSnapshot?: (input: {
-    facilityId: string;
-    departmentContext?: OperationalDepartmentKey | null;
-    now?: Date;
-  }) => Promise<OperationalSnapshot>;
+  buildSnapshot?: (input: BuildOperationalSnapshotInput) => Promise<OperationalSnapshot>;
 };
 
 let memoryFallbackCache: MorningBriefCacheStore | null = null;
@@ -145,9 +144,25 @@ export async function getOrGenerateMorningBrief(
   const snapshot = await buildSnapshot({
     facilityId: input.facilityId,
     departmentContext: departmentKey,
+    departmentId: input.departmentId,
+    includeOperation: input.includeOperation,
     now,
   });
   const snapshotHash = hashOperationalSnapshot(snapshot);
+  // Missing measurements cannot support an all-clear, even from an exact cache hit.
+  if (!hasBriefMeasurements(snapshot)) {
+    return toView({
+      result: buildFallbackMorningBrief(snapshot),
+      origin: "fallback",
+      title: "Operational Summary",
+      snapshotHash,
+      provider: null,
+      model: null,
+      fallbackReason: "incomplete_snapshot",
+      canRefresh: false,
+      refreshBlockedReason: "Missing operational measurements.",
+    });
+  }
   const serviceDate = facilityLocalDateToServiceDate(snapshot.serviceDate);
 
   const rate = await evaluateMorningBriefRateLimits({

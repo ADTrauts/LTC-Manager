@@ -20,12 +20,13 @@ type ShiftTransitionSummaryCardProps = {
   canRefresh: boolean;
 };
 
-function originBadge(origin: ShiftTransitionView["origin"]): {
+function originBadge({ origin, result }: ShiftTransitionView): {
   variant: StatusBadgeVariant;
   label: string;
 } {
-  if (origin === "ai") return { variant: "ready", label: "AI-generated" };
-  if (origin === "cached") return { variant: "in_progress", label: "Cached" };
+  if (origin !== "fallback" && result.focus == null) return { variant: "neutral", label: "Operational summary" };
+  if (origin === "ai") return { variant: "neutral", label: "AI-selected highlight" };
+  if (origin === "cached") return { variant: "neutral", label: "Cached highlight" };
   return { variant: "neutral", label: "Operational fallback" };
 }
 
@@ -81,7 +82,7 @@ export function ShiftTransitionSummaryCard({
     startTransition,
   ]);
 
-  const badge = originBadge(summary.origin);
+  const badge = originBadge(summary);
   const refreshAllowed = canRefresh && summary.canRefresh && aiEnabled;
 
   function onRefresh() {
@@ -121,30 +122,8 @@ export function ShiftTransitionSummaryCard({
         </div>
       }
     >
-      <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-        {summary.contextLabel}
-      </p>
       <p className="mt-1 text-base font-semibold text-zinc-900">{summary.result.title}</p>
       <p className="mt-1 text-sm text-zinc-600">{summary.result.summary}</p>
-
-      {summary.result.resolved.length > 0 ? (
-        <div className="mt-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            Resolved this shift
-          </p>
-          <ul className="mt-2 space-y-2">
-            {summary.result.resolved.map((item) => (
-              <li key={item.text}>
-                <OperationalListRow
-                  title={item.text}
-                  status={<StatusBadge variant="ready">Improved</StatusBadge>}
-                  href={item.sourcePath ?? undefined}
-                />
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
 
       {summary.result.carryForward.length > 0 ? (
         <div className="mt-4">
@@ -194,12 +173,6 @@ export function ShiftTransitionSummaryCard({
             ))}
           </ul>
         </div>
-      ) : null}
-
-      {!summary.result.baselineAvailable ? (
-        <p className="mt-3 text-xs text-zinc-500">
-          No comparison baseline was available for this window.
-        </p>
       ) : null}
 
       <p className="mt-4 text-xs text-zinc-500">

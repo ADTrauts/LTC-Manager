@@ -7,10 +7,11 @@ import {
   type MorningBriefCacheStore,
 } from "@/lib/ai/morning-brief/cache-store";
 import { createPrismaBriefCacheStore } from "@/lib/ai/morning-brief/prisma-cache-store";
-import { diffOperationalSnapshots } from "@/lib/ai/operational-snapshot/diff-operational-snapshots";
+import { diffOperationalSnapshots, sameSnapshotScope } from "@/lib/ai/operational-snapshot/diff-operational-snapshots";
 import {
   buildOperationalSnapshot,
   hashOperationalSnapshot,
+  type BuildOperationalSnapshotInput,
   type OperationalSnapshot,
 } from "@/lib/ai/operational-snapshot";
 import { isAiShiftSummaryEnabled } from "@/lib/feature-flags";
@@ -27,13 +28,15 @@ import {
 } from "./prompt";
 import { evaluateShiftTransitionRateLimits } from "./rate-limits";
 import type { ShiftTransitionResult, ShiftTransitionView } from "./types";
-import { validateShiftTransitionResponse } from "./validate-response";
+import { shiftFocusOptions, validateShiftTransitionResponse } from "./validate-response";
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 export type GenerateShiftTransitionInput = {
   facilityId: string;
   departmentKey?: OperationalDepartmentKey | null;
+  departmentId?: string;
+  includeOperation?: boolean;
   now?: Date;
   forceRefresh?: boolean;
   allowProvider?: boolean;
@@ -43,11 +46,7 @@ export type ShiftTransitionDeps = {
   config?: AiConfiguration;
   cache?: MorningBriefCacheStore;
   enabled?: boolean;
-  buildSnapshot?: (input: {
-    facilityId: string;
-    departmentContext?: OperationalDepartmentKey | null;
-    now?: Date;
-  }) => Promise<OperationalSnapshot>;
+  buildSnapshot?: (input: BuildOperationalSnapshotInput) => Promise<OperationalSnapshot>;
   lookbackMs?: number;
 };
 
@@ -161,6 +160,8 @@ export async function getOrGenerateShiftTransition(
   const snapshot = await buildSnapshot({
     facilityId: input.facilityId,
     departmentContext: departmentKey,
+    departmentId: input.departmentId,
+    includeOperation: input.includeOperation,
     now,
   });
   const snapshotHash = hashOperationalSnapshot(snapshot);
@@ -179,10 +180,15 @@ export async function getOrGenerateShiftTransition(
   if (
     baselineRecord?.snapshotJson &&
     baselineRecord.facilityId === input.facilityId &&
-    baselineRecord.departmentKey === departmentKey
+    baselineRecord.departmentKey === departmentKey &&
+    baselineRecord.status !== "FAILED" &&
+    baselineRecord.expiresAt.getTime() > now.getTime() &&
+    sameSnapshotScope(snapshot, baselineRecord.snapshotJson)
   ) {
     const age = now.getTime() - baselineRecord.generatedAt.getTime();
-    if (age > 0 && age <= lookbackMs) {
+    const observedAt = Date.parse(baselineRecord.snapshotJson.generatedAt);
+    if (age > 0 && age <= lookbackMs && observedAt >= now.getTime() - lookbackMs &&
+        observedAt < Date.parse(snapshot.generatedAt) && observedAt < now.getTime()) {
       baseline = baselineRecord.snapshotJson;
       baselineHash = baselineRecord.snapshotHash;
     }
@@ -225,7 +231,7 @@ export async function getOrGenerateShiftTransition(
       : rate.message;
 
   const cacheKeyHash = baselineHash ? `${snapshotHash}:${baselineHash}` : snapshotHash;
-  const cachedExact = await cache.findByHash({
+  const cached = await cache.findByHash({
     facilityId: input.facilityId,
     departmentKey,
     serviceDate,
@@ -233,131 +239,53 @@ export async function getOrGenerateShiftTransition(
     snapshotHash: cacheKeyHash,
   });
 
-  if (cachedExact && cachedExact.status === "READY" && !input.forceRefresh) {
-    const result = cachedExact.resultJson as ShiftTransitionResult;
-    return toView({
-      result,
-      origin: "cached",
-      cardTitle: cardTitleFor(result, "cached"),
-      contextLabel,
-      windowLabel,
-      snapshotHash,
-      baselineSnapshotHash: baselineHash,
-      provider: cachedExact.provider,
-      model: cachedExact.model,
-      fallbackReason: null,
-      canRefresh,
-      refreshBlockedReason,
-    });
-  }
+  const facts = buildFallbackShiftTransition({ current: snapshot, diff, contextLabel });
+  const options = shiftFocusOptions(facts);
+  const view = { contextLabel, windowLabel, snapshotHash, baselineSnapshotHash: baselineHash };
+  const fallbackView = (reason: string) => toView({
+    ...view,
+    result: facts,
+    origin: "fallback",
+    cardTitle: cardTitleFor(facts, "fallback"),
+    provider: null,
+    model: null,
+    fallbackReason: reason,
+    canRefresh: canRefresh && options.length > 0,
+    refreshBlockedReason,
+  });
 
-  const buildFallbackView = (reason: string | null, origin: ShiftTransitionView["origin"] = "fallback") => {
-    const result = buildFallbackShiftTransition({ current: snapshot, diff, contextLabel });
-    return toView({
-      result,
-      origin,
-      cardTitle: cardTitleFor(result, origin),
-      contextLabel,
-      windowLabel,
-      snapshotHash,
-      baselineSnapshotHash: baselineHash,
-      provider: null,
-      model: null,
-      fallbackReason: reason,
-      canRefresh,
-      refreshBlockedReason,
-    });
-  };
+  if (!enabled) return fallbackView("disabled");
+  if (!options.length) return fallbackView("no_observations");
 
-  if (!enabled || !input.allowProvider) {
-    if (cachedExact) {
-      const isAi = cachedExact.status === "READY";
-      const result = cachedExact.resultJson as ShiftTransitionResult;
-      return toView({
-        result,
-        origin: isAi ? "cached" : "fallback",
-        cardTitle: cardTitleFor(result, isAi ? "cached" : "fallback"),
-        contextLabel,
-        windowLabel,
-        snapshotHash,
-        baselineSnapshotHash: baselineHash,
-        provider: isAi ? cachedExact.provider : null,
-        model: isAi ? cachedExact.model : null,
-        fallbackReason: isAi ? null : cachedExact.errorCode ?? "cached_fallback",
-        canRefresh,
-        refreshBlockedReason,
-      });
+  // Never replay cached prose, including on SSR and rate-limited refreshes.
+  if (
+    cached?.status === "READY" &&
+    cached.promptVersion === SHIFT_TRANSITION_PROMPT_VERSION &&
+    cached.generatedAt.getTime() <= now.getTime() &&
+    cached.expiresAt.getTime() > now.getTime() &&
+    cached.baselineSnapshotHash === baselineHash &&
+    (!input.forceRefresh || !input.allowProvider || !rate.ok)
+  ) {
+    const stored = cached.resultJson;
+    if (stored && typeof stored === "object" && "focus" in stored) {
+      try {
+        const result = validateShiftTransitionResponse({ focus: stored.focus }, facts);
+        return toView({
+          ...view, result, origin: "cached", cardTitle: cardTitleFor(result, "cached"),
+          provider: cached.provider, model: cached.model, fallbackReason: null,
+          canRefresh, refreshBlockedReason,
+        });
+      } catch (error) {
+        if (!(error instanceof AiInvalidResponseError)) throw error;
+      }
     }
-    return buildFallbackView(enabled ? "awaiting_generation" : "disabled");
   }
 
-  if (!rate.ok) {
-    if (cachedExact) {
-      const result = cachedExact.resultJson as ShiftTransitionResult;
-      const isAi = cachedExact.status === "READY";
-      return toView({
-        result,
-        origin: isAi ? "cached" : "fallback",
-        cardTitle: cardTitleFor(result, isAi ? "cached" : "fallback"),
-        contextLabel,
-        windowLabel,
-        snapshotHash,
-        baselineSnapshotHash: baselineHash,
-        provider: isAi ? cachedExact.provider : null,
-        model: isAi ? cachedExact.model : null,
-        fallbackReason: rate.reason,
-        canRefresh: false,
-        refreshBlockedReason: rate.message,
-      });
-    }
-    const fallback = buildFallbackShiftTransition({ current: snapshot, diff, contextLabel });
-    await persistShiftBrief({
-      cache,
-      facilityId: input.facilityId,
-      departmentKey,
-      serviceDateKey: snapshot.serviceDate,
-      snapshotHash: cacheKeyHash,
-      snapshot,
-      baselineSnapshotHash: baselineHash,
-      windowStart: baseline ? new Date(baseline.generatedAt) : null,
-      windowEnd: now,
-      result: fallback,
-      provider: "none",
-      model: "fallback",
-      status: "FALLBACK",
-      latencyMs: null,
-      errorCode: rate.reason,
-      now,
-    });
-    return toView({
-      result: fallback,
-      origin: "fallback",
-      cardTitle: cardTitleFor(fallback, "fallback"),
-      contextLabel,
-      windowLabel,
-      snapshotHash,
-      baselineSnapshotHash: baselineHash,
-      provider: null,
-      model: null,
-      fallbackReason: rate.reason,
-      canRefresh: false,
-      refreshBlockedReason: rate.message,
-    });
-  }
+  if (!rate.ok) return fallbackView(rate.reason);
+  if (!input.allowProvider) return fallbackView("awaiting_generation");
 
   try {
-    const promptPayload = {
-      contextLabel,
-      windowLabel,
-      baselineAvailable: diff.baselineAvailable,
-      current: snapshot,
-      diff: {
-        readinessMoves: diff.readinessMoves,
-        items: diff.items.slice(0, 20),
-        allowedSourcePaths: diff.allowedSourcePaths,
-      },
-    };
-    const payloadJson = JSON.stringify(promptPayload);
+    const payloadJson = JSON.stringify({ options });
     if (payloadJson.length > config.maxSnapshotChars * 2) {
       throw new AiInvalidResponseError("Shift transition payload exceeded maximum size.");
     }
@@ -372,30 +300,7 @@ export async function getOrGenerateShiftTransition(
       },
     );
 
-    let parsed = parseJsonObject(generation.rawText);
-
-    if (
-      generation.provider === "mock" &&
-      parsed &&
-      typeof parsed === "object" &&
-      Array.isArray((parsed as { carryForward?: unknown }).carryForward) &&
-      (parsed as { carryForward: unknown[] }).carryForward.length === 0
-    ) {
-      const grounded = buildFallbackShiftTransition({ current: snapshot, diff, contextLabel });
-      parsed = {
-        ...grounded,
-        title: grounded.title,
-        summary: grounded.summary,
-        generatedAt: new Date().toISOString(),
-      };
-    }
-
-    const result = validateShiftTransitionResponse(
-      parsed,
-      diff.allowedSourcePaths,
-      new Date().toISOString(),
-      diff.baselineAvailable,
-    );
+    const result = validateShiftTransitionResponse(parseJsonObject(generation.rawText), facts);
 
     await persistShiftBrief({
       cache,
@@ -432,7 +337,7 @@ export async function getOrGenerateShiftTransition(
     });
   } catch (error) {
     const code = isAiError(error) ? error.code : "PROVIDER_FAILURE";
-    const fallback = buildFallbackShiftTransition({ current: snapshot, diff, contextLabel });
+    const fallback = facts;
     await persistShiftBrief({
       cache,
       facilityId: input.facilityId,

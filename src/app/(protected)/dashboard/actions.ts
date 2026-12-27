@@ -7,7 +7,8 @@ import { hasAtLeastRole } from "@/lib/access";
 import { getOrGenerateMorningBrief } from "@/lib/ai";
 import { isAiBriefEnabled } from "@/lib/feature-flags";
 import { requireFacilitySession } from "@/lib/facility-context";
-import { parseOperationalDepartmentKey } from "@/lib/department-admission";
+import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
+import { resolveBriefScope } from "@/lib/ai/operational-snapshot/brief-scope";
 import { ACTIVE_DEPARTMENT_COOKIE } from "@/lib/department-nav";
 import { listEligibleCards } from "@/lib/dashboard/cards/eligibility";
 import { resolveDepartmentDashboardCapabilities } from "@/lib/dashboard/capabilities";
@@ -38,10 +39,6 @@ export type MorningBriefActionResult =
   | { ok: true; brief: MorningBriefView }
   | { ok: false; message: string };
 
-function parseDepartmentKey(value: unknown): string | null {
-  return parseOperationalDepartmentKey(value);
-}
-
 /** Manager+ may trigger provider generation / refresh. */
 export async function refreshMorningBriefAction(input: {
   departmentKey?: string | null;
@@ -56,17 +53,19 @@ export async function refreshMorningBriefAction(input: {
       return { ok: false, message: "Morning Brief AI is disabled." };
     }
 
+    const nav = await resolveActiveDepartmentForShell(session, await cookies());
+    const scope = await resolveBriefScope(session, nav, input.departmentKey);
+    if (!scope) return { ok: false, message: "This summary is unavailable for the selected Department." };
+
     const brief = await getOrGenerateMorningBrief({
-      facilityId: session.facilityId,
-      departmentKey: parseDepartmentKey(input.departmentKey),
+      ...scope,
       allowProvider: true,
       forceRefresh: Boolean(input.forceRefresh),
     });
 
     return { ok: true, brief };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to generate Morning Brief.";
-    return { ok: false, message };
+  } catch {
+    return { ok: false, message: "Unable to load the operational summary." };
   }
 }
 
