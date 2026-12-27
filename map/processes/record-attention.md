@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-26
-revision: 9c148ec58191743d07aa78ad33f3eee4f212969d
+verified_on: 2026-12-27
+revision: dcee67b403f9fdf7945b5315c02ed6f439bbd088
 ---
 
 # From a saved check to Dashboard attention
@@ -10,9 +10,15 @@ revision: 9c148ec58191743d07aa78ad33f3eee4f212969d
 
 ## Trace the row
 
-1. [The card loader](../../src/lib/dashboard/cards/load.ts#L470-L485) selects the engine. [`attentionFromRecords`](../../src/lib/dashboard/attention-mappers/records.ts#L29-L106) skips legacy input, reads room evidence first and merges matching Run keys while keeping a known deadline. A Run-only row passes `false` for review, so that path alone cannot establish the supervisor flag.
+1. [The card loader](../../src/lib/dashboard/cards/load.ts#L505-L530) selects the engine. [`attentionFromRecords`](../../src/lib/dashboard/attention-mappers/records.ts#L29-L123) skips legacy input, reads room evidence first and merges matching Run keys while keeping a known deadline. A Run-only row passes `false` for review, so that path alone cannot establish the supervisor flag.
 2. [`recordSeverity`](../../src/lib/dashboard/attention-mappers/records.ts#L10-L17) checks overdue and due first. Either completed exception can yield `watch`. A saved check can still attract attention without reopening employee work.
-3. [`mergeAttentionItems`](../../src/lib/dashboard/attention.ts#L61-L108) can fold a Record into a matching Department and location row. [The loader](../../src/lib/dashboard/cards/load.ts#L604-L612) then [checks viewer scope and routes](../../src/lib/dashboard/attention.ts#L110-L120). A missing standalone row does not establish resolution.
+3. [`mergeAttentionItems`](../../src/lib/dashboard/attention.ts#L61-L108) can fold a Record into a matching Department and location row. [The loader](../../src/lib/dashboard/cards/load.ts#L651-L659) then [checks viewer scope and routes](../../src/lib/dashboard/attention.ts#L110-L120). A missing standalone row does not establish resolution.
+
+## Why is this flagged?
+
+A manager can ask from a visible saved exception on the full Records card. The [scoped Run read](../../src/lib/dashboard/facts.ts#L298-L311) requests the [original revision](../../src/lib/canonical-logs/load-run-requirements.ts#L269-L300) for eligible password sessions. [Match the exact key, day and saved destination](../../src/lib/dashboard/cards/load.ts#L281-L340). The [Dashboard button](../../src/components/dashboard/dashboard-screen.tsx#L191-L235) sends that revision to the [saved Record verifier](../objects/record-requirement.md#when-can-vssyl-explain-the-review-flag). That page checks access and evidence again. Never derive a review decision from the card.
+
+“Completed” counts closed checks, including exceptions. It says nothing about punctuality. A [flagged row keeps its deadline for sorting](../../src/lib/dashboard/clock-attention.ts#L59-L63) without a late label. A partial read keeps known alerts, omits totals and withholds shortcuts. Check [restricted and incomplete cards](../../src/lib/dashboard/cards/record-flag.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-records.spec.ts#L297-L313).
 
 ## If you change this
 
@@ -21,8 +27,8 @@ revision: 9c148ec58191743d07aa78ad33f3eee4f212969d
 | Surface | Follow the displayed words | Check |
 | --- | --- | --- |
 | Records card | [`presentRecords`](../../src/lib/dashboard/cards/present.ts#L301-L338) | [Summary and full states](../../src/lib/dashboard/cards/present.hermetic.test.ts#L193-L201) |
-| Needs attention | [`presentAttention`](../../src/lib/dashboard/cards/present.ts#L433-L449) and [row title](../../src/components/dashboard/dashboard-screen.tsx#L183-L220) | [Severity](../../src/lib/dashboard/attention.hermetic.test.ts#L205-L257) and [location folding](../../src/lib/dashboard/attention.hermetic.test.ts#L379-L410) |
-| Clock pair | [`presentClockAttention`](../../src/lib/dashboard/clock-attention.ts#L135-L170) and [heading and rows](../../src/components/dashboard/clock-pair/clock-pair.tsx#L509-L580) | [Clock attention](../../src/lib/dashboard/clock-attention.hermetic.test.ts#L71-L84) |
+| Needs attention | [`presentAttention`](../../src/lib/dashboard/cards/present.ts#L433-L449) and [row title](../../src/components/dashboard/dashboard-screen.tsx#L184-L219) | [Severity](../../src/lib/dashboard/attention.hermetic.test.ts#L205-L257) and [location folding](../../src/lib/dashboard/attention.hermetic.test.ts#L379-L410) |
+| Clock pair | [`presentClockAttention`](../../src/lib/dashboard/clock-attention.ts#L136-L171) and [heading and rows](../../src/components/dashboard/clock-pair/clock-pair.tsx#L509-L580) | [Clock attention](../../src/lib/dashboard/clock-attention.hermetic.test.ts#L134-L150) |
 
 Add a focused assertion for any new wording. Existing behavior tests do not certify new copy.
 
