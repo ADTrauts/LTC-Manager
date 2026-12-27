@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { jobFlowItemFromHarborEvidence } from "./job-flow-item";
 import { composeEmployeeRuntimeFlow } from "./compose";
 import { presentEmployeeRuntimeExperience } from "./present";
 import { spaceRefsFromAssignmentLocations } from "./assigned-spaces";
@@ -71,15 +72,6 @@ function state(input: {
         spaceId: input.spaceId,
         name: input.name,
       }),
-      operationalType: {
-        state: "assigned",
-        key: "SERVERY",
-        name: "Servery",
-        id: "ot",
-        profileId: "p1",
-        profileVersion: 1,
-        profileStatus: "ACTIVE",
-      },
       cycleSetRef: null,
       coverageExpectationRefs: [],
       logAttachmentRefs: [],
@@ -148,7 +140,6 @@ function state(input: {
       input.nextLabel && input.nextAt
         ? { kind: "key_time", at: input.nextAt, label: input.nextLabel, sourceId: `${input.spaceId}-next` }
         : null,
-    asOf: { now: NOW, operationalDateKey: DAY, timezone: "America/New_York" },
   });
 }
 
@@ -309,5 +300,64 @@ test("an equal opaque id from another domain does not steal the Food Temperature
     });
     assert.equal(view.next?.label, "Food Temperature");
     assert.equal(view.next?.href, food.href);
+  }
+});
+
+function selectedFlow() {
+  return flow([state({
+    spaceId: "s07", name: "2C Front Park", operation: "Lunch",
+    nextLabel: null, nextAt: null, overdueStart: true,
+  })]);
+}
+
+function roomNext(value: ReturnType<typeof flow>, grain: "space" | "neighborhood" = "space") {
+  return presentEmployeeRuntimeExperience({
+    flow: value, grain, spaceId: grain === "space" ? "s07" : null,
+    landingUnitId: "front-park", timezone: "America/New_York",
+  }).next;
+}
+
+test("the assigned room explains the chosen Key Point using the same dated snapshot", () => {
+  const value = selectedFlow();
+  const next = roomNext(value);
+  assert.equal(next?.expectationId, "s07-start");
+  assert.equal(next?.explanation?.observedMs, NOW.getTime());
+  assert.match(next?.explanation?.reason ?? "", /Key Point is overdue/);
+  assert.equal(roomNext(value, "neighborhood")?.explanation, undefined);
+  for (const changed of [
+    { ...value, currentAssignment: null },
+    { ...value, evaluatedAt: undefined },
+    { ...value, device: { ...value.device, mismatch: true } },
+    { ...value, offline: { ...value.offline, stale: true } },
+    { ...value, responsibility: { ...value.responsibility, assignedSpaceIds: [] } },
+    { ...value, items: [...value.items, ...value.items] },
+    ...[{ actualLocal: "12:03" }, { spaceId: "other" }, { expectationId: "wrong" },
+      { serviceDate: "2026-12-13" }, { acceptsCompletion: false }, { effectiveAt: null },
+      { statusKey: "recorded" }].map(patch => ({
+        ...value, milestones: value.milestones.map(row => ({ ...row, ...patch })),
+      })),
+  ]) assert.equal(roomNext(changed)?.explanation, undefined);
+});
+
+test("only the exact open Record can explain its place in the room queue", () => {
+  const value = selectedFlow();
+  const row: typeof value.evidence[number] = {
+    attachmentId: "a", requirementKey: "r", displayName: "Food temperature", spaceId: "s07",
+    productState: "DUE", category: "due_now", serviceDate: DAY, timelineMode: "operational",
+    recordId: null, href: null, catalogStableKey: null, acceptsCompletion: true,
+    window: { start: "12:00", end: "12:30", endsAt: new Date("2026-12-14T17:30:00Z") },
+  };
+  const item = jobFlowItemFromHarborEvidence(row);
+  const both = { ...value, evidence: [row], items: [item, ...value.items] };
+  assert.match(roomNext(both)?.explanation?.reason ?? "", /Key Point/);
+  const only = { ...both, items: [item] };
+  assert.match(roomNext(only)?.explanation?.reason ?? "", /Record check is due/);
+  for (const change of [
+    { recordId: "saved" }, { reviewRequired: true }, { acceptsCompletion: false },
+    { serviceDate: "2026-12-13" }, { timelineMode: "forecast" as const },
+    { spaceId: "other" }, { requirementKey: "different" },
+  ]) {
+    const changed = { ...only, evidence: [{ ...row, ...change }] };
+    assert.equal(roomNext(changed)?.explanation, undefined);
   }
 });

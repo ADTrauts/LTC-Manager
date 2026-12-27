@@ -131,3 +131,21 @@ for (const start of [serviceStart, revisedStart]) {
     assert.equal(result.shown?.note, null);
   });
 }
+
+test("a flagged Record keeps the deadline without claiming the saved check is late", () => {
+  const watch = {
+    ...shown([]).owner!,
+    source: "records" as const,
+    severity: "watch" as const,
+    detail: "2C",
+    href: "/staffing/logs/records/record",
+    dueAt: NOON,
+  };
+  const view = presentClockAttention(
+    { state: "ready", model: { lines: [], metrics: [] }, attention: [watch] } as never,
+    { now: NOW, timeZone: TZ },
+  );
+  assert.equal(view.items[0]?.note, null);
+  assert.equal(watch.dueAt, NOON);
+  assert.equal(shown([]).shown?.note, "8m past plan");
+});

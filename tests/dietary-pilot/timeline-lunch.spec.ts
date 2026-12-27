@@ -144,6 +144,14 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await expect(staff.page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
     const prepare = staff.page.getByTestId("space-offline-prepare");
     await expect(prepare, "Lunch certification starts from an unprepared room").toBeVisible({ timeout: 30_000 });
+    const why = next.getByRole("button", { name: "Why is this next?" });
+    await why.click();
+    await expect(next.getByRole("status")).toContainText("This Key Point");
+    await expect(next.getByRole("status")).toContainText("Job Flow as of");
+    expect(preparations).toBe(0);
+    await expect(staff.page).toHaveURL(here.href);
+    await why.click();
+    await expect(why).toHaveAttribute("aria-expanded", "false");
     await start.click();
     await expect(staff.page).toHaveURL(here.href);
     await expect(prepare).toBeFocused();

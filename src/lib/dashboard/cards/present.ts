@@ -314,17 +314,17 @@ export function presentRecords(input: {
   );
   const overdue = attention.filter((item) => item.severity === "act_now").length;
   const due = attention.filter((item) => item.severity === "due_soon").length;
-  const onTime = input.requirements.filter((row) => row.productState === "COMPLETED" || row.productState === "COMPLETED_WITH_EXCEPTION").length;
+  const completed = input.requirements.filter((row) => row.productState === "COMPLETED" || row.productState === "COMPLETED_WITH_EXCEPTION").length;
   if (input.mode === "summary") {
     return summary([
       metric("Overdue", overdue, tone(overdue, 0)),
       metric("Due", due, tone(0, due)),
-      metric("On time", onTime, "ok"),
+      metric("Completed", completed, "ok"),
     ]);
   }
-  if (attention.length === 0) return quiet("Records are on time.");
+  if (attention.length === 0) return quiet("No Records need attention in this view.");
   return ready(
-    [metric("Overdue", overdue, tone(overdue, 0)), metric("Due", due, tone(0, due)), metric("On time", onTime, "ok")],
+    [metric("Overdue", overdue, tone(overdue, 0)), metric("Due", due, tone(0, due)), metric("Completed", completed, "ok")],
     attention.map((item) =>
       line({
         id: item.id,

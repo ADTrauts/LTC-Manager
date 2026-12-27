@@ -57,7 +57,8 @@ type TimingContext = { now: Date; timeZone: string; states?: readonly RuntimeLoc
  * A same-room milestone is not that issue. An unmatched or ambiguous time stays blank.
  */
 function timingNote(item: DashboardAttentionItem, context: TimingContext | undefined): string | null {
-  if (!context) return null;
+  // The window end still orders this row. A watch flag is not an overdue employee task.
+  if (!context || (item.source === "records" && item.severity === "watch")) return null;
   if (item.detail && /Overdue|Due ·|past plan|Revised to/.test(item.detail)) return null;
   const deadline = verifiedDeadline(item, context);
   if (!deadline) return null;

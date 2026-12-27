@@ -45,6 +45,8 @@ export type RunLogRequirementView = {
   windowStartsAt: string | null;
   windowEndsAt: string | null;
   recordId: string | null;
+  /** Optional display stamp for a fresh check on the saved Record. Never grants access. */
+  flagRevision?: string;
   fields: LogRequirement["fields"];
   rules: CatalogEvidenceRule[];
   sections: Array<{

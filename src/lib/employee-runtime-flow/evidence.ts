@@ -81,6 +81,7 @@ export function presentHarborEvidenceItem(
     acceptsCompletion: entry.acceptsCompletion,
     reviewRequired: entry.reviewRequired,
     timelineMode: mode,
+    serviceDate: context?.serviceDate,
   };
 }
 

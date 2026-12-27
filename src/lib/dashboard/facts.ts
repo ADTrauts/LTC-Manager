@@ -298,6 +298,8 @@ export function createDashboardFactPack(
     runLogRequirements: (departmentId) =>
       scoped("runLogRequirements", departmentId, async () => {
         const loaded = await sources.loadFacilityRunLogRequirements({
+          includeFlagRevisions: session.scopeKind === "facility" && session.accessKind == null &&
+            session.authKind === "user" && session.authMethod === "PASSWORD" && viewer.departmentAccess[departmentId] === "MANAGE",
           client: sources.db,
           session: facilitySession(),
           facilityId,

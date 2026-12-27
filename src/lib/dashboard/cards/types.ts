@@ -82,6 +82,8 @@ export type DashboardCardLine = {
   detail: string | null;
   tone: DashboardMetricTone;
   href: string | null;
+  /** Present only on a completed exception with an authorized saved Record destination. */
+  flagRevision?: string;
 };
 
 /** Full card. Small sizes show the first metric; medium and large add lines. */
