@@ -178,6 +178,7 @@ async function loadCardView({
     item.id === "call-offs-incomplete" ||
     item.id === "coverage-incomplete" ||
     item.id === "maintenance-incomplete" ||
+    item.id === "records-incomplete" ||
     item.id === "pm-incomplete";
   const criticalLines = lines.filter(availabilityLine);
   const ordinaryLines = lines.filter((item) => !availabilityLine(item));
@@ -189,13 +190,15 @@ async function loadCardView({
       : [...keptLines, ...criticalLines.filter((item) => !keptIds.has(item.id))];
   const shownLines = visibleLines.map((item) => ({
     ...item,
+    flagRevision: eligible.card.id === "records_due" && eligible.form === "full" && eligible.actionsAllowed
+      ? item.flagRevision : undefined,
     href: item.href && isDashboardHrefAuthorized(viewer, item.href) ? dashboardHrefForViewer(viewer, item.href) : null,
   }));
   const headerHref = !restricted && eligible.drillDown?.href ? dashboardHrefForViewer(viewer, eligible.drillDown.href) : null;
   return { state, message, metrics: shownMetrics, lines: shownLines, headerHref };
 }
 
-function CardMarkup({ view, title }: { view: CardView; title: string }) {
+function CardMarkup({ view, title, showReasons = false }: { view: CardView; title: string; showReasons?: boolean }) {
   return (
     <>
       <h2 className="text-sm font-semibold text-zinc-900">{title}</h2>
@@ -214,6 +217,18 @@ function CardMarkup({ view, title }: { view: CardView; title: string }) {
                     <span className="text-zinc-900">{item.title}</span>
                   )}
                   {item.detail ? <p className="text-zinc-600">{item.detail}</p> : null}
+                  {showReasons && item.href && item.flagRevision ? (
+                    <form method="get" action={`${item.href}#record-explanation`} className="print:hidden">
+                      <button
+                        type="submit"
+                        name="explain"
+                        value={item.flagRevision}
+                        className="inline-flex min-h-11 items-center rounded-md font-medium text-teal-800 underline decoration-teal-300 underline-offset-4 hover:decoration-teal-800 focus-visible:outline-2 focus-visible:outline-teal-700"
+                      >
+                        Why is this flagged?<span className="sr-only"> {item.title}</span>
+                      </button>
+                    </form>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -254,6 +269,7 @@ async function DashboardCardFrame({
   eligible,
   size,
   rows,
+  showReasons,
   faultCardId,
 }: {
   viewer: DashboardViewer;
@@ -261,6 +277,7 @@ async function DashboardCardFrame({
   eligible: EligibleDashboardCard;
   size: CardSize;
   rows: 1 | 2 | 3;
+  showReasons: boolean;
   faultCardId: string | null;
 }) {
   const view = await loadCardView({ viewer, facts, eligible, size, faultCardId });
@@ -273,7 +290,7 @@ async function DashboardCardFrame({
       data-size={size}
       data-rows={String(rows)}
     >
-      <CardMarkup view={view} title={eligible.card.title} />
+      <CardMarkup view={view} title={eligible.card.title} showReasons={showReasons} />
     </article>
   );
 }
@@ -549,6 +566,7 @@ export async function DashboardScreen({
                 eligible={placed.eligible}
                 size={placed.size}
                 rows={placed.rows}
+                showReasons={homePath === "/dashboard"}
                 faultCardId={faultCardId}
               />
             </Suspense>

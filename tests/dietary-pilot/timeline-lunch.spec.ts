@@ -144,6 +144,32 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await expect(staff.page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
     const prepare = staff.page.getByTestId("space-offline-prepare");
     await expect(prepare, "Lunch certification starts from an unprepared room").toBeVisible({ timeout: 30_000 });
+    const why = next.getByRole("button", { name: "Why is this next?" });
+    await why.click();
+    await expect(next.getByRole("status")).toContainText("This Key Point");
+    await expect(next.getByRole("status")).toContainText("Job Flow as of");
+    expect(preparations).toBe(0);
+    await expect(staff.page).toHaveURL(here.href);
+
+    // Simulate the panel after reconciliation cleared its pending flag. No command is submitted.
+    const tablet = staff.page.getByTestId("canonical-space-offline");
+    await tablet.evaluate(root => {
+      const result = document.createElement("p");
+      result.dataset.testid = "space-command-result";
+      result.dataset.syntheticResult = "true";
+      result.textContent = "Result: conflict";
+      root.append(result);
+    });
+    await expect(why).toHaveAttribute("aria-expanded", "false");
+    await expect(next.getByRole("status")).toContainText("unavailable");
+    await why.click();
+    await expect(next).not.toContainText("Job Flow as of");
+    await expect(why).toHaveAttribute("aria-expanded", "false");
+    await tablet.locator('[data-synthetic-result="true"]').evaluate(el => el.remove());
+    await why.click();
+    await expect(why).toHaveAttribute("aria-expanded", "true");
+    await why.click();
+    await expect(why).toHaveAttribute("aria-expanded", "false");
     await start.click();
     await expect(staff.page).toHaveURL(here.href);
     await expect(prepare).toBeFocused();

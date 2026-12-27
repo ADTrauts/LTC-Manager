@@ -69,6 +69,7 @@ export async function loadFacilityRunLogRequirements(
           session: FacilitySession;
           departmentId: string | null;
           partnerRead?: false;
+          includeFlagRevisions?: boolean;
         }
       | {
           departmentId: string;
@@ -154,6 +155,9 @@ export async function loadFacilityRunLogRequirements(
             requirementKey: true,
             logRequirementKey: true,
             status: true,
+            ...(!input.partnerRead && input.includeFlagRevisions
+              ? { updatedAt: true, synchronizedAt: true, followsRecordId: true }
+              : {}),
           },
         });
 
@@ -262,26 +266,38 @@ export async function loadFacilityRunLogRequirements(
     }
   }
 
+  // Carry the version already observed by Run rather than fetching one row per card line.
+  const revisions = new Map<string, { key: string; version: string }>();
+  if (!input.partnerRead && input.includeFlagRevisions) {
+    for (const row of existingRecords) {
+      if (row.followsRecordId === null && row.synchronizedAt && row.updatedAt &&
+          row.requirementKey && row.requirementKey === row.logRequirementKey &&
+          (row.status === "NEEDS_REVIEW" || row.status === "COMPLETED_WITH_CORRECTIVE_ACTION")) {
+        revisions.set(row.id, { key: row.requirementKey, version: row.updatedAt.toISOString() });
+      }
+    }
+  }
   const kept = new Set(dedupeLocationLogRequirements(collected).map((row) => row.requirementKey));
   for (const item of presented) {
     if (!kept.has(item.requirement.requirementKey)) continue;
-    requirements.push(
-      presentRunLogRequirement({
-        requirement: item.requirement,
-        catalogDefinitionName: item.catalogDefinitionName,
-        localDisplayLabel: item.localDisplayLabel,
-        localInstructions: item.localInstructions,
-        catalogInstructions: item.catalogInstructions,
-        targetLabel: item.targetLabel,
-        isManager,
-        rules: item.rules,
-        sections: item.sections,
-        passingScore: item.passingScore,
-        criticalFailureForcesFailure: item.criticalFailureForcesFailure,
-        repeatingGroups: item.repeatingGroups,
-        calculations: item.calculations,
-      }),
-    );
+    const presentedRow = presentRunLogRequirement({
+      requirement: item.requirement,
+      catalogDefinitionName: item.catalogDefinitionName,
+      localDisplayLabel: item.localDisplayLabel,
+      localInstructions: item.localInstructions,
+      catalogInstructions: item.catalogInstructions,
+      targetLabel: item.targetLabel,
+      isManager,
+      rules: item.rules,
+      sections: item.sections,
+      passingScore: item.passingScore,
+      criticalFailureForcesFailure: item.criticalFailureForcesFailure,
+      repeatingGroups: item.repeatingGroups,
+      calculations: item.calculations,
+    });
+    const revision = presentedRow.recordId ? revisions.get(presentedRow.recordId) : null;
+    if (revision && revision.key === presentedRow.requirementKey) presentedRow.flagRevision = revision.version;
+    requirements.push(presentedRow);
   }
 
   const upcomingRows = await input.client.logAttachment.findMany({

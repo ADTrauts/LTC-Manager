@@ -1,3 +1,4 @@
+import { hasAtLeastRole } from "@/lib/access";
 import type { SupervisorAssetExceptionItem } from "@/lib/asset-operations/load-runtime-assets";
 import { projectWorkOrder } from "@/lib/timeline";
 import { workOrderPriorityAuthorityLabel, workOrderStatusAuthorityLabel } from "@/lib/asset-operations/work-order-semantics";
@@ -278,21 +279,65 @@ export async function loadTimelineSummary(input: CardLoadInput): Promise<CardRes
 }
 
 export async function loadRecords(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
-  return presentRecords({ ...(await recordsInput(input)), mode: "full" }) as CardResult<DashboardReadyModel>;
+  const rows = await recordsInput(input);
+  if (!rows) return { state: "unavailable", reason: "error" };
+  const result = presentRecords({ ...rows, mode: "full" }) as CardResult<DashboardReadyModel>;
+  if (rows.incomplete) {
+    if (result.state !== "ready") return { state: "unavailable", reason: "error" };
+    // Keep known alerts. Omit partial totals and all explanation shortcuts.
+    result.model.metrics = [];
+    result.model.lines.push({
+      id: "records-incomplete", title: "Some Records could not be checked",
+      detail: null, tone: "attention", href: null,
+    });
+    return result;
+  }
+  if (result.state !== "ready" || input.size === "S") return result;
+
+  // Only a scoped Run original can supply a revision. A room's watch priority alone cannot.
+  const { viewer } = input;
+  const { session } = viewer;
+  if (session.scopeKind !== "facility" || session.accessKind != null || session.facilityId !== viewer.facilityId ||
+      session.authKind !== "user" || session.authMethod !== "PASSWORD" ||
+      !hasAtLeastRole(session.role, "SUPERVISOR")) return result;
+  const originals = new Map<string, (typeof rows.requirements)[number] | null>();
+  for (const row of rows.requirements) {
+    const key = `records:${row.requirementKey}`;
+    originals.set(key, originals.has(key) ? null : row);
+  }
+  for (const line of result.model.lines) {
+    const row = originals.get(line.id);
+    if (!row?.flagRevision || !row.recordId || !/^[a-zA-Z0-9_-]+$/.test(row.recordId) ||
+        row.productState !== "COMPLETED_WITH_EXCEPTION" || row.operationalDateKey !== viewer.serviceDate ||
+        viewer.departmentAccess[row.departmentId] !== "MANAGE" || !rows.departmentIds.includes(row.departmentId) ||
+        line.href !== `/staffing/logs/records/${row.recordId}` || row.viewRecordHref !== line.href ||
+        !isDashboardHrefAuthorized(viewer, line.href)) continue;
+    line.flagRevision = row.flagRevision;
+  }
+  return result;
 }
 
 export async function loadRecordsSummary(input: CardLoadInput): Promise<CardResult<DashboardSummaryModel>> {
-  return presentRecords({ ...(await recordsInput(input)), mode: "summary" }) as CardResult<DashboardSummaryModel>;
+  const rows = await recordsInput(input);
+  if (!rows || rows.incomplete) return { state: "unavailable", reason: "error" };
+  return presentRecords({ ...rows, mode: "summary" }) as CardResult<DashboardSummaryModel>;
 }
 
 async function recordsInput(input: CardLoadInput) {
   const capabilities = await input.facts.capabilities();
   const departmentIds = input.facts.departmentIds.filter((id) => capabilities.get(id)?.has.has("records.canonical"));
-  const [states, requirements] = await Promise.all([
-    input.facts.runtimeLocations(),
-    Promise.all(departmentIds.map((id) => safe(() => input.facts.runLogRequirements(id), []))),
+  if (!departmentIds.length) return null;
+  const [states, sources] = await Promise.all([
+    readSource(() => input.facts.runtimeLocations()),
+    Promise.all(departmentIds.map((id) => readSource(() => input.facts.runLogRequirements(id)))),
   ]);
-  return { departmentIds, states, requirements: requirements.flat() };
+  // A missing source cannot establish zero overdue checks or a quiet day.
+  return {
+    departmentIds,
+    states: states.ok ? states.value : [],
+    requirements: sources.flatMap(source => source.ok ? source.value : []),
+    incomplete: !states.ok || sources.some(source => !source.ok),
+  };
 }
 
 function closedWorkOrder(order: DashboardWorkOrderRow): boolean {

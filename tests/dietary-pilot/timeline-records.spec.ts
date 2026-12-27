@@ -155,6 +155,9 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
       const startHref = await start.getAttribute("href");
       expect(startHref).toContain("/staffing/logs/open");
       expect(startHref).toContain(`attachmentId=${prepared.attachmentId}`);
+      await next.getByRole("button", { name: "Why is this next?" }).click();
+      await expect(next.getByRole("status")).toContainText("This Record check");
+      expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(0);
       await start.click();
       await expect(staff.page.getByTestId("canonical-log-entry-form")).toBeVisible();
       await staff.page.getByLabel(/Food item/).fill("Soup");
@@ -298,6 +301,17 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     await expect(records).toContainText("Food Temperature");
     const overdue = records.locator("dt", { hasText: "Overdue" }).locator("..").locator("dd");
     await expect(overdue).toHaveText("0");
+    const savedLine = records.getByRole("listitem").filter({ hasText: "Food Temperature" });
+    await expect(savedLine.getByRole("link")).toHaveAttribute("href", detailUrl);
+    const fromDashboard = savedLine.getByRole("button", { name: /Why is this flagged\? Food Temperature/ });
+    await expect(fromDashboard).toHaveAttribute("value", before.updatedAt.toISOString());
+    await fromDashboard.click();
+    await manager.page.waitForURL(url => url.pathname === detailUrl &&
+      url.searchParams.get("explain") === before.updatedAt.toISOString() && url.hash === "#record-explanation");
+    const answer = manager.page.locator("#record-explanation");
+    await expect(answer.getByRole("heading", { name: "Supervisor review needed" })).toBeVisible();
+    await expect(answer).not.toContainText(/Reheated|Ignore the rules|resolved/i);
+    expect(await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } })).toEqual(before);
   } finally {
     await staff.context.close();
     await supervisor.context.close();

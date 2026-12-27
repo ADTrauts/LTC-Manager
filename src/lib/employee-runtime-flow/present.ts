@@ -7,8 +7,10 @@
 
 import { formatClock12 } from "@/lib/operational-cycles/day-expectation";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { formatClock } from "@/lib/unit-workspace/space";
 
+import { jobFlowItemFromHarborEvidence, jobFlowItemFromMilestone } from "./job-flow-item";
 import type { JobFlowItem, JobFlowItemAttention, JobFlowOwnerKind } from "./job-flow-item";
 import { resolveFollowingEmployeeAction, resolveRoomNextAction } from "./next-action";
 import { operationSummaryLabel } from "./operation";
@@ -113,6 +115,7 @@ export type EmployeeRuntimeExperienceView = {
     upcoming: boolean;
     controlId: string | null;
     expectationId: string | null;
+    explanation?: { reason: string; asOf: string; observedMs: number };
   } | null;
   upNext: {
     label: string;
@@ -664,6 +667,59 @@ function destinationForNext(
   return selected?.href ?? null;
 }
 
+// Explain the existing room selection. Never rank a second list or infer state from copy.
+function explainRoomNext(
+  flow: EmployeeRuntimeFlow,
+  action: NonNullable<EmployeeRuntimeExperienceView["next"]>,
+  spaceId: string,
+  timezone: string,
+): typeof action.explanation {
+  const { currentAssignment: shift, evaluatedAt: at } = flow;
+  if (!shift || !at || !Number.isFinite(at.getTime()) || flow.offline.stale ||
+      (shift.startsAt && at < shift.startsAt) || (shift.endsAt && at >= shift.endsAt) ||
+      !action.actionLabel || !action.sourceId || action.spaceId !== spaceId) return;
+
+  const matches = flow.items.filter(item => item.ownerKind === action.ownerKind && item.ownerId === action.sourceId);
+  const item = matches[0];
+  if (matches.length !== 1 || item.place.spaceId !== spaceId || item.acceptsCompletion !== true ||
+      item.label !== action.label || !item.time.dueAt || !Number.isFinite(item.time.dueAt.getTime())) return;
+
+  const day = toServiceDateKey(getFacilityServiceDate(timezone, at));
+  let owner: JobFlowItem;
+  let subject: string;
+  if (item.ownerKind === "OPERATING_RHYTHM_KEY_POINT") {
+    const rows = flow.milestones.filter(row => row.occurrenceKey === item.ownerId);
+    const row = rows[0];
+    if (rows.length !== 1 || row.spaceId !== spaceId || row.serviceDate !== day ||
+        !row.expectationId || row.expectationId !== action.expectationId ||
+        row.actualLocal || row.recordedAt || row.acceptsCompletion !== true) return;
+    owner = jobFlowItemFromMilestone(row);
+    subject = "This Key Point";
+  } else if (item.ownerKind === "RECORD_REQUIREMENT" && flow.evidenceMode === "harbor") {
+    const rows = flow.evidence.filter(row => row.requirementKey === item.ownerId);
+    const row = rows[0];
+    if (rows.length !== 1 || row.spaceId !== spaceId || row.serviceDate !== day ||
+        row.timelineMode !== "operational" || row.recordId != null || row.reviewRequired ||
+        !row.attachmentId || row.acceptsCompletion !== true || action.href !== harborHref(row)) return;
+    owner = jobFlowItemFromHarborEvidence(row);
+    subject = "This Record check";
+  } else return;
+
+  if (owner.ownerId !== item.ownerId || owner.ownerState !== item.ownerState || owner.label !== item.label ||
+      owner.attention !== item.attention || owner.time.dueAt?.getTime() !== item.time.dueAt.getTime()) return;
+
+  const snapshot = { asOf: `${day} · ${formatClock(at, timezone)}`, observedMs: at.getTime() };
+  switch (item.attention) {
+    case "needs_attention":
+      if (item.ownerState !== "overdue" && item.ownerState !== "OVERDUE") return;
+      return { ...snapshot, reason: `${subject} is overdue in your assigned room. Job Flow puts it ahead of work due now or later.` };
+    case "due_now":
+      return { ...snapshot, reason: `${subject} is due in your assigned room. Job Flow puts it ahead of upcoming work.` };
+    case "upcoming":
+      return { ...snapshot, reason: `${subject} is coming up in your assigned room. Job Flow uses priority first, then scheduled time, to order upcoming work.` };
+  }
+}
+
 export function presentEmployeeRuntimeExperience(input: {
   flow: EmployeeRuntimeFlow;
   grain: EmployeeRuntimeGrain;
@@ -766,7 +822,12 @@ export function presentEmployeeRuntimeExperience(input: {
     next: (() => {
       const next = selectedNext(flow, grain, spaceId, showExecution);
       if (next.kind === "none" || (!showExecution && !showPersonalWorkOrders)) return null;
-      return presentAction(next, flow, landingUnitId, evidenceItems, timezone, grain, spaceId);
+      const action = presentAction(next, flow, landingUnitId, evidenceItems, timezone, grain, spaceId);
+      if (action && showExecution && selectedRoom && !input.clockUnavailable) {
+        const explanation = explainRoomNext(flow, action, selectedRoom.spaceId, timezone);
+        if (explanation) action.explanation = explanation;
+      }
+      return action;
     })(),
     upNext: (() => {
       if (!showExecution) return null;

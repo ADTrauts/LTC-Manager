@@ -367,6 +367,59 @@ function employeeRefreshBlocked(): boolean {
   );
 }
 
+// A result can outlive the pending flag, including after a conflict or an uncertain sync.
+// Don't parse tablet messages or let this disclosure block the normal room refresh.
+function roomReasonBlocked(): boolean {
+  return document.visibilityState !== "visible" || employeeRefreshBlocked() ||
+    Boolean(document.querySelector('[data-testid="canonical-space-offline"] [data-testid="space-command-result"]'));
+}
+
+function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
+  const [state, setState] = useState<"closed" | "open" | "blocked">("closed");
+  useEffect(() => {
+    if (state !== "open") return;
+    const invalidate = () => {
+      if (roomReasonBlocked()) setState("blocked");
+    };
+    const observer = new MutationObserver(invalidate);
+    const panel = document.querySelector('[data-testid="canonical-space-offline"]');
+    if (panel) observer.observe(panel, {
+      subtree: true, attributes: true, attributeFilter: ["aria-busy", "data-has-pending", "disabled"],
+      childList: true, characterData: true,
+    });
+    window.addEventListener("offline", invalidate);
+    document.addEventListener("visibilitychange", invalidate);
+    document.addEventListener("input", invalidate);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("offline", invalidate);
+      document.removeEventListener("visibilitychange", invalidate);
+      document.removeEventListener("input", invalidate);
+    };
+  }, [state]);
+
+  return (
+    <div>
+      <button
+        type="button"
+        className="min-h-11 text-sm font-medium underline underline-offset-4"
+        aria-expanded={state === "open"}
+        onClick={() => setState(state === "open" ? "closed" : roomReasonBlocked() ? "blocked" : "open")}
+      >
+        Why is this next?
+      </button>
+      {state === "open" ? (
+        <div role="status" className="employeeJobFlowMeta">
+          <p>{reason}</p>
+          <p>Job Flow as of {asOf}</p>
+        </div>
+      ) : state === "blocked" ? (
+        <p role="status" className="employeeJobFlowMeta">This explanation is unavailable. Check the tablet results and return to the live room.</p>
+      ) : null}
+    </div>
+  );
+}
+
 export function EmployeeJobFlowHost(props: Omit<Props, "onRequestRefresh" | "freshnessNote">) {
   const router = useContext(AppRouterContext);
   const nowMs = props.clock?.detail.nowMs ?? null;
@@ -755,6 +808,12 @@ export function EmployeeJobFlow({ view, clock, extras, onRequestRefresh, freshne
                     </Link>
                   ) : null}
                 </p>
+              ) : null}
+              {view.grain === "space" && canAct && !view.stale && !freshnessNote && view.next?.explanation ? (
+                <RoomNextReason
+                  key={`${view.assignmentId}:${view.spaceId}:${view.next.ownerKind}:${view.next.sourceId}:${view.next.explanation.observedMs}`}
+                  {...view.next.explanation}
+                />
               ) : null}
               {view.grain === "space" && canAct && view.next?.ownerKind === "OPERATING_RHYTHM_KEY_POINT" ? (
                 <p className="employeeJobFlowMeta">

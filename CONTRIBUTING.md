@@ -28,6 +28,10 @@ For an operational answer, show how the app can explain the result with AI off. 
 - Distinguish confirmed empty from denied, unavailable, stale or partial. For example, [an unavailable day](src/lib/timeline/records.hermetic.test.ts#L481-L499) cannot be called clear. A shortened list cannot prove a missing item was resolved. A forecast cannot prove work happened.
 - Keep explanation, recommendation and execution separate. A model cannot grant permission or write facts. Any future action goes through the existing authorized owner with fresh checks. No AI integration is required.
 
+### Extend an explanation to another screen
+
+Reuse the owning decision. For a question about an existing selection, [Job Flow](map/processes/room-and-shift.md) shows its authorized snapshot time and matches the exact item. For a question about current saved state, [Dashboard](map/processes/record-attention.md) hands the observed revision to Records for a fresh check. Withhold answers that cannot be supported. Test the intended result, a stale or crossed identity, and opening the explanation without executing the action. Keep free text out of decision logic.
+
 ## Maintain the route
 
 The change author checks inbound references and updates affected contracts, routes and existing cards in the same review. When a cited rule, reader or test changes, follow [map maintenance](map/AGENTS.md#keep-the-map-useful) even for a small edit. Refresh the affected card against the source revision actually inspected, or mark it stale and identify the gap. Use the card’s `status`, `verified_on` and `revision` fields. Keep the last verified revision when marking it stale.

@@ -78,6 +78,7 @@ export type EmployeeRuntimeEvidenceItem = {
   acceptsCompletion?: boolean;
   reviewRequired?: boolean;
   timelineMode?: TimelineMode;
+  serviceDate?: string;
 };
 
 export type EmployeeRuntimeMilestone = {
