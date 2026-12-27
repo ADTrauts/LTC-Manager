@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-26
-revision: 9c148ec58191743d07aa78ad33f3eee4f212969d
+verified_on: 2026-12-27
+revision: c28e93f45ec67f2304d08735fdbdfc9915d538ed
 ---
 
 # Record requirement and saved evidence
@@ -18,6 +18,14 @@ A scheduled check (`LogRequirement`) can exist before anyone saves evidence (`Op
 | --- | --- | --- |
 | `COMPLETED_WITH_CORRECTIVE_ACTION` | `COMPLETED_WITH_EXCEPTION` | Off |
 | `NEEDS_REVIEW` | `COMPLETED_WITH_EXCEPTION` | On |
+
+## When can Vssyl explain the review flag?
+
+[The server entry](../../src/lib/explanations/load-record-review.ts) takes a scheduled slot from Records. It has no screen or model caller yet. For this pilot, use a signed-in Facility supervisor or above with password access, the matching active Department, full Department access and permission to view its Log Book. [Check authority and the Record route](../../src/lib/explanations/record-review.ts#L116-L144) before reading evidence.
+
+[The reader](../../src/lib/explanations/record-review.ts#L71-L91) uses the current operator boundary and considers either stored key to detect duplicates. Both keys and the stored time window must agree with the scheduled slot. A linked recheck cannot stand in for the original. [Verify](../../src/lib/explanations/record-review.ts#L147) a single synchronized Record against the current Facility day, target, status and version. On refresh, pass the previous revision to detect changes since display.
+
+[Only a verified result](../../src/lib/explanations/evidence.ts) includes facts, observation time and an authorized source link. Keep recording time distinct from the latest revision. Missing or ambiguous evidence cannot establish an empty day. Test [access, expiry and corrections](../../src/lib/explanations/record-review.hermetic.test.ts) and [the scoped database query](../../src/lib/explanations/record-review.db.test.ts).
 
 ## If you change this
 
