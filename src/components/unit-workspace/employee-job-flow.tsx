@@ -367,12 +367,19 @@ function employeeRefreshBlocked(): boolean {
   );
 }
 
+// A result can outlive the pending flag, including after a conflict or an uncertain sync.
+// Don't parse tablet messages or let this disclosure block the normal room refresh.
+function roomReasonBlocked(): boolean {
+  return document.visibilityState !== "visible" || employeeRefreshBlocked() ||
+    Boolean(document.querySelector('[data-testid="canonical-space-offline"] [data-testid="space-command-result"]'));
+}
+
 function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
   const [state, setState] = useState<"closed" | "open" | "blocked">("closed");
   useEffect(() => {
     if (state !== "open") return;
     const invalidate = () => {
-      if (document.visibilityState !== "visible" || employeeRefreshBlocked()) setState("blocked");
+      if (roomReasonBlocked()) setState("blocked");
     };
     const observer = new MutationObserver(invalidate);
     const panel = document.querySelector('[data-testid="canonical-space-offline"]');
@@ -397,7 +404,7 @@ function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
         type="button"
         className="min-h-11 text-sm font-medium underline underline-offset-4"
         aria-expanded={state === "open"}
-        onClick={() => setState(state === "open" ? "closed" : employeeRefreshBlocked() ? "blocked" : "open")}
+        onClick={() => setState(state === "open" ? "closed" : roomReasonBlocked() ? "blocked" : "open")}
       >
         Why is this next?
       </button>
@@ -407,7 +414,7 @@ function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
           <p>Job Flow as of {asOf}</p>
         </div>
       ) : state === "blocked" ? (
-        <p role="status" className="employeeJobFlowMeta">Check again when the room is online and your changes have synced.</p>
+        <p role="status" className="employeeJobFlowMeta">This explanation is unavailable. Check the tablet results and return to the live room.</p>
       ) : null}
     </div>
   );

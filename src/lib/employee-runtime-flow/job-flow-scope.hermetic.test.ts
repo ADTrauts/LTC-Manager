@@ -326,6 +326,8 @@ test("the assigned room explains the chosen Key Point using the same dated snaps
   assert.equal(roomNext(value, "neighborhood")?.explanation, undefined);
   for (const changed of [
     { ...value, currentAssignment: null },
+    { ...value, currentAssignment: { ...assignment(), endsAt: NOW } },
+    { ...value, currentAssignment: { ...assignment(), startsAt: new Date(NOW.getTime() + 1) } },
     { ...value, evaluatedAt: undefined },
     { ...value, device: { ...value.device, mismatch: true } },
     { ...value, offline: { ...value.offline, stale: true } },
@@ -352,6 +354,8 @@ test("only the exact open Record can explain its place in the room queue", () =>
   assert.match(roomNext(both)?.explanation?.reason ?? "", /Key Point/);
   const only = { ...both, items: [item] };
   assert.match(roomNext(only)?.explanation?.reason ?? "", /Record check is due/);
+  assert.equal(roomNext({ ...only, evidence: [row, row] })?.explanation, undefined);
+  assert.equal(roomNext({ ...only, items: [{ ...item, href: "/staffing/logs/open?attachmentId=other" }] })?.explanation, undefined);
   for (const change of [
     { recordId: "saved" }, { reviewRequired: true }, { acceptsCompletion: false },
     { serviceDate: "2026-12-13" }, { timelineMode: "forecast" as const },
