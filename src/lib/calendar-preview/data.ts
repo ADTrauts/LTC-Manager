@@ -4,7 +4,11 @@ import { CANONICAL_CYCLE_LOCATION_MODES } from "@/lib/operational-cycles/effecti
 import { mapCycleRow } from "@/lib/operational-cycles/load-published-cycles";
 import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 import { isCoverageTemplateEffectiveOnDate } from "@/lib/scheduling/coverage-expectations/publication";
-import { coverageLineageBelongsToPreview, type PreviewAccess } from "./authority";
+import {
+  coverageLineageBelongsToPreview,
+  recordCreatedByPreviewOperator,
+  type PreviewAccess,
+} from "./authority";
 import { comparePublishedConfiguration, type PreviewSelection } from "./comparison";
 
 function byStableKey<T extends { stableKey: string }>(versions: readonly T[]): T[][] {
@@ -112,36 +116,61 @@ export async function loadAuthorizedCalendarRhythm(db: Prisma.TransactionClient,
   return rows.map(mapCycleRow);
 }
 
-/** All calls use the same authorized transaction and service date as the facility's published occurrence. */
-export async function loadPreviewComparison(
+function readCoverageHistory(db: Prisma.TransactionClient, scope: PreviewAccess) {
+  const { facilityId, departmentId } = scope;
+  // Coverage has no operator stamp. Verify creation/publication and predecessor provenance
+  // before reading any source label, role, location, headcount or time window.
+  return db.operationalAssignmentTemplate.findMany({
+    where: { facilityId, departmentId },
+    select: {
+      id: true,
+      stableKey: true,
+      version: true,
+      status: true,
+      isActive: true,
+      effectiveFrom: true,
+      effectiveTo: true,
+      createdAt: true,
+      publishedAt: true,
+    },
+    orderBy: [{ stableKey: "asc" }, { version: "asc" }],
+  });
+}
+
+type CoverageHistory = Awaited<ReturnType<typeof readCoverageHistory>>;
+
+function requireCoverageReview(): never {
+  throw new Error("Calendar Coverage needs review.");
+}
+
+function validBound(value: Date | null): boolean {
+  return value === null || (value instanceof Date && Number.isFinite(value.getTime()));
+}
+
+async function readScopedCoverage(
   db: Prisma.TransactionClient,
   scope: PreviewAccess,
-  selection: PreviewSelection | null = null,
+  history: CoverageHistory,
+  hasOperatorBoundary: boolean,
+  purpose: "comparison" | "forecast",
 ) {
   const { facilityId, departmentId, serviceDate } = scope;
-  const { day, hasOperatorBoundary } = rhythmContext(scope);
-  const [rhythm, history] = await Promise.all([
-    readRhythm(db, scope, day, hasOperatorBoundary),
-    // Coverage has no operator stamp. Verify creation/publication and predecessor provenance
-    // before reading any source label, role, location, headcount or time window.
-    db.operationalAssignmentTemplate.findMany({
-      where: { facilityId, departmentId },
-      select: {
-        id: true,
-        stableKey: true,
-        version: true,
-        status: true,
-        isActive: true,
-        effectiveFrom: true,
-        effectiveTo: true,
-        createdAt: true,
-        publishedAt: true,
-      },
-      orderBy: [{ stableKey: "asc" }, { version: "asc" }],
-    }),
-  ]);
-
-  const visibleIds: string[] = [];
+  const forecast = purpose === "forecast";
+  if (forecast) {
+    // Keep every predecessor for lineage, including superseded same-day versions.
+    const ids = new Set<string>();
+    for (const row of history) {
+      if (
+        !row.id.trim() || !row.stableKey.trim() || ids.has(row.id) ||
+        !Number.isSafeInteger(row.version) || row.version < 1 ||
+        typeof row.isActive !== "boolean" ||
+        !["PUBLISHED", "DRAFT", "RETIRED"].includes(row.status) ||
+        !validBound(row.effectiveFrom) || !validBound(row.effectiveTo)
+      ) requireCoverageReview();
+      ids.add(row.id);
+    }
+  }
+  const visible = new Map<string, CoverageHistory[number]>();
   const sourceIssues = new Set<string>();
   const notices = hasOperatorBoundary
     ? [
@@ -153,6 +182,22 @@ export async function loadPreviewComparison(
     const owned = effective.filter((version) =>
       coverageLineageBelongsToPreview(scope, lineage, version.version),
     );
+    if (forecast) {
+      for (const candidate of effective) {
+        const prefix = lineage.filter((row) => row.version <= candidate.version);
+        if (owned.includes(candidate)) {
+          // A publication timestamp cannot turn an unissued draft into a predecessor.
+          if (prefix.some((row) => row.status === "DRAFT")) requireCoverageReview();
+          continue;
+        }
+        // A handover can hide another operator's work, including copied successors.
+        // It cannot excuse a broken chain whose known creations are all ours.
+        if (
+          hasOperatorBoundary &&
+          prefix.every((row) => recordCreatedByPreviewOperator(scope, row.createdAt))
+        ) requireCoverageReview();
+      }
+    }
     if (!hasOperatorBoundary && effective.length !== owned.length) {
       sourceIssues.add("Coverage publication evidence is incomplete for this operator.");
     }
@@ -160,8 +205,10 @@ export async function loadPreviewComparison(
       sourceIssues.add("Coverage cannot establish a unique published version for this date and operator.");
       continue;
     }
-    if (owned[0]) visibleIds.push(owned[0].id);
+    if (owned[0]) visible.set(owned[0].id, owned[0]);
   }
+  if (forecast && sourceIssues.size) requireCoverageReview();
+  const visibleIds = [...visible.keys()];
   const roomIds = scope.places.filter((place) => place.kind === "SPACE").map((place) => place.id);
   const unitIds = [
     ...new Set(
@@ -170,6 +217,9 @@ export async function loadPreviewComparison(
         .filter((id): id is string => !!id),
     ),
   ];
+  const itemWhere = {
+    OR: [{ spaceId: { in: roomIds } }, { unitId: { in: unitIds }, spaceId: null }],
+  };
   const templates = visibleIds.length
     ? await db.operationalAssignmentTemplate.findMany({
         where: { id: { in: visibleIds }, facilityId, departmentId, status: "PUBLISHED", isActive: true },
@@ -181,8 +231,10 @@ export async function loadPreviewComparison(
           isActive: true,
           effectiveFrom: true,
           effectiveTo: true,
+          // Count only the same authorized items. No cross-scope totals.
+          ...(forecast ? { _count: { select: { items: { where: itemWhere } } } } : {}),
           items: {
-            where: { OR: [{ spaceId: { in: roomIds } }, { unitId: { in: unitIds }, spaceId: null }] },
+            where: itemWhere,
             orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
             select: {
               id: true,
@@ -200,6 +252,60 @@ export async function loadPreviewComparison(
         orderBy: [{ stableKey: "asc" }, { version: "asc" }],
       })
     : [];
+
+  if (forecast) {
+    // Match the exact set, even for an independent template with no saved pin.
+    const rooms = new Set(roomIds);
+    const units = new Set(unitIds);
+    const pending = new Map(visible);
+    for (const template of templates) {
+      const selected = pending.get(template.id);
+      if (
+        !selected || selected.stableKey !== template.stableKey ||
+        selected.version !== template.version || selected.status !== template.status ||
+        selected.isActive !== template.isActive ||
+        !validBound(template.effectiveFrom) || !validBound(template.effectiveTo) ||
+        selected.effectiveFrom?.getTime() !== template.effectiveFrom?.getTime() ||
+        selected.effectiveTo?.getTime() !== template.effectiveTo?.getTime()
+      ) requireCoverageReview();
+      if (template._count?.items !== template.items.length) requireCoverageReview();
+      pending.delete(template.id);
+      for (const item of template.items) {
+        if (item.spaceId !== null) {
+          if (!rooms.has(item.spaceId)) requireCoverageReview();
+        } else if (!item.unitId || !units.has(item.unitId)) {
+          requireCoverageReview();
+        }
+      }
+    }
+    if (pending.size) requireCoverageReview();
+  }
+  return { templates, sourceIssues, notices };
+}
+
+/** Internal source read. The manager loader obtains scope in this same transaction. */
+export async function loadAuthorizedCalendarCoverage(db: Prisma.TransactionClient, scope: PreviewAccess) {
+  const { hasOperatorBoundary } = rhythmContext(scope);
+  const history = await readCoverageHistory(db, scope);
+  const { templates } = await readScopedCoverage(db, scope, history, hasOperatorBoundary, "forecast");
+  return templates;
+}
+
+/** All calls use the same authorized transaction and service date as the facility's published occurrence. */
+export async function loadPreviewComparison(
+  db: Prisma.TransactionClient,
+  scope: PreviewAccess,
+  selection: PreviewSelection | null = null,
+) {
+  const { facilityId, departmentId, serviceDate } = scope;
+  const { day, hasOperatorBoundary } = rhythmContext(scope);
+  const [rhythm, history] = await Promise.all([
+    readRhythm(db, scope, day, hasOperatorBoundary),
+    readCoverageHistory(db, scope),
+  ]);
+  const { templates, sourceIssues, notices } = await readScopedCoverage(
+    db, scope, history, hasOperatorBoundary, "comparison",
+  );
   return comparePublishedConfiguration(
     {
       facilityId,

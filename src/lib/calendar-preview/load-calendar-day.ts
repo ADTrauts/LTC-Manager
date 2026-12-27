@@ -4,13 +4,18 @@ import {
   loadGoverningActivations,
   type CalendarDecisionBoard,
 } from "@/lib/calendar-activation/governing";
-import { projectCalendarDay, type CalendarDayCycle } from "@/lib/operational-cycles/calendar-day";
+import {
+  projectCalendarDay,
+  type CalendarDayCycle,
+  type CalendarDayProjectionInput,
+} from "@/lib/operational-cycles/calendar-day";
 import { isApplicableWeekday } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { facilityLocalDateToServiceDate, toServiceDateKey } from "@/lib/operational-time/service-date";
+import { projectCalendarCoverage } from "@/lib/scheduling/coverage-expectations/calendar-coverage";
 
-import { loadPreviewAccess, type PreviewAccess, type PreviewSession } from "./authority";
-import { loadAuthorizedCalendarRhythm } from "./data";
+import { loadPreviewAccess, PreviewAccessError, type PreviewAccess, type PreviewSession } from "./authority";
+import { loadAuthorizedCalendarCoverage, loadAuthorizedCalendarRhythm } from "./data";
 
 const REFUSAL = "The Calendar day is unavailable for this date and scope.";
 
@@ -89,18 +94,13 @@ function weekdayRows(
   return rows.filter((row) => isApplicableWeekday(row.applicableDaysOfWeek, serviceDateKey, timezone));
 }
 
-/**
- * Internal manager reader for one future Calendar day.
- * The caller supplies an authenticated server session, evaluation instant and a
- * read-only repeatable-read transaction. This function does not open a client.
- */
-export async function loadCalendarDayForManager(
+async function prepareCalendarDay(
   tx: Prisma.TransactionClient,
   session: PreviewSession,
   departmentId: string,
   serviceDateKey: string,
   asOf: Date,
-): Promise<CalendarDayCycle[]> {
+): Promise<{ scope: PreviewAccess; input: CalendarDayProjectionInput }> {
   const facilityId = session && typeof session.facilityId === "string" ? session.facilityId : "";
   if (!nonempty(facilityId) || !nonempty(departmentId)) refuse();
   const capturedDepartmentId = departmentId;
@@ -141,36 +141,70 @@ export async function loadCalendarDayForManager(
     activations,
   };
 
-  if (activations.length === 0) {
-    return projectCalendarDay({
+  let replacement: OperationalCycleDefinition | null = null;
+  if (activations.length !== 0) {
+    if (activations.length !== 1) refuse();
+    const activation = activations[0];
+    if (!activation) refuse();
+
+    uniqueAuthorizedRoot(definitions, activation.ordinaryPeriodId, activation.ordinaryStableKey);
+    replacement = uniqueAuthorizedRoot(
+      definitions,
+      activation.alternativePeriodId,
+      activation.alternativeStableKey,
+    );
+    if (hasSelectedDependent(definitions, activation.ordinaryStableKey, activation.alternativeStableKey)) {
+      refuse();
+    }
+  }
+
+  return {
+    scope,
+    input: {
       board,
       source,
       ordinary: weekdayRows(definitions, board.serviceDateKey, scope.timezone),
-      replacement: null,
+      replacement,
       spaces,
       units,
+    },
+  };
+}
+
+/**
+ * Internal manager reader for one future Calendar day.
+ * The caller supplies an authenticated server session, evaluation instant and a
+ * read-only repeatable-read transaction. This function does not open a client.
+ */
+export async function loadCalendarDayForManager(
+  tx: Prisma.TransactionClient,
+  session: PreviewSession,
+  departmentId: string,
+  serviceDateKey: string,
+  asOf: Date,
+): Promise<CalendarDayCycle[]> {
+  const { input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf);
+  return projectCalendarDay(input);
+}
+
+/** Forecast only. Use the caller's authenticated session and read-only repeatable-read transaction. */
+export async function loadCalendarCoverageForManager(
+  tx: Prisma.TransactionClient,
+  session: PreviewSession,
+  departmentId: string,
+  serviceDateKey: string,
+  asOf: Date,
+): Promise<ReturnType<typeof projectCalendarCoverage>> {
+  try {
+    const { scope, input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf);
+    const templates = await loadAuthorizedCalendarCoverage(tx, scope);
+    return projectCalendarCoverage({
+      ...input,
+      timezone: scope.timezone,
+      coverage: { board: { ...input.board }, templates },
     });
+  } catch (error) {
+    if (error instanceof PreviewAccessError) throw error;
+    throw new Error("Calendar Coverage is unavailable and needs review.");
   }
-  if (activations.length !== 1) refuse();
-  const activation = activations[0];
-  if (!activation) refuse();
-
-  uniqueAuthorizedRoot(definitions, activation.ordinaryPeriodId, activation.ordinaryStableKey);
-  const replacement = uniqueAuthorizedRoot(
-    definitions,
-    activation.alternativePeriodId,
-    activation.alternativeStableKey,
-  );
-  if (hasSelectedDependent(definitions, activation.ordinaryStableKey, activation.alternativeStableKey)) {
-    refuse();
-  }
-
-  return projectCalendarDay({
-    board,
-    source,
-    ordinary: weekdayRows(definitions, board.serviceDateKey, scope.timezone),
-    replacement,
-    spaces,
-    units,
-  });
 }
