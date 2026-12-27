@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 94153edfe97c5a67f6a33465adf4581b161923e5
+revision: 83c7ec008320b3eadc4a7fc185c710b73e620fa3
 ---
 
 # Record requirement and saved evidence
@@ -24,7 +24,7 @@ A scheduled check (`LogRequirement`) can exist before anyone saves evidence (`Op
 On [the saved Record](../../src/app/%28protected%29/staffing/logs/records/%5BrecordId%5D/page.tsx#L38-L44), **Why is this flagged?** explains a scheduled exception on the current Facility day. [The panel](../../src/components/records/record-flag.tsx) uses fixed wording. Both statuses above close the employee check. Only one leaves supervisor review pending. Neither proves the underlying problem was resolved.
 
 1. [Check authority](../../src/lib/explanations/record-review.ts#L118-L146) on every request. Require a Facility supervisor or above signed in by password, the matching active Department, full Department access, its Log Book and the canonical Record route. Keep the current operator boundary.
-2. [Rebuild the slot](../../src/lib/explanations/record-flag.ts) from the current attachment and the Records resolver. The page supplies the Record. The query supplies only the previous display revision. [Read up to two originals](../../src/lib/explanations/record-review.ts#L73-L93) using either stored key to detect duplicates. Both keys and the window must match. A linked recheck cannot replace the original.
+2. [Rebuild the slot](../../src/lib/explanations/record-flag.ts) with the Records resolver. A replacement starting tomorrow can leave today’s attachment inactive but still effective through tonight. The page supplies the Record. The query supplies only the previous display revision. [Read up to two originals](../../src/lib/explanations/record-review.ts#L73-L93) using either stored key to detect duplicates. Both keys and the window must match. A linked recheck cannot replace the original.
 3. [Verify](../../src/lib/explanations/record-review.ts#L149-L192) a single synchronized Record against the day, target, status, version and revision. [Only verified evidence](../../src/lib/explanations/evidence.ts) supports an explanation, recording and verification times or a source link. Withhold claims after changes or failures. Hide the control on denial. No model reads the Record.
 
 Check [the panel](../../src/components/records/record-flag.hermetic.test.tsx), [access and expiry](../../src/lib/explanations/record-review.hermetic.test.ts), [the scoped database query](../../src/lib/explanations/record-review.db.test.ts) and [the signed-in flow](../../tests/dietary-pilot/timeline-records.spec.ts#L194-L257).
