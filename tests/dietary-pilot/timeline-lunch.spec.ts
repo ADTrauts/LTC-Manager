@@ -31,6 +31,7 @@ type Fixtures = {
   timelineLunch: TimelineLunch;
   supervisorEmail: string;
   gmEmail: string;
+  timelineManagerEmail: string;
   adminEmail: string;
 };
 
@@ -100,7 +101,8 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
   });
   const staff = await openPersistent(`timeline-staff-${Date.now()}`);
   const supervisor = await openPersistent("timeline-supervisor");
-  const manager = await openPersistent("timeline-manager");
+  const lead = await openPersistent("timeline-manager");
+  const manager = await openPersistent("timeline-non-head");
   try {
     await db.operationalAssignmentPlan.update({
       where: { id: fx.planId },
@@ -294,20 +296,32 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await expect(markerGroup).toBeVisible();
     await expect(markerGroup.getByTestId("complete-key-time")).toHaveCount(0);
 
-    await loginPassword(manager.page, accounts.gmEmail);
-    await manager.page.goto("/dashboard", { waitUntil: "domcontentloaded" });
+    await loginPassword(lead.page, accounts.gmEmail);
+    await lead.page.goto("/dashboard", { waitUntil: "domcontentloaded" });
+    const totals = lead.page.getByTestId("dashboard-card-timeline");
+    await expect(totals).toContainText("Lunch start");
+    await expect(totals).toContainText("16 of 17");
+    await expect(totals.getByTestId("room-status-reason")).toHaveCount(0);
+
+    await loginPassword(manager.page, accounts.timelineManagerEmail);
     const timeline = manager.page.getByTestId("dashboard-card-timeline");
-    await expect(timeline).toContainText("Lunch start");
-    await expect(timeline).toContainText("16 of 17");
+    await expect(timeline).toHaveAttribute("data-clock", "overview");
     // One unconfirmed room, reached through both existing read-only surfaces.
     const room = await db.unitSpace.findUniqueOrThrow({ where: { id: holdout.spaceId }, select: { name: true } });
     const dashboardUrl = manager.page.url();
-    await timeline.getByRole("button", { name: "Expand" }).click();
     const detail = manager.page.getByTestId("dashboard-clock-detail");
+    await expect(async () => {
+      if (!await detail.isVisible()) {
+        await timeline.getByRole("button", { name: "Expand", exact: true }).click({ timeout: 1500 });
+      }
+      await expect(detail).toBeVisible({ timeout: 1500 });
+    }).toPass({ timeout: 20000 });
+    const expandAll = detail.getByRole("button", { name: "Expand all", exact: true });
+    if (await expandAll.isVisible()) await expandAll.click();
     await detail.locator("button.milestone", { hasText: "Lunch start" }).click();
     const sheet = manager.page.getByRole("dialog");
     await sheet.locator("button.detailRow", { hasText: room.name }).click();
-    await expect(sheet.getByRole("heading", { name: room.name, exact: true })).toBeVisible();
+    await expect(sheet.getByRole("heading", { level: 2 })).toContainText(room.name);
     await expect(sheet).toContainText("Unconfirmed");
     const status = sheet.getByTestId("room-status-reason");
     await status.locator("summary").click();
@@ -353,6 +367,7 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
   } finally {
     await staff.context.close();
     await supervisor.context.close();
+    await lead.context.close();
     await manager.context.close();
     await db.$disconnect();
   }

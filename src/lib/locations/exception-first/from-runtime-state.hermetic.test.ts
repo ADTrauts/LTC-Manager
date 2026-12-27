@@ -497,9 +497,13 @@ test("the two visible issues bound the answer, including saved exceptions and un
   assert.match(shown.explanation?.reasons.join(" ") ?? "", /staffing need.*check is complete/);
   assert.doesNotMatch(JSON.stringify(shown.explanation), /equipment|unfilled|Private name|Ignore|Hidden|resolved/i);
   room.coverage.slots = [];
-  assert.match(card().explanation?.reasons.join(" ") ?? "", /equipment issue/);
+  assert.equal(card().explanation?.reasons.length, 1);
+  assert.doesNotMatch(JSON.stringify(card().explanation), /equipment|Hidden|oven/i);
   room.evidence.items[0].productState = "OVERDUE";
   room.evidence.items[0].recordId = null;
   room.evidence.overdue = ["r"];
   assert.match(card().explanation?.reasons[0] ?? "", /past its due time/);
+  room.evidence.items = [];
+  room.evidence.overdue = [];
+  assert.equal(card().explanation, undefined);
 });

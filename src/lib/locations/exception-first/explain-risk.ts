@@ -65,19 +65,19 @@ function reasonFor(state: RuntimeLocationState, issue: RuntimeException): string
     case "evidence":
       if (status === "OVERDUE" && state.evidence.items.some(row =>
         row.productState === status && !row.recordId && state.evidence.overdue.includes(row.requirementKey))) {
-        return "A required Record is past its due time. Check the room’s Records for a saved entry.";
+        return "Locations shows a check past its due time. That alone cannot tell you whether the work happened.";
       }
       return;
     case "corrective_action":
       if (status === "COMPLETED_WITH_EXCEPTION" && state.evidence.items.some(row =>
         row.productState === status && row.recordId)) {
-        return "A check was saved with an exception. The check is complete. Open the saved Record to see whether review is needed.";
+        return "Locations shows a saved exception. The check is complete. This flag alone cannot tell you whether review is needed.";
       }
       return;
+    // The room snapshot alone cannot establish Department access to an asset issue.
     case "asset_issue":
-      if (!state.assets.issuesAffectingOperation.some(issue => issue.impact === status && issue.issueId)) return;
-      if (status === "EQUIPMENT_UNAVAILABLE") return "An equipment issue marks an item in this room as unavailable. Check the asset for updates.";
-      if (status === "SERVICE_AT_RISK") return "An equipment issue could disrupt service in this room. Check the asset for updates.";
+    case "runtime_delay":
+      return;
   }
 }
 
