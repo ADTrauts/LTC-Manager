@@ -108,6 +108,19 @@ test("the scoped Record query separates two windows, linked rechecks and a chang
       assert.deepEqual(await readRecordReviewEvidence(slot, {
         ...readers, access: async () => ({ departmentId, mode: "MANAGE", operatingModel: "CONTRACTED", operatorPeriodId: "other" }),
       }), { state: "denied" });
+      // Tomorrow's replacement closes the old segment through today.
+      await db.logAttachment.update({
+        where: { id: attachment.id }, data: { status: "INACTIVE", effectiveTo: operationalDate },
+      });
+      await db.logAttachment.create({
+        data: {
+          facilityId, departmentId, stableKey: tag + "-tomorrow", catalogDefinitionId: catalog.id,
+          catalogStableKey: tag, catalogVersion: 1, effectiveFrom: new Date("2026-12-27T00:00:00Z"),
+          targetKind: "DEPARTMENT", targetDepartmentId: departmentId, timingMode: "DAILY_WINDOWS",
+          dailyWindows: { create: [{ label: "AM", startLocal: "08:00", endLocal: "09:30", displaySequence: 1 }] },
+        },
+      });
+      assert.deepEqual((await open())?.evidence, fresh);
       const morning = { attachmentId: attachment.id, label: "AM" };
       await db.logAttachmentDailyWindow.updateMany({ where: morning, data: { endLocal: "09:30" } });
       assert.deepEqual((await open())?.evidence, { state: "partial" });

@@ -46,7 +46,9 @@ export async function readRecordFlag(
     }
 
     const attachment = await readers.db.logAttachment.findFirst({
-      where: { id: logAttachmentId, facilityId, departmentId, status: "ACTIVE" },
+      // A successor can mark today’s segment inactive before its effective end.
+      // Match Run Logs and let the resolver check the inclusive date range.
+      where: { id: logAttachmentId, facilityId, departmentId, status: { not: "RETIRED" } },
       include: {
         dailyWindows: { orderBy: { displaySequence: "asc" } },
         cycleSelections: { orderBy: { displaySequence: "asc" } },

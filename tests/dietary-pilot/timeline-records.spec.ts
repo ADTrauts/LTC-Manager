@@ -199,35 +199,36 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
     await expect(next.getByRole("heading").first()).toHaveText("Second side");
 
+    // A retry can inherit the review seed from a failed assertion. Replay both states.
+    if (saved.status === "NEEDS_REVIEW") {
+      expect(saved.correctiveActionText).toBe("Reheated the soup and rechecked it.");
+      saved = await db.operationalEvidenceRecord.update({
+        where: { id: saved.id, ...savedWhere, status: "NEEDS_REVIEW" },
+        data: { status: "COMPLETED_WITH_CORRECTIVE_ACTION" },
+      });
+    }
+    expect(saved.status).toBe("COMPLETED_WITH_CORRECTIVE_ACTION");
     const detailUrl = `/staffing/logs/records/${saved.id}`;
     const panel = supervisor.page.locator("#record-explanation");
     const why = panel.getByRole("button", { name: "Why is this flagged?" });
     await loginPassword(supervisor.page, accounts.supervisorEmail);
     await supervisor.page.goto(detailUrl, { waitUntil: "domcontentloaded" });
     await expect(why).toBeVisible();
-    const actionRecorded = saved.status === "COMPLETED_WITH_CORRECTIVE_ACTION";
-    if (actionRecorded) {
-      await why.click();
-      await expect(panel.getByRole("heading", { name: "Corrective action recorded" })).toBeVisible();
-      await expect(panel).toContainText("No supervisor review is pending");
-      await expect(panel).not.toContainText("Reheated");
-      await panel.getByRole("button", { name: "Hide explanation" }).click();
-      await expect(why).toBeVisible();
-      await db.operationalEvidenceRecord.update({
-        where: { id: saved.id },
-        data: { status: "NEEDS_REVIEW" },
-      });
-      info.annotations.push({
-        type: "owner-seed",
-        description: `record ${saved.id} form status was COMPLETED_WITH_CORRECTIVE_ACTION; NEEDS_REVIEW is owner-seeded, not a second exception save`,
-      });
-    } else {
-      expect(saved.status).toBe("NEEDS_REVIEW");
-      info.annotations.push({
-        type: "seeded-review",
-        description: `record ${saved.id} already NEEDS_REVIEW from a prior owner seed`,
-      });
-    }
+    await why.click();
+    await expect(panel.getByRole("heading", { name: "Corrective action recorded" })).toBeVisible();
+    await expect(panel).toContainText("No supervisor review is pending");
+    await expect(panel).not.toContainText("Reheated");
+    await panel.getByRole("button", { name: "Hide explanation" }).click();
+    await expect(why).toBeVisible();
+    expect(await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } })).toEqual(saved);
+    await db.operationalEvidenceRecord.update({
+      where: { id: saved.id },
+      data: { status: "NEEDS_REVIEW" },
+    });
+    info.annotations.push({
+      type: "owner-seed",
+      description: `record ${saved.id} received the review seed after the corrective action check`,
+    });
     await staff.page.reload({ waitUntil: "domcontentloaded" });
     await expect(next.getByRole("heading").first()).toHaveText("Second side");
     await expect(food.getByRole("link", { name: "View" })).toBeVisible();
@@ -237,12 +238,10 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
 
     const before = await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } });
     await why.click();
-    if (actionRecorded) {
-      // The original page predates the change. Its old revision must not produce an answer.
-      await expect(panel.getByRole("status")).toContainText("may have changed");
-      await expect(panel.getByRole("link")).toHaveCount(0);
-      await panel.getByRole("button", { name: "Check again" }).click();
-    }
+    // The original page predates the change. Its old revision must not produce an answer.
+    await expect(panel.getByRole("status")).toContainText("may have changed");
+    await expect(panel.getByRole("link")).toHaveCount(0);
+    await panel.getByRole("button", { name: "Check again" }).click();
     const review = panel.getByRole("heading", { name: "Supervisor review needed" });
     await expect(review).toBeVisible();
     await supervisor.page.setViewportSize({ width: 390, height: 844 });
