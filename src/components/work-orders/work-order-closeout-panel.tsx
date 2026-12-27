@@ -1,9 +1,12 @@
 "use client";
 
+import type { CloseoutSnapshot } from "@/lib/asset-operations/closeout-snapshot";
+import { explainCloseout } from "@/lib/asset-operations/explain-closeout";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import {
+  closeoutMissingLabels,
   formatWorkOrderCloseoutBlockedMessage,
   validateWorkOrderCloseout,
   type RepairAssetConditionReviewChoice,
@@ -75,6 +78,7 @@ type Props = {
   recordedExpense: string | null;
   assetReview: string | null;
   missing: string[];
+  snapshot?: CloseoutSnapshot;
 };
 
 const REVIEW_OPTIONS = [
@@ -93,12 +97,26 @@ function requirementLabel(status: string) {
 export function WorkOrderCloseoutPanel(props: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | { kind: "blocked" } | null>(null);
   const [workPerformed, setWorkPerformed] = useState(props.workPerformed);
   const [laborMinutes, setLaborMinutes] = useState(
     props.labor[0] ? String(props.labor[0].minutes) : "",
   );
   const [assetReview, setAssetReview] = useState(props.assetReview ?? "");
+
+  // Use the same gate at render and submission. Typed labor minutes are not a saved row.
+  const validation = validateWorkOrderCloseout({
+    workPerformed,
+    laborEntryCount: props.labor.length,
+    requirements: props.requirements,
+    hasAsset: props.hasAsset,
+    assetConditionReview: (assetReview || null) as RepairAssetConditionReviewChoice | null,
+  });
+  const missing = props.snapshot ? closeoutMissingLabels(validation) : props.missing;
+  const error = failure && typeof failure !== "string"
+    ? validation.canComplete ? null : formatWorkOrderCloseoutBlockedMessage(validation)
+    : failure;
+  const explanation = explainCloseout(props, props.snapshot, validation.missing, pending);
 
   function hidden(fd: FormData) {
     fd.set("repairId", props.repairId);
@@ -107,13 +125,13 @@ export function WorkOrderCloseoutPanel(props: Props) {
   }
 
   function run(action: () => Promise<unknown>) {
-    setError(null);
+    setFailure(null);
     startTransition(async () => {
       try {
         await action();
         router.refresh();
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Action failed.");
+        setFailure(err instanceof Error ? err.message : "Action failed.");
       }
     });
   }
@@ -543,7 +561,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
           ) : (
             <p className="text-sm text-zinc-600">Location-only work. Asset review is not required.</p>
           )}
-          {props.missing.length > 0 ? (
+          {missing.length > 0 ? (
             <div
               className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
               data-testid="wo-closeout-missing"
@@ -551,36 +569,44 @@ export function WorkOrderCloseoutPanel(props: Props) {
               <p className="font-medium">Cannot complete Work Order</p>
               <p>Still required:</p>
               <ul className="list-disc pl-5">
-                {props.missing.map((item) => (
-                  <li key={item}>{item}</li>
+                {missing.map((item, index) => (
+                  <li key={`${index}-${item}`}>{item}</li>
                 ))}
               </ul>
+              {explanation ? (
+                <details
+                  key={JSON.stringify([props.repairId, props.departmentId, props.status, explanation.loadedAt])}
+                  className="mt-1 print:hidden"
+                  data-testid="closeout-reason"
+                >
+                  <summary className="min-h-11 cursor-pointer py-3 font-medium underline underline-offset-4 focus-visible:outline-2">
+                    Why can’t I complete this Work Order?
+                  </summary>
+                  <div className="space-y-2 border-t border-amber-200 pt-2 leading-relaxed">
+                    {explanation.reasons.map(reason => <p key={reason}>{reason}</p>)}
+                    <p className="text-xs">Current form and saved entries loaded {explanation.loadedAt}. Vssyl checks again on submission.</p>
+                  </div>
+                </details>
+              ) : null}
             </div>
           ) : null}
           <button
             type="button"
             disabled={pending || props.status === "COMPLETED"}
             className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
-            onClick={() =>
+            onClick={() => {
+              if (!validation.canComplete) {
+                setFailure({ kind: "blocked" });
+                return;
+              }
               run(async () => {
-                const validation = validateWorkOrderCloseout({
-                  workPerformed,
-                  laborEntryCount: props.labor.length,
-                  requirements: props.requirements,
-                  hasAsset: props.hasAsset,
-                  assetConditionReview: (assetReview ||
-                    null) as RepairAssetConditionReviewChoice | null,
-                });
-                if (!validation.canComplete) {
-                  throw new Error(formatWorkOrderCloseoutBlockedMessage(validation));
-                }
                 const fd = new FormData();
                 hidden(fd);
                 fd.set("workPerformed", workPerformed);
                 if (assetReview) fd.set("assetConditionReview", assetReview);
                 await completeWorkOrderAction(fd);
-              })
-            }
+              });
+            }}
             data-testid="wo-complete"
           >
             Complete Work Order

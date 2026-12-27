@@ -11,6 +11,7 @@ type Fixtures = {
   departmentId: string;
   plantDepartmentId: string;
   unitId: string;
+  repairId: string;
   assignmentRoom: { id: string; unitId: string; name: string };
   serviceDateKey: string;
   supervisorEmail: string;
@@ -60,6 +61,12 @@ async function loginPassword(page: Page, email: string) {
   await page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 15_000 });
 }
 
+function coverageRow(page: Page, fx: Fixtures) {
+  return page.getByTestId("assignment-coverage-rows").getByRole("listitem").filter({
+    hasText: fx.assignmentRoom.name,
+  });
+}
+
 test.describe.configure({ mode: "default" });
 
 test("board load @ci-gate: supervisor opens Assignment Board with scale roster", async () => {
@@ -78,6 +85,10 @@ test("board load @ci-gate: supervisor opens Assignment Board with scale roster",
     await expect(roster.getByText("Assign StaffEmp", { exact: true })).toBeVisible();
     await expect(roster.getByText("Scale040 Dietary", { exact: true })).toHaveCount(0);
     await expect(page.getByText(/Plan:/)).toHaveCount(0);
+    const need = coverageRow(page, fx);
+    await expect(need).toContainText("0/2");
+    await expect(need).toContainText("NOT YET ASSIGNED");
+    await expect(need.getByTestId("coverage-reason")).toContainText("still pending");
     await expect(page.getByTestId("assignment-by-unit")).toBeVisible();
     await expect(roster).toBeVisible();
   } finally {
@@ -92,6 +103,24 @@ test("create, confirm, complete and reopen an exact Room Assignment @ci-gate", a
   try {
     await loginPassword(page, fx.supervisorEmail);
     const assignment = await createAndConfirmAssignment(page, db, fx);
+    const boardUrl = page.url();
+    const need = coverageRow(page, fx);
+    const reason = need.getByTestId("coverage-reason");
+    await expect(need).toContainText("1/2");
+    await expect(need).toContainText("AT RISK");
+    const readPlan = () => db.operationalAssignmentPlan.findFirstOrThrow({
+      where: { facilityId: fx.facilityId, departmentId: fx.departmentId, serviceDate: serviceDateUtc(fx.serviceDateKey) },
+    });
+    const plan = await readPlan();
+    await reason.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(reason.getByText(/short by 1/)).toBeVisible();
+    await expect(reason).toContainText(`Service day ${fx.serviceDateKey}`);
+    await expect(page).toHaveURL(boardUrl);
+    expect(await readPlan()).toEqual(plan);
+    expect(await db.operationalAssignment.findUniqueOrThrow({
+      where: { id: assignment.id }, include: { locations: true },
+    })).toEqual(assignment);
 
     await context.clearCookies();
     await loginPassword(page, fx.staffEmail);
@@ -108,6 +137,10 @@ test("create, confirm, complete and reopen an exact Room Assignment @ci-gate", a
     await context.clearCookies();
     await loginPassword(page, fx.supervisorEmail);
     await page.goto(boardHref(fx));
+    await expect(need).toContainText("0/2");
+    await expect(need).toContainText("UNCOVERED");
+    await expect(reason).toContainText("scheduled shift alone");
+    await expect(reason.locator("p").first()).toBeHidden();
     const history = page.getByTestId("assignment-completed-list");
     await history.locator("summary").click();
     const row = history.getByTestId(`completed-assignment-${assignment.id}`);
@@ -116,9 +149,60 @@ test("create, confirm, complete and reopen an exact Room Assignment @ci-gate", a
     await expect.poll(status).toBe("ACTIVE");
     await page.reload();
     await expect(page.getByText("Plan: CONFIRMED", { exact: true })).toBeVisible();
+    await expect(need).toContainText("1/2");
+    await expect(need).toContainText("AT RISK");
     for (const eventType of ["COMPLETED", "REOPENED"]) {
       expect(await db.operationalAssignmentEvent.count({ where: { assignmentId: assignment.id, eventType } })).toBe(1);
     }
+  } finally {
+    await context.close();
+    await db.$disconnect();
+  }
+});
+
+test("supervisor checks closeout without saving labor or completing the Work Order @ci-gate", async () => {
+  const fx = loadFixtures();
+  const db = new PrismaClient({ datasources: { db: { url: process.env.VERIFY_DATABASE_URL } } });
+  const { context, page } = await openPersistent("closeout");
+  const read = () => db.repair.findUniqueOrThrow({
+    where: { id: fx.repairId }, include: { laborEntries: true, recordRequirements: true, updates: true },
+  });
+  try {
+    const saved = await read();
+    await loginPassword(page, fx.supervisorEmail);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/repairs/${fx.repairId}`);
+    const url = page.url();
+    const reason = page.getByTestId("closeout-reason");
+    const missing = page.getByTestId("wo-closeout-missing");
+    await reason.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(reason.getByText(/at least 3 characters/)).toBeVisible();
+    await expect(reason).not.toContainText("Asset");
+    expect(await read()).toEqual(saved);
+    await page.getByTestId("wo-complete").click();
+    const blocked = page.getByTestId("wo-closeout-error");
+    await expect(blocked).toContainText("Work performed");
+    await page.getByTestId("wo-labor-minutes").fill("12");
+    await page.getByTestId("wo-work-performed").fill("  AB  ");
+    await expect(reason).toContainText("at least 3 characters");
+    await page.getByTestId("wo-work-performed").fill("Checked the closer");
+    await expect(missing).not.toContainText("Work performed");
+    await expect(blocked).toContainText("Labor time");
+    await expect(blocked).not.toContainText("Work performed");
+    await expect(reason).not.toContainText("Checked the closer");
+    await expect(reason.getByText(/saved labor entry/)).toBeVisible();
+    await expect(page.getByTestId("wo-labor-empty")).toBeVisible();
+    await expect(page).toHaveURL(url);
+    expect(await read()).toEqual(saved);
+
+    await context.clearCookies();
+    await loginPassword(page, fx.staffEmail);
+    await page.goto(`/repairs/${fx.repairId}`);
+    await expect(page).toHaveURL(url);
+    await expect(page.getByTestId("work-order-closeout")).toBeVisible();
+    await expect(page.getByTestId("wo-work-performed")).toBeVisible();
+    await expect(reason).toHaveCount(0);
   } finally {
     await context.close();
     await db.$disconnect();
@@ -262,6 +346,7 @@ test("role denial @ci-gate: STAFF is denied Dietary board; FA is denied Plant as
     await expect(faPage.getByText("Department Assignment access is unavailable.")).toBeVisible();
     await expect(faPage.getByRole("heading", { name: /Daily Assignment Board/i })).toHaveCount(0);
     await expect(faPage.getByRole("heading", { name: /Create Assignment/i })).toHaveCount(0);
+    await expect(faPage.getByTestId("coverage-reason")).toHaveCount(0);
   } finally {
     await faCtx.close();
   }

@@ -107,19 +107,20 @@ export function validateWorkOrderCloseout(input: {
   };
 }
 
+export function closeoutMissingLabels(validation: WorkOrderCloseoutValidation): string[] {
+  const labels: string[] = [];
+  for (const fact of validation.missing) {
+    if (fact === "WORK_PERFORMED") labels.push("Work performed");
+    if (fact === "LABOR") labels.push("Labor time");
+    if (fact === "ASSET_CONDITION_REVIEW") labels.push("Asset condition review");
+    if (fact === "REQUIRED_RECORD") labels.push(...validation.missingRecordLabels);
+  }
+  return labels;
+}
+
 export function formatWorkOrderCloseoutBlockedMessage(
   validation: WorkOrderCloseoutValidation,
 ): string {
-  const lines = ["Cannot complete Work Order", "", "Still required:"];
-  for (const fact of validation.missing) {
-    if (fact === "WORK_PERFORMED") lines.push("• Work performed");
-    if (fact === "LABOR") lines.push("• Labor time");
-    if (fact === "ASSET_CONDITION_REVIEW") lines.push("• Asset condition review");
-    if (fact === "REQUIRED_RECORD") {
-      for (const label of validation.missingRecordLabels) {
-        lines.push(`• ${label}`);
-      }
-    }
-  }
-  return lines.join("\n");
+  const items = closeoutMissingLabels(validation).map(label => `• ${label}`);
+  return ["Cannot complete Work Order", "", "Still required:", ...items].join("\n");
 }
