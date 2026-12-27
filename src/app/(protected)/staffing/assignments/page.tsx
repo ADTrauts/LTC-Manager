@@ -7,6 +7,7 @@ import { redirect } from "next/navigation";
 import { DepartmentViewNotice } from "@/components/department-view-notice";
 import { hasAtLeastRole } from "@/lib/access";
 import { departmentViewOnlyNotice } from "@/lib/department-authority/view-notice";
+import { loadDepartmentSnapshot } from "@/lib/explanations/department-snapshot";
 import { getSession } from "@/lib/auth";
 import { loadFacilityTimezone, resolveRequestedServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { shiftScheduleIsoDate } from "@/lib/scheduling/schedule-week-range";
@@ -122,9 +123,16 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
   const coverageDay = boardDepartmentId ? await loadPlanningCoverageDay(prisma, {
     facilityId: session.facilityId, departmentId: boardDepartmentId, serviceDateKey: selectedDateIso, facilityTimezone,
   }) : null;
+  const snapshot = canEdit && boardDepartmentId && coverageDay?.locations.some(row => row.expectations.length) &&
+    board.facilityId === session.facilityId && board.serviceDate === selectedDateIso && board.departmentKey === deptKey
+    ? await loadDepartmentSnapshot(session, {
+        facilityId: board.facilityId, departmentId: boardDepartmentId, timezone: facilityTimezone, now: new Date(),
+      })
+    : undefined;
   const coverage = boardDepartmentId && coverageDay
     ? await buildDietaryCoverageSummary(prisma, {
         day: coverageDay,
+        boardExplanation: snapshot ? { snapshot, plan: planView } : undefined,
         facilityId: session.facilityId,
         departmentId: boardDepartmentId,
         serviceDateKey: selectedDateIso,
@@ -516,6 +524,27 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
                 >
                   {row.state.replaceAll("_", " ")}
                 </span>
+                {snapshot && row.explanation ? (
+                  <details
+                    key={JSON.stringify([boardDepartmentId, selectedDateIso, snapshot.loadedAt, coverage.planStatus, row.state, row.filledCount, row.requiredCount])}
+                    className="w-full min-w-0 print:hidden"
+                    data-testid="coverage-reason"
+                  >
+                    <summary className="min-h-11 cursor-pointer py-3 font-medium text-teal-800 underline underline-offset-4 focus-visible:outline-2">
+                      Why this coverage count?
+                      <span className="sr-only"> {row.spaceName ?? row.unitName} · {row.roleLabel} {row.cycleLabel}</span>
+                    </summary>
+                    <div className="space-y-2 rounded-lg border border-teal-100 bg-teal-50/50 p-3 leading-relaxed text-slate-800">
+                      <p>{row.explanation}</p>
+                      <p>
+                        Vssyl counts each person once for this role and place. Only planned or active Assignments count.
+                        A call-off can exclude an Assignment.
+                        {row.cycleStableKey ? " When both time windows are known, the Assignment must overlap this Operational Cycle." : ""}
+                      </p>
+                      <p className="text-xs text-slate-600">Service day {selectedDateIso} · Board loaded {snapshot.loadedAt}</p>
+                    </div>
+                  </details>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -15,6 +15,7 @@
  * Coverage state is derived. Do not persist isCovered.
  */
 
+import { explainCoverageSlot, matchesBoardDay, type BoardExplanation } from "./explain-board-coverage";
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { loadPlanningCoverageDay, type PlanningCoverageDay } from "../coverage-expectations/load-planning-day";
@@ -46,6 +47,7 @@ export type UnitCoverageRow = {
   filledCount: number;
   state: CoverageState;
   templateItemId: string | null;
+  explanation?: string;
 };
 
 export type CoverageSummary = {
@@ -98,6 +100,7 @@ export async function buildDietaryCoverageSummary(
     assignedEmployeeIds: string[];
     callOffEmployeeIds: string[];
     day?: PlanningCoverageDay;
+    boardExplanation?: BoardExplanation;
     asOf?: Date;
     facilityTimezone?: string | null;
   },
@@ -107,6 +110,8 @@ export async function buildDietaryCoverageSummary(
   const callOffAffectedCount = input.callOffEmployeeIds.length;
 
   const day = input.day ?? await loadPlanningCoverageDay(client, input);
+  const explain = input.boardExplanation && matchesBoardDay(input, day, input.boardExplanation) &&
+    input.assignments.every(row => row.employeeId && row.id);
   const cycleWindows = day.windows;
   const counting = input.assignments.filter(row => !row.employeeId ||
     !day.isCalledOff(row.employeeId, toDate(row.startsAt), toDate(row.endsAt)));
@@ -203,6 +208,7 @@ export async function buildDietaryCoverageSummary(
 
     for (const slot of evaluated) {
       incrementState(slot.state);
+      const explanation = explain ? explainCoverageSlot(slot, space, input.planStatus) : undefined;
       rows.push({
         unitId: space.unitId,
         unitName: space.unit?.name ?? (slot.expectation.unitId ? "Unit" : "Any unit"),
@@ -216,6 +222,7 @@ export async function buildDietaryCoverageSummary(
         filledCount: slot.filledCount,
         state: slot.state,
         templateItemId: slot.expectation.id,
+        ...(explanation ? { explanation } : {}),
       });
     }
   }
