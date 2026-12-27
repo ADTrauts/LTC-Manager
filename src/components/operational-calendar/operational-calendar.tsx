@@ -1,0 +1,284 @@
+"use client";
+
+import { useId, useRef, useState, useEffect, type CSSProperties, type ReactNode } from "react";
+import {
+  AlertCircle, Bell, Building2, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  ClipboardList, Clock3, MapPin, Moon, Plus, Store, Sun, Sunrise, Users, X,
+} from "lucide-react";
+
+import { CalendarArtwork } from "./calendar-artwork";
+import { CALENDAR_CSS } from "./calendar-css";
+import {
+  dayAt, gridDates, markers, matchesScope, move, planLabel, planTone, railFor, rowTone, shiftDate, validDate,
+  type CalendarDay, type CalendarView, type Entry, type Plan, type Selection, type Snapshot,
+} from "./calendar-model";
+
+type Props = {
+  snapshot: Snapshot;
+  selection: Selection;
+  onSelect: (choice: Selection) => void;
+  onAddEvent?: () => void;
+};
+type Ready = Extract<CalendarDay, {status: "ready"}>;
+type AgendaData = Pick<Ready, "coverage" | "rows" | "plan">;
+type Detail = { kind: "plan" } | { kind: "entry"; id: string } | { kind: "observance"; index: number };
+const views: CalendarView[] = ["Month", "Week", "Day"];
+const icons = {
+  breakfast: Sunrise, lunch: Sun, dinner: Moon, point: ClipboardList, period: Store,
+  event: Building2, meeting: Users, reminder: Bell, request: CalendarDays,
+};
+const formatters = {
+  short: new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" }),
+  day: new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" }),
+  month: new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }),
+};
+function label(key: string, fmt: keyof typeof formatters = "day") {
+  return formatters[fmt].format(new Date(key + "T00:00:00Z"));
+}
+function Tag({plan}: {plan: Plan}) {
+  return <span className={`oc-tag ${planTone(plan)}`}>
+    {plan.state==="proposed"?<Clock3/>:plan.state==="review"?<AlertCircle/>:<Check/>}{planLabel(plan)}
+  </span>;
+}
+
+function DateGrid({snapshot,selection,onSelect,showTimes,toggle}: Props & { showTimes: boolean; toggle: () => void }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const restoreGridFocus = useRef(false);
+  const {date,view} = selection;
+  useEffect(() => {
+    if (restoreGridFocus.current) {
+      grid.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
+      restoreGridFocus.current=false;
+    }
+  },[date]);
+  const keys = gridDates(date,view);
+  const cells = keys.map(key => {
+    const day=dayAt(snapshot,key);
+    return {key,day,items:markers(day)};
+  });
+  const legend:Record<string,string> = {
+    facility:"Facility",meeting:"Team event",request:"Service request",reminder:"Reminder",
+    proposed:"Proposed",approved:"Approved",review:"Needs review",unavailable:"Unavailable",withdrawn:"Withdrawn",
+  };
+  const tones = new Set(cells.flatMap(c=>c.items.map(x=>x.tone)));
+  const week = view==="Week";
+  return <section className="oc-card" aria-label={view+" calendar"}>
+    <div className={week?"oc-grid oc-week":"oc-grid oc-month"} ref={grid}>
+      {!week && keys.slice(0,7).map(k=><span className="oc-dow" key={"head"+k}>{label(k,"short")}</span>)}
+      {cells.map(({key,day,items})=>{
+        const stamp = items.map(item=>item.title+" · "+item.label);
+        const times = showTimes && week && day?.status==="ready"
+          ?day.rows.filter(r=>["breakfast","lunch","dinner","period"].includes(r.kind)):[];
+        const summary = !day ? "Not loaded" : !items.length && day.status==="ready"
+          ? (day.rows.length?"No events":"No entries") : "";
+        return <button key={key} type="button" className="oc-cell"
+          aria-label={[label(key), ...stamp, summary, ...times.map(r=>r.title+" "+r.clock)].filter(Boolean).join(", ")}
+          aria-pressed={date===key} aria-current={snapshot.today===key?"date":undefined}
+          data-out={key.slice(0,7)!==date.slice(0,7)} tabIndex={date===key?0:-1}
+          onClick={()=>onSelect({...selection,date:key,view:"Week"})}
+          onKeyDown={event=>{
+            if(event.altKey||event.ctrlKey||event.metaKey)return;
+            const delta=({ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7} as Record<string,number>)[event.key];
+            if(!delta)return;
+            event.preventDefault();
+            const next=shiftDate(key,delta);
+            if(!validDate(next))return;
+            restoreGridFocus.current=true;
+            onSelect({...selection,date:next});
+          }}>
+          <span className="oc-num">{week&&label(key,"short")}<b>{Number(key.slice(-2))}</b></span>
+          <span className="oc-dots">{Array.from(new Set(items.map(i=>i.tone))).map(t=><i className={t} key={t}/>)}</span>
+          {items.map((item,i)=><span key={i} className={"oc-chip "+item.tone}>
+            <b>{item.title}</b>{week&&<small>{item.label}</small>}
+          </span>)}
+          {week&&day&&summary&&<small className="oc-muted">{summary}</small>}
+          {times.length>0&&<span className="oc-times">{times.map(r=>{
+            const Icon=icons[r.kind];
+            return <span key={r.id} className={r.kind} title={r.title}><Icon/>{r.clock}</span>;
+          })}</span>}
+        </button>;
+      })}
+    </div>
+    {(tones.size>0||(week&&snapshot.timesLabel))&&<div className="oc-legend">
+      {Object.entries(legend).filter(([k])=>tones.has(k)).map(([k,v])=><span key={k} className={k}><i/>{v}</span>)}
+      {week&&snapshot.timesLabel&&<button type="button" role="switch" aria-checked={showTimes} onClick={toggle}><i/>{snapshot.timesLabel}</button>}
+    </div>}
+  </section>;
+}
+
+function Comparison({day,plan}:{day:Ready;plan:Plan}) {
+  const proposed=plan.state==="proposed";
+  return <>
+    <p className="oc-copy">{plan.hoursNote}{day.coverage==="available"&&plan.staffingNote?" · "+plan.staffingNote:""}</p>
+    <div className="oc-sides">
+      {[plan.usual,plan.alternative].map((side,i)=>{
+        const inEffect=proposed?i===0:i===1;
+        return <div key={i} className={inEffect?"oc-effect":proposed?"oc-proposal":""}>
+          <span>{i===0?"Usual hours":proposed?"Proposed":"Approved"}</span>
+          <strong>{side.hours}</strong>
+          {day.coverage==="available"&&side.staffing&&<span><Users/>{side.staffing}</span>}
+          <small>{inEffect?<><Check/>In effect</>:proposed?"For comparison":"Usual hours"}</small>
+        </div>;
+      })}
+    </div>
+    {plan.state==="review"&&<p className="oc-warning">The approved plan remains in effect during review.</p>}
+  </>;
+}
+function Highlights({day}:{day:Ready}) {
+  return <>{day.highlights?.map((item,i)=><div className="oc-note" key={i}>
+    <Check/><div><b>{item.title}</b><small>{item.hours}{day.coverage==="available"&&item.staffing?" · "+item.staffing:""}</small></div>
+  </div>)}</>;
+}
+function Rail({rows,open,zone}:{rows:readonly Entry[];open:(row:Entry)=>void;zone:string}) {
+  const scale=railFor(rows);
+  if(!scale)return null;
+  return <section className="oc-card oc-rail" aria-label="Service hours">
+    <div><b>Service hours</b><div className="oc-axis">{scale.labels.map((t,i)=><span key={i}>{t}</span>)}</div><span>{zone}</span></div>
+    {rows.map(r=>{
+      const style:CSSProperties={left:((r.start-scale.origin)/scale.span)*100+"%",width:r.end?((r.end-r.start)/scale.span)*100+"%":undefined};
+      return <button type="button" key={r.id} onClick={()=>open(r)} className={rowTone(r)}
+        aria-label={[r.title, r.clock, r.until].filter(Boolean).join(" · ")}>
+        <b>{r.title}</b><span className="oc-track"><i className={r.end?"":"oc-point"} style={style}/></span>
+        <span className="oc-exact">{r.clock}{r.until?" – "+r.until:""}</span>
+      </button>;
+    })}
+  </section>;
+}
+
+function Agenda({day,location,open,eventsOnly}:{day:AgendaData;location:string;eventsOnly?:boolean;open:(row:Entry)=>void}) {
+  return <section className="oc-panel oc-card">
+    <div className="oc-heading"><h2>{eventsOnly?"Events":"Day’s timeline"}</h2><span className="oc-muted">{location}</span></div>
+    {!day.rows.length&&<p className="oc-copy">No entries for this date and location.</p>}
+    {day.rows.map(row=>{
+      const Icon=icons[row.kind],kind=row.kind;
+      const art=kind==="breakfast"||kind==="lunch"||kind==="dinner";
+      const secondary = [row.until?"Until "+row.until:"",row.place].filter(Boolean).join(" · ");
+      const staffing = day.coverage === "available" ? row.staffing : undefined;
+      return <button type="button" className={"oc-line "+rowTone(row)} key={row.id} onClick={()=>open(row)}>
+        <span className="oc-clock">{row.clock}</span>
+        <span className="oc-tile" data-art={art}>{art&&<CalendarArtwork kind={kind}/>}<Icon/></span>
+        <span className="oc-title"><b>{row.title}</b>{(secondary||staffing)&&<small>
+          {secondary}{secondary&&staffing?" · ":""}{staffing&&<span className="oc-staffing">{staffing}</span>}
+        </small>}</span>
+        {row.compare&&day.plan&&<Tag plan={day.plan}/>}<ChevronRight/>
+      </button>;
+    })}
+  </section>;
+}
+function Modal({title,close,children}:{title:string;close:()=>void;children:ReactNode}) {
+  const id=useId();
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    const d=ref.current;
+    if(!d)return;
+    const origin=document.activeElement;
+    d.showModal();
+    return ()=>{d.close();if(origin instanceof HTMLElement && origin.isConnected)origin.focus({preventScroll:true})};
+  },[]);
+  return <dialog className="oc-modal" ref={ref} aria-labelledby={id}
+    onCancel={e=>{e.preventDefault();close()}}>
+    <div className="oc-heading"><h2 id={id}>{title}</h2><button type="button" className="oc-control" onClick={close} aria-label="Close"><X/></button></div>
+    {children}
+    <button type="button" className="oc-link" onClick={close}>Back to Calendar</button>
+  </dialog>;
+}
+function EntryDetails({row,day,open}:{row:Entry;day:AgendaData;open:(row:Entry)=>void}) {
+  const linked=day.rows.find(r=>r.id===row.linkedEntryId && r.linkedEntryId===row.id && r.id!==row.id);
+  const [roomId,setRoomId]=useState("");
+  const room=roomId ? row.rooms?.find(x=>x.id===roomId) : undefined;
+  return <>
+    {!room&&<p className="oc-copy">{row.clock}{row.until?" – "+row.until:""}{row.place?" · "+row.place:""}</p>}
+    {!room&&row.note&&<p className="oc-copy">{row.note}</p>}
+    {!room&&day.coverage==="available"&&row.staffing&&<p className="oc-copy">{row.staffing}</p>}
+    {linked&&<button type="button" className="oc-link" onClick={()=>open(linked)}>
+      {linked.title} · {linked.clock}<ChevronRight/>
+    </button>}
+    {Boolean(row.rooms?.length)&&<div className="oc-room">
+      <label>Inspect a location<select value={roomId} onChange={e=>setRoomId(e.target.value)}>
+        <option value="">{row.place?"All · "+row.place:"All locations for this service"}</option>
+        {row.rooms?.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
+      </select></label>
+      {room&&<><b>{room.hours}</b>{room.detail&&<p className="oc-copy">{room.detail}</p>}</>}
+    </div>}
+  </>;
+}
+function SelectedDate({snapshot,selection}:{snapshot:Snapshot;selection:Selection}) {
+  const [detail,setDetail]=useState<Detail|null>(null);
+  const day=dayAt(snapshot,selection.date);
+  const ready=day?.status==="ready"?day:null;
+  const listed: AgendaData | null = ready ?? (day && day.status !== "ready" && day.events?.length
+    ? { rows: day.events, coverage: "unavailable" } : null);
+  const location=snapshot.places.find(x=>x.id===selection.placeId)?.label??"All locations";
+  const open=(row:Entry)=>setDetail(row.compare&&ready?.plan?{kind:"plan"}:{kind:"entry",id:row.id});
+  const entry=detail?.kind==="entry"&&listed?listed.rows.find(r=>r.id===detail.id):null;
+  const obs=detail?.kind==="observance"&&day?day.observances[detail.index]:null;
+  const plan=ready?.plan;
+  const close=()=>setDetail(null);
+  return <>
+    <div className="oc-head">
+      <h2 aria-live="polite">{label(selection.date)}</h2>
+      {day?.observances.map((name,index)=><button type="button" key={index} className="oc-tag facility" onClick={()=>setDetail({kind:"observance",index})}><Building2/>{name}<ChevronRight/></button>)}
+      <span className="oc-zone"><Clock3/>Facility time · {snapshot.timezone}</span>
+    </div>
+    {!day||day.status==="unloaded"?<p className="oc-empty oc-card">{day?"Service hours haven’t been loaded for this date.":"This date hasn’t been loaded."}</p>:!ready?
+      <p className="oc-empty oc-card" role="status">Day unavailable · Service hours and staffing could not be verified.</p>:<>
+      {ready.coverage!=="available"&&<p role="status" className="oc-warning"><AlertCircle/>Coverage unavailable · Staffing needs review.</p>}
+      {selection.view==="Day"&&<Rail rows={ready.rows} open={open} zone={snapshot.timezone}/>}
+      <div className="oc-details">
+        <Agenda day={ready} location={location} open={open}/>
+        <section className={"oc-panel oc-card oc-summary"+(plan?" oc-compare":"")}>
+          <div className="oc-heading"><h2>{plan?.title??snapshot.department}</h2>
+            {plan?<Tag plan={plan}/>:ready.withdrawn?<span className="oc-tag facility"><Check/>Withdrawn</span>:null}
+          </div>
+          {plan&&<Comparison day={ready} plan={plan}/>}
+          {ready.withdrawn&&<p className="oc-copy">The change was withdrawn. Usual hours apply.</p>}
+          {ready.highlights?.length?<Highlights day={ready}/>:!plan&&<p className="oc-copy">No additional details for this selection.</p>}
+          {plan&&<button type="button" className="oc-link" onClick={()=>setDetail({kind:"plan"})}>
+            {plan.state==="proposed"?"Compare plans":"View plan details"}<ChevronRight/></button>}
+        </section>
+      </div>
+    </>}
+    {!ready&&listed&&<Agenda day={listed} location={location} open={open} eventsOnly/>}
+    {obs&&<Modal title={obs} close={close}><p className="oc-copy">Facility observance · {label(selection.date)}. This observance alone does not change service hours.</p></Modal>}
+    {entry&&listed&&<Modal key={entry.id} title={entry.title} close={close}><EntryDetails day={listed} row={entry} open={open}/></Modal>}
+    {detail?.kind==="plan"&&plan&&ready&&<Modal title={plan.title+" · "+planLabel(plan)} close={close}>
+      <Comparison day={ready} plan={plan}/>
+      {ready.coverage!=="available"&&<p className="oc-warning">Coverage unavailable</p>}
+      <Highlights day={ready}/><p className="oc-copy">Coverage shows requirements. Viewing this plan leaves shifts and assignments unchanged.</p>
+    </Modal>}
+  </>;
+}
+
+/** Controlled by a client host. Only pass authorized, presentation-safe facts.
+ * Keep all staffing text in the staffing fields. Never pass decision metadata.
+ */
+export function OperationalCalendar(props: Props) {
+  const {selection,snapshot,onSelect,onAddEvent}=props;
+  const [showTimes,setShowTimes]=useState(false);
+  if(!matchesScope(snapshot,selection))return <p role="status">Calendar unavailable for this selection.</p>;
+  const go=(date:string)=>{if(validDate(date))onSelect({...selection,date})};
+  return <div className="vssyl-oc">
+    <style>{CALENDAR_CSS}</style>
+    <div className="oc-toolbar">
+      <h1>Calendar</h1>
+      <div className="oc-nav">
+        <button type="button" aria-label={"Previous "+selection.view.toLowerCase()} onClick={()=>go(move(selection,-1))}><ChevronLeft/></button>
+        <b>{label(selection.date,"month")}</b>
+        <button type="button" aria-label={"Next "+selection.view.toLowerCase()} onClick={()=>go(move(selection,1))}><ChevronRight/></button>
+        <button type="button" className="oc-control" onClick={()=>go(snapshot.today)}>Today</button>
+      </div>
+      <button type="button" className="oc-control oc-today" onClick={()=>go(snapshot.today)}>Today</button>
+      <label className="oc-loc"><MapPin/><select aria-label="Filter by location" value={selection.placeId??""}
+        onChange={e=>onSelect({...selection,placeId:e.target.value||null})}>
+        <option value="">All locations</option>
+        {snapshot.places.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+      </select><ChevronDown/></label>
+      <div className="oc-views" role="group" aria-label="Calendar view">
+        {views.map(view=><button type="button" key={view} aria-pressed={selection.view===view} onClick={()=>onSelect({...selection,view})}>{view}</button>)}
+      </div>
+      {onAddEvent&&<button type="button" className="oc-add" aria-haspopup="dialog" onClick={onAddEvent}><Plus/>Add event</button>}
+    </div>
+    {selection.view!=="Day"&&<DateGrid {...props} showTimes={showTimes} toggle={()=>setShowTimes(!showTimes)}/>}
+    <SelectedDate key={JSON.stringify([snapshot.revision,selection.placeId,selection.date])} selection={selection} snapshot={snapshot}/>
+  </div>;
+}
