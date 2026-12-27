@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-26
-revision: b1f162bb3f36e76a63f884bceab834a663d139f8
+revision: 48b27b8e808c611de2b6bc5910a4b0dfb003704e
 ---
 
 # Shorter Thursday hours after reload
@@ -12,4 +12,6 @@ revision: b1f162bb3f36e76a63f884bceab834a663d139f8
 
 **What keeps running.** [Run](../../src/lib/runtime-location-state/prefetch.ts#L211-L287) reads [published operations](../../src/lib/operational-cycles/load-run-operation-presentation.ts#L40-L75). The preview saves no decision and changes no shift, [Assignment](../objects/coverage.md), waiver, evidence or maintenance. Check [reload, stale revision, GETs and unchanged state](../../tests/facility-administrator-browser/calendar-preview.spec.ts#L67-L98).
 
-**Separate path.** [`loadCalendarDayForManager`](../../src/lib/calendar-preview/load-calendar-day.ts#L97-L176) reads governing decisions. [Withdrawal or absence](../../src/lib/calendar-preview/load-calendar-day.hermetic.test.ts#L541-L581) restores ordinary definitions. [`projectCalendarCoverage`](../../src/lib/scheduling/coverage-expectations/calendar-coverage.ts#L638) produces a [forecast](../../src/lib/scheduling/coverage-expectations/calendar-coverage.hermetic.test.ts#L426-L483). At this revision no application caller was found for either helper. Recheck callers before inferring activation, staffing changes or a deployed forecast.
+**How an approved day is read.** [Both internal readers](../../src/lib/calendar-preview/load-calendar-day.ts#L97-L172) check the manager’s access and the governing decision for one future facility date. [The day reader](../../src/lib/calendar-preview/load-calendar-day.ts#L179-L188) skips Coverage. [Withdrawal or absence](../../src/lib/calendar-preview/load-calendar-day.hermetic.test.ts#L541-L581) restores the ordinary day.
+
+**What staffing would this require?** [The manager forecast](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210) checks [Coverage history and scoped items](../../src/lib/calendar-preview/data.ts#L150-L292) before calling [`projectCalendarCoverage`](../../src/lib/scheduling/coverage-expectations/calendar-coverage.ts#L638-L649). A [gap in the current operator’s publication history](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L999-L1015) can make the whole forecast unavailable. [The forecast example](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L850-L871) shows staffing needs. Neither reader assigns employees. Only tests call these readers at this revision. The Calendar screen still uses the comparison above.
