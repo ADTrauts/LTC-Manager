@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 83c7ec008320b3eadc4a7fc185c710b73e620fa3
+revision: 1729cb25fc6f3f2ba97904f7139fc8ecc2b48b87
 ---
 
 # Record requirement and saved evidence
@@ -27,7 +27,13 @@ On [the saved Record](../../src/app/%28protected%29/staffing/logs/records/%5Brec
 2. [Rebuild the slot](../../src/lib/explanations/record-flag.ts) with the Records resolver. A replacement starting tomorrow can leave today’s attachment inactive but still effective through tonight. The page supplies the Record. The query supplies only the previous display revision. [Read up to two originals](../../src/lib/explanations/record-review.ts#L73-L93) using either stored key to detect duplicates. Both keys and the window must match. A linked recheck cannot replace the original.
 3. [Verify](../../src/lib/explanations/record-review.ts#L149-L192) a single synchronized Record against the day, target, status, version and revision. [Only verified evidence](../../src/lib/explanations/evidence.ts) supports an explanation, recording and verification times or a source link. Withhold claims after changes or failures. Hide the control on denial. No model reads the Record.
 
-Check [the panel](../../src/components/records/record-flag.hermetic.test.tsx), [access and expiry](../../src/lib/explanations/record-review.hermetic.test.ts), [the scoped database query](../../src/lib/explanations/record-review.db.test.ts) and [the signed-in flow](../../tests/dietary-pilot/timeline-records.spec.ts#L194-L257).
+Check [the panel](../../src/components/records/record-flag.hermetic.test.tsx), [access and expiry](../../src/lib/explanations/record-review.hermetic.test.ts), [the scoped database query](../../src/lib/explanations/record-review.db.test.ts) and [the signed-in flow](../../tests/dietary-pilot/timeline-records.spec.ts#L194-L285).
+
+## How do we test an explanation?
+
+Run the [synthetic pilot](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx) with `node --import tsx --test src/lib/explanations/record-flag-pilot.hermetic.test.tsx`. Follow a saved morning check through the Records resolver, Timeline presentation and flag panel. The afternoon slot stays independent. Stale or unsynchronized data withholds the answer. Changed access removes it. Notes cannot change the result or invoke a model. The browser test also reopens a previously authorized URL as the employee and after sign-out.
+
+For a supervisor trial, show the same invented cases without the answer key. Ask what is finished, what is still due and what they would do next. Record the case version, first choice, corrections and elapsed time without names or notes. Investigate any incorrect fact or unauthorized detail before comparing wording. The current baseline uses no model. Test model failures and altered facts separately if a wording option is ever added.
 
 ## If you change this
 
