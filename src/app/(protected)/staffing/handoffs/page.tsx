@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/design-system/page-header";
 import { HandoffSummaryCards, TodaysWorkHandoffList } from "@/components/todays-work/todays-work-handoff-list";
 import { ShiftTransitionSummaryCard } from "@/components/todays-work/shift-transition-summary-card";
 import { hasAtLeastRole } from "@/lib/access";
+import { resolveBriefScope } from "@/lib/ai/operational-snapshot/brief-scope";
 import { getOrGenerateShiftTransition } from "@/lib/ai/shift-transition";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
@@ -53,12 +54,9 @@ export default async function StaffingHandoffsPage() {
   const { sections, summary, isClear } = handoffs;
 
   const aiEnabled = isAiShiftSummaryEnabled();
-  const shiftSummary = aiEnabled
-    ? await getOrGenerateShiftTransition({
-        facilityId: session.facilityId,
-        departmentKey: deptNav.activeOperationalDepartmentKey,
-        allowProvider: false,
-      })
+  const scope = aiEnabled ? await resolveBriefScope(session, deptNav) : null;
+  const shiftSummary = scope
+    ? await getOrGenerateShiftTransition({ ...scope, allowProvider: false })
     : null;
   const canRefreshSummary = hasAtLeastRole(session.role, "MANAGER");
 
@@ -79,10 +77,11 @@ export default async function StaffingHandoffsPage() {
         }
       />
 
-      {shiftSummary ? (
+      {shiftSummary && scope ? (
         <ShiftTransitionSummaryCard
           initialSummary={shiftSummary}
-          departmentKey={deptNav.activeOperationalDepartmentKey ?? "DIETARY"}
+          key={`${scope.departmentId}:${shiftSummary.snapshotHash}`}
+          departmentKey={scope.departmentKey}
           aiEnabled={aiEnabled}
           canRefresh={canRefreshSummary}
         />

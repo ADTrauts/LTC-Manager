@@ -2,7 +2,9 @@
 
 import { hasAtLeastRole } from "@/lib/access";
 import { getOrGenerateShiftTransition } from "@/lib/ai/shift-transition";
-import { parseOperationalDepartmentKey } from "@/lib/department-admission";
+import { cookies } from "next/headers";
+import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
+import { resolveBriefScope } from "@/lib/ai/operational-snapshot/brief-scope";
 import { requireFacilitySession } from "@/lib/facility-context";
 import { isAiShiftSummaryEnabled } from "@/lib/feature-flags";
 import type { ShiftTransitionView } from "@/lib/ai/shift-transition/types";
@@ -10,10 +12,6 @@ import type { ShiftTransitionView } from "@/lib/ai/shift-transition/types";
 export type ShiftTransitionActionResult =
   | { ok: true; summary: ShiftTransitionView }
   | { ok: false; message: string };
-
-function parseDepartmentKey(value: unknown): string | null {
-  return parseOperationalDepartmentKey(value);
-}
 
 /** Manager+ may trigger provider generation / refresh for shift transition. */
 export async function refreshShiftTransitionAction(input: {
@@ -29,18 +27,19 @@ export async function refreshShiftTransitionAction(input: {
       return { ok: false, message: "Shift Transition Summary AI is disabled." };
     }
 
+    const nav = await resolveActiveDepartmentForShell(session, await cookies());
+    const scope = await resolveBriefScope(session, nav, input.departmentKey);
+    if (!scope) return { ok: false, message: "This summary is unavailable for the selected Department." };
+
     const summary = await getOrGenerateShiftTransition({
-      facilityId: session.facilityId,
-      departmentKey: parseDepartmentKey(input.departmentKey),
+      ...scope,
       allowProvider: true,
       forceRefresh: Boolean(input.forceRefresh),
     });
 
     return { ok: true, summary };
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Unable to generate Shift Transition Summary.";
-    return { ok: false, message };
+  } catch {
+    return { ok: false, message: "Unable to load the operational summary." };
   }
 }
 

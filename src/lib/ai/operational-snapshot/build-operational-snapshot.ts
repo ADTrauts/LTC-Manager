@@ -1,4 +1,3 @@
-import type { OperationalDepartmentKey } from "@/lib/department-nav";
 import {
   buildOperationalTimeContext,
   loadFacilityTimezone,
@@ -11,112 +10,66 @@ import {
   enforceSnapshotSize,
   sanitizeOperationalSnapshot,
 } from "./sanitize-snapshot";
-import {
-  inspectionsAdminPath,
-  staffingPath,
-  todaysWorkCoveragePath,
-  todaysWorkHandoffsPath,
-  todaysWorkWalkPath,
-} from "./source-paths";
+import { staffingPath } from "./source-paths";
 import type {
   BuildOperationalSnapshotInput,
   OperationalSnapshot,
 } from "./types";
 
-async function loadIssueSignals(facilityId: string) {
-  const open = await prisma.repair.findMany({
-    where: {
-      status: { notIn: ["COMPLETED", "CANCELLED"] },
-      unit: { facilityId },
-    },
-    select: {
-      priority: true,
-      status: true,
-    },
-  });
-
-  let urgent = 0;
-  let high = 0;
-  let inProgress = 0;
-  for (const row of open) {
-    if (row.priority === "URGENT") urgent += 1;
-    if (row.priority === "HIGH") high += 1;
-    if (row.status === "IN_PROGRESS") inProgress += 1;
-  }
-  return { urgent, high, inProgress, supplyShorts: 0 };
+/** Only the authorized Department total crosses into a summary, never a name or reason. */
+export function summarizeCallOffs(total: number): OperationalSnapshot["handoffs"] {
+  if (total === 0) return [];
+  return [{
+    type: "call_down",
+    location: "Staffing",
+    summary: `${total} call-off${total === 1 ? "" : "s"} recorded today. Check current assignments.`,
+    sourcePath: staffingPath(),
+  }];
 }
 
-async function loadInspectionSignals(_facilityId: string, _now: Date) {
-  return { overdue: 0, dueNow: 0, openFindings: 0 };
-}
-
-/**
- * Compact operational snapshot from facts that do not require a session.
- * Leftover dashboard / walk / coverage / computed-readiness loaders are gated off
- * (Phase 6Q). Presence call-offs, open issues, and inspections remain.
- */
+/** Both callers obtain a fresh server-side scope from resolveBriefScope. */
 export async function buildOperationalSnapshot(
   input: BuildOperationalSnapshotInput,
   options?: { maxSnapshotChars?: number },
+  readers = { loadFacilityTimezone, loadPresenceCallOffs, loadPublishedOperationWindow },
 ): Promise<OperationalSnapshot> {
+  const { departmentId, departmentContext: department, facilityId } = input;
+  if (!departmentId || !department || department === "ALL") {
+    throw new Error("An authorized Department is required for an operational snapshot.");
+  }
   const now = input.now ?? new Date();
-  const department = (input.departmentContext ?? "DIETARY") as OperationalDepartmentKey;
-  const facilityTimezone = await loadFacilityTimezone(prisma, input.facilityId);
+  const facilityTimezone = await readers.loadFacilityTimezone(prisma, facilityId);
   const timeCtx = buildOperationalTimeContext({ now, facilityTimezone });
-
-  const [callOffs, issues, inspections, activeOperation] = await Promise.all([
-    loadPresenceCallOffs(input.facilityId),
-    loadIssueSignals(input.facilityId),
-    loadInspectionSignals(input.facilityId, now),
-    loadPublishedOperationWindow({
-      facilityId: input.facilityId,
-      departmentKey: department === "ALL" ? null : department,
-      now,
-      timezone: facilityTimezone,
-      serviceDate: timeCtx.facilityLocalDate,
-    }),
+  const [callOffs, activeOperation] = await Promise.all([
+    readers.loadPresenceCallOffs(facilityId, { departmentId, now }),
+    input.includeOperation
+      ? readers.loadPublishedOperationWindow({
+          facilityId,
+          departmentKey: department,
+          now,
+          timezone: facilityTimezone,
+          serviceDate: timeCtx.facilityLocalDate,
+        })
+      : null,
   ]);
 
-  const handoffRows = callOffs.items.slice(0, 6).map((item) => ({
-    type: "call_down",
-    location: item.oldUnitName ?? item.newUnitName ?? "Facility",
-    summary: `${item.employeeName}: ${item.reason}`,
-    sourcePath: staffingPath(),
-  }));
-
-  const allowedSourcePaths = Array.from(
-    new Set([
-      ...handoffRows.map((h) => h.sourcePath),
-      todaysWorkWalkPath(),
-      todaysWorkCoveragePath(),
-      todaysWorkHandoffsPath(),
-      staffingPath(),
-      inspectionsAdminPath(),
-    ]),
-  );
-
+  // The old repair totals covered the entire Facility. No comparable Department
+  // reader is established here. Other unmeasured signals must also stay unknown.
   const raw: OperationalSnapshot = {
     generatedAt: now.toISOString(),
     facilityLocalTime: `${timeCtx.facilityLocalDate} ${String(timeCtx.facilityLocal.hour).padStart(2, "0")}:${String(timeCtx.facilityLocal.minute).padStart(2, "0")}`,
     timezone: facilityTimezone,
     serviceDate: timeCtx.facilityLocalDate,
     activeDepartment: department,
+    departmentId,
     activeOperation,
-    readiness: {
-      ready: 0,
-      inProgress: 0,
-      needsAttention: 0,
-    },
+    readiness: null,
     priorityLocations: [],
-    staffing: {
-      gaps: 0,
-      thinCoverage: 0,
-      openCallDowns: callOffs.summary.total,
-    },
-    issues,
-    inspections,
-    handoffs: handoffRows,
-    allowedSourcePaths,
+    staffing: { gaps: null, thinCoverage: null, openCallDowns: callOffs.summary.total },
+    issues: null,
+    inspections: null,
+    handoffs: summarizeCallOffs(callOffs.summary.total),
+    allowedSourcePaths: [staffingPath()],
   };
 
   const sanitized = sanitizeOperationalSnapshot(raw);

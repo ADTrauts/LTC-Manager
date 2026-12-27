@@ -25,7 +25,7 @@ export function buildShiftContextLabel(input: {
         ? "Plant"
         : input.department === "DIETARY"
           ? "Dietary"
-          : "Facility";
+          : input.department === "ALL" ? "Facility" : "Department";
 
   const currentLabel = input.current.activeOperation?.label ?? null;
   const baselineLabel = input.baseline?.activeOperation?.label ?? null;
@@ -74,12 +74,13 @@ export function formatShiftWindowLabel(input: {
   if (!input.baselineAvailable || !input.windowStart) {
     return `Current state · ${input.timezone}`;
   }
-  return `Window ${formatIsoLocal(input.windowStart)} → ${formatIsoLocal(input.windowEnd)} · ${input.timezone}`;
+  return `Window ${formatIsoLocal(input.windowStart, input.timezone)} → ${formatIsoLocal(input.windowEnd, input.timezone)} · ${input.timezone}`;
 }
 
-function formatIsoLocal(iso: string): string {
+function formatIsoLocal(iso: string, timeZone: string): string {
   try {
-    return new Date(iso).toLocaleString(undefined, {
+    return new Date(iso).toLocaleString("en-US", {
+      timeZone,
       month: "short",
       day: "numeric",
       hour: "numeric",

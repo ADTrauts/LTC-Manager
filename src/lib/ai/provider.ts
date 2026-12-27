@@ -3,6 +3,7 @@ import {
   AiProviderFailureError,
   AiTimeoutError,
 } from "./errors";
+import { SHIFT_TRANSITION_SCHEMA_DESCRIPTION } from "./shift-transition/prompt";
 import type { AiConfiguration } from "./configuration";
 import type {
   AiGenerateStructuredRequest,
@@ -41,9 +42,8 @@ export function createMockAiProvider(model: string): AiProvider {
         watchItems: [] as string[],
         generatedAt: new Date().toISOString(),
       };
-      void request;
       return {
-        rawText: JSON.stringify(payload),
+        rawText: JSON.stringify(request.schemaDescription === SHIFT_TRANSITION_SCHEMA_DESCRIPTION ? { focus: 0 } : payload),
         provider: "mock",
         model,
         latencyMs: Date.now() - started,

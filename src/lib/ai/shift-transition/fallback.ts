@@ -1,6 +1,6 @@
 import type { OperationalSnapshot } from "@/lib/ai/operational-snapshot/types";
 import type { OperationalSnapshotDiff } from "@/lib/ai/operational-snapshot/snapshot-diff-types";
-import { todaysWorkHandoffsPath } from "@/lib/ai/operational-snapshot/source-paths";
+import { isAllowedAppSourcePath } from "@/lib/ai/operational-snapshot/source-paths";
 
 import type { ShiftTransitionResult } from "./types";
 
@@ -19,16 +19,9 @@ export function buildFallbackShiftTransition(input: {
   const { current, diff, contextLabel } = input;
   const baselineAvailable = diff.baselineAvailable;
 
-  const resolved = diff.items
-    .filter((item) => item.direction === "improved")
-    .slice(0, 3)
-    .map((item) => ({
-      text: item.text,
-      sourcePath: item.sourcePath,
-    }));
-
+  const paths = new Set(current.allowedSourcePaths);
   const carryForward = current.priorityLocations
-    .filter((loc) => loc.state !== "ready")
+    .filter((loc) => loc.state !== "ready" && isAllowedAppSourcePath(loc.sourcePath, paths))
     .slice(0, 5)
     .map((loc) => ({
       title: loc.name,
@@ -37,64 +30,35 @@ export function buildFallbackShiftTransition(input: {
       urgency: urgencyForState(loc.state),
     }));
 
-  if (carryForward.length === 0 && current.handoffs.length > 0) {
-    for (const h of current.handoffs.slice(0, 5 - carryForward.length)) {
-      carryForward.push({
-        title: h.location,
-        reason: h.summary,
-        sourcePath: h.sourcePath.startsWith("/") ? h.sourcePath : todaysWorkHandoffsPath(),
-        urgency: "monitor",
-      });
-    }
+  for (const h of current.handoffs) {
+    if (carryForward.length >= 5) break;
+    if (!isAllowedAppSourcePath(h.sourcePath, paths)) continue;
+    carryForward.push({
+      title: h.location,
+      reason: h.summary,
+      sourcePath: h.sourcePath,
+      urgency: "monitor",
+    });
   }
 
+  // An explicit improvement is a change. Neither sample contains closure events.
   const changed = baselineAvailable
-    ? diff.items
-        .filter((item) => item.direction !== "improved")
-        .slice(0, 5)
-        .map((item) => ({
-          text: item.text,
-          direction: item.direction,
-          sourcePath: item.sourcePath,
-        }))
+    ? diff.items.slice(0, 5).map(({ text, direction, sourcePath }) => ({ text, direction, sourcePath }))
     : [];
-
-  let title: string;
-  let summary: string;
-
-  if (!baselineAvailable) {
-    title = `${contextLabel} — current handoff state`;
-    if (carryForward.length === 0) {
-      summary =
-        "No Needs Attention locations are currently flagged. Review Today's Work handoffs if anything new appears.";
-    } else {
-      summary = `Carry forward ${carryForward.length} unresolved item${carryForward.length === 1 ? "" : "s"} for ${contextLabel}. No comparison baseline was available for this window.`;
-    }
-  } else {
-    title = `${contextLabel} transition`;
-    const parts: string[] = [];
-    if (resolved.length > 0) {
-      parts.push(`${resolved.length} item${resolved.length === 1 ? "" : "s"} improved.`);
-    }
-    if (carryForward.length > 0) {
-      parts.push(
-        `Carry forward starts with ${carryForward[0]!.title}: ${carryForward[0]!.reason.replace(/\.$/, "")}.`,
-      );
-    } else {
-      parts.push("No open Needs Attention locations remain.");
-    }
-    if (changed.length > 0) {
-      parts.push("See what changed for additional movement during the window.");
-    } else if (parts.length < 2) {
-      parts.push("Operational state was largely stable across the comparison window.");
-    }
-    summary = parts.slice(0, 3).join(" ");
-  }
+  const title = contextLabel;
+  const summary = [
+    carryForward.length > 0
+      ? "Review the listed items with the next shift."
+      : "Check the source records for work that may still be open.",
+    baselineAvailable
+      ? "A change in this list does not confirm completion."
+      : "No comparison baseline was available for this window.",
+  ].join(" ");
 
   return {
     title,
     summary,
-    resolved,
+    resolved: [],
     carryForward,
     changed,
     generatedAt: current.generatedAt,

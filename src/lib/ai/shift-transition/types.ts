@@ -1,3 +1,5 @@
+import type { SnapshotDiffDirection } from "../operational-snapshot/snapshot-diff-types";
+
 export type ShiftTransitionUrgency = "attention" | "in_progress" | "monitor";
 
 export type ShiftTransitionResolvedItem = {
@@ -14,11 +16,13 @@ export type ShiftTransitionCarryForward = {
 
 export type ShiftTransitionChangedItem = {
   text: string;
-  direction: "new" | "improved" | "worsened" | "unchanged";
+  direction: SnapshotDiffDirection;
   sourcePath: string | null;
 };
 
 export type ShiftTransitionResult = {
+  /** Reapply only this selection to fresh evidence when reading the cache. */
+  focus?: number | null;
   title: string;
   summary: string;
   resolved: ShiftTransitionResolvedItem[];
