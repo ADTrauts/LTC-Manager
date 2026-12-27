@@ -1,3 +1,4 @@
+import { keyPointReason, roomObservation, type RoomStatusReason } from "@/lib/explanations/room-status";
 import { formatClock12 } from "@/lib/operational-cycles/day-expectation";
 import {
   keyPointVarianceMinutes,
@@ -56,6 +57,7 @@ export type ClockDetailRoom = {
   needsAttention: boolean;
   reviewRequired: boolean;
   clickable: boolean;
+  explanation?: RoomStatusReason;
 };
 
 export type ClockDetailGroup = {
@@ -154,6 +156,7 @@ function roomFact(input: {
   timeZone: string;
   names: ReadonlyMap<string, string>;
   dueAt: Date;
+  observation?: ReturnType<typeof roomObservation>;
 }): ClockDetailRoom {
   const name = roomName(input.spaceId, input.row, input.names);
   const configured = input.row?.configuredDueLocal ?? input.configuredDueLocal;
@@ -206,7 +209,16 @@ function roomFact(input: {
     detail = statusLabel;
   }
   const needsAttention = input.tracking === "REQUIRED" && (tone === "delay" || tone === "missing");
+  const observation = input.observation;
+  const reason = observation && input.row && keyPointReason(status.key, {
+    configured,
+    adjusted: revised,
+    expectedToday: input.row.expectedToday,
+    actual,
+    recordedAt: input.row.completedAt,
+  }, observation.observedMs);
   return {
+    ...(observation && reason ? { explanation: { ...observation, reasons: [reason] } } : {}),
     spaceId: input.spaceId,
     name,
     expectationId: input.row?.expectationId ?? null,
@@ -309,6 +321,8 @@ export function projectDashboardClockDetail(input: {
   spaceIdFilter?: ReadonlySet<string>;
   departmentId: string;
   locationNames?: readonly ClockLocationName[];
+  /** Opt in from the authorized Department Timeline only. */
+  explainOnDay?: string;
 }): DashboardClockDetail | null {
   const published = governingDefinitions(input.cycles, input.operationalDateKey, input.facilityTimezone);
   const byKey = buildCyclesByStableKey(published);
@@ -319,6 +333,13 @@ export function projectDashboardClockDetail(input: {
     timings: input.timings,
     serviceDate: input.operationalDateKey,
   });
+  const observation = input.explainOnDay === input.operationalDateKey && input.departmentId &&
+    input.nowLocalHhMm === localHhMmFromInstant(input.now, input.facilityTimezone)
+    ? roomObservation(input.now, input.operationalDateKey, input.facilityTimezone) : undefined;
+  const idCounts = new Map<string, number>();
+  if (observation) {
+    for (const row of input.timings) idCounts.set(row.expectationId, (idCounts.get(row.expectationId) ?? 0) + 1);
+  }
   const groups = selectCurrentDayKeyTimeGroups(
     published,
     governingTimings,
@@ -420,15 +441,28 @@ export function projectDashboardClockDetail(input: {
       if (!dueAt) continue;
       const tracking = definition.occurrenceTracking ?? "REQUIRED";
       const grain = definition.keyPointGrain ?? "LOCATION";
-      const bySpace = new Map(members.map((row) => [row.spaceId, row]));
+      const bySpace = new Map<string, KeyTimeDayTiming>();
+      const ambiguous = new Set<string>();
+      for (const row of members) {
+        if (bySpace.has(row.spaceId)) ambiguous.add(row.spaceId);
+        bySpace.set(row.spaceId, row);
+      }
       const rooms =
         grain === "DEPARTMENT"
           ? []
           : membership.map((spaceId) => {
               locationIds.add(spaceId);
+              const row = bySpace.get(spaceId);
+              const verified = observation && row && row.expectationId && idCounts.get(row.expectationId) === 1 &&
+                !ambiguous.has(spaceId) && tracking === "REQUIRED" &&
+                (row.occurrenceTracking ?? tracking) === tracking && (row.keyPointGrain ?? grain) === grain &&
+                row.cycleStableKey === definition.stableKey && row.cycleVersion === definition.version &&
+                row.configuredDueLocal === group.configuredDueLocal &&
+                (!row.adjustedAt || row.adjustedAt.getTime() <= observation.observedMs);
               return roomFact({
                 spaceId,
-                row: bySpace.get(spaceId),
+                row,
+                observation: verified ? observation : undefined,
                 configuredDueLocal: group.configuredDueLocal,
                 tracking,
                 now: input.now,

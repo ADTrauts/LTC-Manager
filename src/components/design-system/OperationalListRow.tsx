@@ -28,6 +28,8 @@ export type OperationalListRowProps = {
   details?: ReactNode;
   status?: ReactNode;
   actions?: ReactNode;
+  /** Interactive content that must remain outside the full-row link. */
+  afterRow?: ReactNode;
   className?: string;
   testId?: string;
 };
@@ -42,6 +44,7 @@ export function OperationalListRow({
   details,
   status,
   actions,
+  afterRow,
   className = "",
   testId,
 }: OperationalListRowProps) {
@@ -83,6 +86,7 @@ export function OperationalListRow({
       ) : (
         <div className={surfaceClass}>{body}</div>
       )}
+      {afterRow}
     </li>
   );
 }

@@ -211,3 +211,26 @@ test("recent activity and Records: scoped Departments, no legacy inspections", a
     assert.deepEqual([...scoped.spaceIdFilter], roomIds);
   }
 });
+
+test("only the managing password session opts a single Department Timeline into room answers", async () => {
+  const base = viewer({ kind: "DEPARTMENT", departmentId: FN.id });
+  const session = { ...base.session, scopeKind: "facility", authMethod: "PASSWORD" } as FacilitySession;
+  const direct: DashboardViewer = { ...base, session, authority: "MANAGER" };
+  async function requested(value: DashboardViewer) {
+    const { sources, argsOf, count } = fakeSources();
+    const pack = createDashboardFactPack(value, sources);
+    await pack.runPresentation(FN.id);
+    await pack.runPresentation(FN.id);
+    assert.equal(count("loadDepartmentRunPresentation"), 1);
+    return (argsOf("loadDepartmentRunPresentation")?.[0] as { explainOnDay?: string }).explainOnDay;
+  }
+  assert.equal(await requested(direct), direct.serviceDate);
+  for (const override of [
+    { scope: { kind: "FACILITY" as const } },
+    { scope: { kind: "TEAM" as const, departmentId: FN.id, teamIds: ["t"], roomIds: ["s"] } },
+    { authority: "SUPERVISOR" as const },
+    { departmentAccess: { [FN.id]: "SUMMARY" as const } },
+    { session: { ...session, facilityId: "elsewhere" } },
+    { session: { ...session, authMethod: "QUICK_PIN" } as unknown as FacilitySession },
+  ]) assert.equal(await requested({ ...direct, ...override }), undefined);
+});

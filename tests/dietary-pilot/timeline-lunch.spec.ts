@@ -299,6 +299,53 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     const timeline = manager.page.getByTestId("dashboard-card-timeline");
     await expect(timeline).toContainText("Lunch start");
     await expect(timeline).toContainText("16 of 17");
+    // One unconfirmed room, reached through both existing read-only surfaces.
+    const room = await db.unitSpace.findUniqueOrThrow({ where: { id: holdout.spaceId }, select: { name: true } });
+    const dashboardUrl = manager.page.url();
+    await timeline.getByRole("button", { name: "Expand" }).click();
+    const detail = manager.page.getByTestId("dashboard-clock-detail");
+    await detail.locator("button.milestone", { hasText: "Lunch start" }).click();
+    const sheet = manager.page.getByRole("dialog");
+    await sheet.locator("button.detailRow", { hasText: room.name }).click();
+    await expect(sheet.getByRole("heading", { name: room.name, exact: true })).toBeVisible();
+    await expect(sheet).toContainText("Unconfirmed");
+    const status = sheet.getByTestId("room-status-reason");
+    await status.locator("summary").click();
+    await expect(status.locator("p").first()).toBeVisible();
+    await expect(status).toContainText("no recorded confirmation");
+    await expect(status).toContainText(`Timeline as of ${fx.serviceDateKey}`);
+    await expect(manager.page).toHaveURL(dashboardUrl);
+    await sheet.getByRole("button", { name: "Back to Lunch start" }).click();
+    await expect(status).toHaveCount(0);
+    await sheet.locator("button.detailRow", { hasText: room.name }).click();
+    await expect(status.locator("p").first()).toBeHidden();
+    await manager.page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+
+    await supervisor.page.setViewportSize({ width: 390, height: 844 });
+    await supervisor.page.goto("/units", { waitUntil: "domcontentloaded" });
+    const locationsUrl = supervisor.page.url();
+    const href = `/unit/${fx.unitId}?space=${holdout.spaceId}#milestones`;
+    const card = supervisor.page.getByTestId("exception-first-location-card").filter({
+      has: supervisor.page.locator(`a[href="${href}"]`),
+    });
+    await expect(card).toContainText("At risk");
+    const risk = card.getByTestId("room-status-reason");
+    await risk.locator("summary").focus();
+    await supervisor.page.keyboard.press("Enter");
+    await expect(risk.locator("p").first()).toBeVisible();
+    await expect(risk).toContainText("no recorded confirmation");
+    await expect(risk).toContainText(`Locations as of ${fx.serviceDateKey}`);
+    await expect(card.getByRole("link")).toHaveAttribute("href", href);
+    await expect(supervisor.page).toHaveURL(locationsUrl);
+    expect(await risk.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    expect(await db.operationalCycleKeyTimeDayExpectation.findUniqueOrThrow({
+      where: { id: fx.holdoutExpectationId },
+    })).toEqual(holdout);
+    expect(await db.operationalCycleKeyPointActual.count({
+      where: { cycleId: fx.lunchStartCycleId, serviceDate: assigned.serviceDate },
+    })).toBe(16);
+
     // These two fields are built together in the fixture. The queued command
     // target above is the expectation id. The dated Employee Next key is
     // asserted on flow.next.sourceId in the hermetic eligibility test.

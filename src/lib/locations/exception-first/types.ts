@@ -3,6 +3,7 @@
  * Not persisted. Not a health score. Not the frozen hierarchy row.
  */
 
+import type { RoomStatusReason } from "@/lib/explanations/room-status";
 import type { StatusBadgeVariant, StatusProminence } from "@/lib/design-system/status-styles";
 import type { RuntimeHappeningState, RuntimePace } from "@/lib/runtime-location-state";
 
@@ -28,6 +29,7 @@ export type ExceptionFirstLocationCardView = {
   responsibleLabel: string | null;
   wrongLabels: string[];
   moreWrongCount: number;
+  explanation?: RoomStatusReason;
   evidenceLabel: string | null;
   nextLabel: string | null;
 };
