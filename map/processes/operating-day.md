@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-26
-revision: b1f162bb3f36e76a63f884bceab834a663d139f8
+verified_on: 2026-12-27
+revision: 26062afefcbbe911e889be81bec539d97c6c1cd1
 ---
 
 # What is running at midnight?
@@ -11,3 +11,11 @@ revision: b1f162bb3f36e76a63f884bceab834a663d139f8
 3. **Check the Key Point.** A [forecast](../../src/lib/timeline/project-key-point.ts#L111-L155) cannot be completed. For an established expectation the [action](../../src/app/%28protected%29/staffing/cycles/actions.ts#L108-L118) calls [`completeKeyTimeDayExpectation`](../../src/lib/operational-cycles/key-time-day-actions.ts#L173-L268). Check [configured time, adjustment and actual](../../src/lib/operational-cycles/key-time-runtime.hermetic.test.ts#L163-L214) and [correction authority](../../src/lib/operational-cycles/key-time-runtime.hermetic.test.ts#L239-L278).
 
 Trace [alternative hours](calendar-preview.md) separately. For a time-triggered change follow the [domain evaluator](attention-lifecycle.md). The clock alone records no completion.
+
+## Why this status on the Timeline?
+
+From Today’s timeline, expand a Key Point and select a room. The [manager’s Department read](../../src/lib/dashboard/facts.ts#L249-L261) opts in for that Facility day. [Match a unique stored expectation](../../src/lib/dashboard/clock-detail.ts#L436-L473) to its governing version, group and room. [The room projection](../../src/lib/dashboard/clock-detail.ts#L164-L224) uses the [Key Point owner’s decision](../../src/lib/timeline/project-key-point.ts#L75-L105). A group total, untracked marker or empty slot cannot explain an individual room.
+
+The [room sheet](../../src/components/dashboard/clock-pair/clock-detail.tsx#L839-L867) can show [fixed wording](../../src/lib/explanations/room-status.ts) at that snapshot. A revised time can still be ahead. The due minute is still within the confirmation window. An overdue confirmation does not prove service failed. A late actual closes execution and keeps review. Recording later is different from doing the work late.
+
+Check [clock cases](../../src/lib/dashboard/clock-detail.hermetic.test.ts#L488-L532), [scope](../../src/lib/dashboard/facts.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-lunch.spec.ts#L297-L347). Opening the reason leaves the confirmation, time and review decision unchanged. Follow [room risk](room-and-shift.md) for the separate Locations badge.
