@@ -1,12 +1,22 @@
 ---
 status: verified
-verified_on: 2026-12-26
-revision: b1f162bb3f36e76a63f884bceab834a663d139f8
+verified_on: 2026-12-27
+revision: 9f41e4f0ced1c5f54735ae4a7b2d50e2ca8e02df
 ---
 
 # A kitchen cooler repair closes
 
 **Which party?** The [Asset](../../prisma/schema.prisma#L2481-L2507) separates use, title, maintainer and vendor. [Plant triage](../../src/lib/asset-operations/corrective-maintenance.ts#L161-L206) can create an Issue and [order from the Issue](../../src/lib/asset-operations/work-order-service.ts#L394-L465). Compare [direct creation from a Request](../../src/lib/asset-operations/work-order-service.ts#L866-L1008). Check stored requester and performer IDs and [history access](../../src/lib/asset-operations/history.ts#L27-L74) before showing repair details.
+
+## Why can’t I complete this Work Order?
+
+In Repairs, open the Work Order and check Closeout. [The detail page](../../src/app/%28protected%29/repairs/[id]/page.tsx#L304-L319) checks the [open order and responsible Department](../../src/lib/asset-operations/closeout-snapshot.ts) and the Work Order manager’s authority. A fallback Department or technician assignment alone cannot authorize an explanation. Require a [direct Facility password session](../../src/lib/explanations/department-snapshot.ts) at Supervisor or above, membership or leadership, and MANAGE access.
+
+The [form](../../src/components/work-orders/work-order-closeout-panel.tsx#L106-L119) uses [the same validation](../../src/lib/asset-operations/work-order-closeout-gate.ts#L73-L108) as its submit button. It evaluates the current work description and Asset choice alongside saved labor and required Records. Typing minutes cannot replace a saved entry. A saved zero-minute entry counts. A location-only repair has no Asset review. A pending requirement blocks closeout until satisfied, waived or removed.
+
+The [explanation](../../src/lib/asset-operations/explain-closeout.ts) describes missing categories without copying names or notes. When none are missing the reason disappears. [Submission](../../src/lib/asset-operations/work-order-closeout.ts#L981-L1016) checks authority and facts again. Check [form edits, denials and crossed orders](../../src/lib/asset-operations/explain-closeout.hermetic.test.ts), [saved labor](../../src/lib/asset-operations/work-order-closeout.hermetic.test.ts#L43-L65) and [keyboard use without saving](../../tests/assignment-browser/ci-gate.spec.ts#L163-L210).
+
+## What happens after completion?
 
 **Preventive Maintenance (PM).** [Repair completion](../../src/app/%28protected%29/repairs/actions.ts#L264-L279) reaches [`applyWorkOrderCloseoutCompletion`](../../src/lib/asset-operations/work-order-closeout.ts#L964-L1081). [`completePmOccurrenceForWorkOrder`](../../src/lib/preventive-maintenance/complete-occurrence.ts#L10-L36) stamps only an existing, linked, unskipped preventive occurrence. Closing a corrective repair gives no PM credit, even on the same Asset. Check [closeout](../../src/lib/asset-operations/phase-3d-work-order-closeout.test.ts#L567-L654) and [preventive completion](../../src/lib/preventive-maintenance/phase-4b-preventive-maintenance.test.ts#L549-L579).
 
