@@ -49,13 +49,15 @@ type RecordSource = {
 
 export type RecordReviewEvidence = ExplanationEvidence<ReviewFacts, RecordSource>;
 
+export type RecordReference = Pick<RecordSlot, "facilityId" | "departmentId" | "operationalDateKey" | "recordId">;
+
 type Scope = { href: string; timeZone: string; period: OperatorPeriodWhere };
 
 export type RecordReaders = {
   now: () => Date;
   session: () => Promise<FacilitySession | null>;
   activeDepartment: (session: FacilitySession) => Promise<string | null>;
-  canonical: (slot: RecordSlot) => Promise<boolean>;
+  canonical: (slot: RecordReference) => Promise<boolean>;
   access: (session: FacilitySession, departmentId: string) =>
     Promise<Pick<DepartmentAccess, "mode" | "departmentId" | "operatingModel" | "operatorPeriodId"> | null>;
   authority: (session: FacilitySession, facilityId: string, departmentId: string) =>
@@ -109,11 +111,11 @@ function sameSlot(slot: RecordSlot, row: RecordObservation): boolean {
     row.windowEndLocal === slot.windowEndLocal;
 }
 
-function isCurrentDay(slot: RecordSlot, timeZone: string, now: Date): boolean {
+function isCurrentDay(slot: RecordReference, timeZone: string, now: Date): boolean {
   return slot.operationalDateKey === toServiceDateKey(getFacilityServiceDate(timeZone, now));
 }
 
-async function authorize(slot: RecordSlot, readers: RecordReaders): Promise<Scope | null> {
+export async function authorizeRecordReview(slot: RecordReference, readers: RecordReaders): Promise<Scope | null> {
   const session = await readers.session();
   if (!session || session.scopeKind !== "facility" || session.accessKind != null ||
       session.authKind !== "user" || session.authMethod !== "PASSWORD" ||
@@ -155,7 +157,7 @@ export function readRecordReviewEvidence(
       if (!slot.facilityId || slot.scheduleKind === "AD_HOC" || slot.target.kind === "FACILITY" ||
           !slot.attachmentId || !slot.attachmentStableKey || !slot.catalogStableKey ||
           slot.requirementKey !== buildLogRequirementKey(slot)) return null;
-      return authorize(slot, readers);
+      return authorizeRecordReview(slot, readers);
     },
     read: ({ period }) => readScheduledRecord(readers.db, slot, period),
     project: ({ timeZone, href }, rows, observedAt) => {

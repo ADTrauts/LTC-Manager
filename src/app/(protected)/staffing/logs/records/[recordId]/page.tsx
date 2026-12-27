@@ -4,15 +4,17 @@ import { unstable_noStore as noStore } from "next/cache";
 
 import { createIssueFromRecordAction } from "@/app/(protected)/asset-issues/actions";
 import { PageHeader, StatusBadge } from "@/components/design-system";
+import { RecordFlagExplanation } from "@/components/records/record-flag";
 import { hasAtLeastRole } from "@/lib/access";
 import { getSession } from "@/lib/auth";
 import { loadRunLogRecordView } from "@/lib/canonical-logs/load-run-log-record";
+import { loadRecordFlag } from "@/lib/explanations/load-record-review";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { prisma } from "@/lib/prisma";
 
 type Props = {
   params: Promise<{ recordId: string }>;
-  searchParams: Promise<{ justCompleted?: string }>;
+  searchParams: Promise<{ justCompleted?: string; explain?: string | string[] }>;
 };
 
 export default async function CanonicalLogRecordPage({ params, searchParams }: Props) {
@@ -32,6 +34,14 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
     recordId,
   });
   if (!view) notFound();
+
+  const flag = view.isException && hasAtLeastRole(session.role, "SUPERVISOR")
+    ? await loadRecordFlag({
+        facilityId: session.facilityId, departmentId: view.departmentId, recordId: view.id,
+        operationalDateKey: view.operationalDateKey, logAttachmentId: view.logAttachmentId,
+        followsRecordId: view.followsRecordId, status: view.status, revision: view.revision,
+      }, query.explain)
+    : null;
 
   return (
     <section
@@ -66,7 +76,7 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
           role="status"
           data-testid="log-completed-banner"
         >
-          {view.isException ? (
+          {view.status === "COMPLETED_WITH_CORRECTIVE_ACTION" ? (
             <>
               <p className="font-medium">Complete with corrective action</p>
               {view.fields[0]?.displayValue ? (
@@ -106,6 +116,8 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
           {view.completedByLabel ? ` · ${view.completedByLabel}` : ""}
           {view.catalogVersion != null ? ` · Catalog version ${view.catalogVersion}` : ""}
         </p>
+
+        <RecordFlagExplanation flag={flag} />
 
         {view.localInstructions ? (
           <p className="text-sm text-zinc-700">
@@ -266,7 +278,7 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
           </ul>
         ) : null}
 
-        <ul className="divide-y divide-zinc-100 rounded-md border border-zinc-100">
+        <ul id="recorded-values" tabIndex={-1} className="scroll-mt-24 divide-y divide-zinc-100 rounded-md border border-zinc-100">
           {view.fields.map((field) => (
             <li key={field.label} className="px-3 py-2">
               <p className="text-sm font-medium text-zinc-900">{field.label}</p>

@@ -194,25 +194,41 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     await expect(staff.page).toHaveURL(new RegExp(`/staffing/logs/records/${saved.id}`));
     expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(countBeforeView);
     expect(countBeforeView).toBe(1);
+    await expect(staff.page.getByTestId("canonical-log-record")).toBeVisible();
+    await expect(staff.page.locator("#record-explanation")).toHaveCount(0);
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
     await expect(next.getByRole("heading").first()).toHaveText("Second side");
 
-    if (saved.status === "COMPLETED_WITH_CORRECTIVE_ACTION") {
-      await db.operationalEvidenceRecord.update({
-        where: { id: saved.id },
-        data: { status: "NEEDS_REVIEW" },
-      });
-      info.annotations.push({
-        type: "owner-seed",
-        description: `record ${saved.id} form status was COMPLETED_WITH_CORRECTIVE_ACTION; NEEDS_REVIEW is owner-seeded, not a second exception save`,
-      });
-    } else {
-      expect(saved.status).toBe("NEEDS_REVIEW");
-      info.annotations.push({
-        type: "seeded-review",
-        description: `record ${saved.id} already NEEDS_REVIEW from a prior owner seed`,
+    // A retry can inherit the review seed from a failed assertion. Replay both states.
+    if (saved.status === "NEEDS_REVIEW") {
+      expect(saved.correctiveActionText).toBe("Reheated the soup and rechecked it.");
+      saved = await db.operationalEvidenceRecord.update({
+        where: { id: saved.id, ...savedWhere, status: "NEEDS_REVIEW" },
+        data: { status: "COMPLETED_WITH_CORRECTIVE_ACTION" },
       });
     }
+    expect(saved.status).toBe("COMPLETED_WITH_CORRECTIVE_ACTION");
+    const detailUrl = `/staffing/logs/records/${saved.id}`;
+    const panel = supervisor.page.locator("#record-explanation");
+    const why = panel.getByRole("button", { name: "Why is this flagged?" });
+    await loginPassword(supervisor.page, accounts.supervisorEmail);
+    await supervisor.page.goto(detailUrl, { waitUntil: "domcontentloaded" });
+    await expect(why).toBeVisible();
+    await why.click();
+    await expect(panel.getByRole("heading", { name: "Corrective action recorded" })).toBeVisible();
+    await expect(panel).toContainText("No supervisor review is pending");
+    await expect(panel).not.toContainText("Reheated");
+    await panel.getByRole("button", { name: "Hide explanation" }).click();
+    await expect(why).toBeVisible();
+    expect(await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } })).toEqual(saved);
+    await db.operationalEvidenceRecord.update({
+      where: { id: saved.id },
+      data: { status: "NEEDS_REVIEW" },
+    });
+    info.annotations.push({
+      type: "owner-seed",
+      description: `record ${saved.id} received the review seed after the corrective action check`,
+    });
     await staff.page.reload({ waitUntil: "domcontentloaded" });
     await expect(next.getByRole("heading").first()).toHaveText("Second side");
     await expect(food.getByRole("link", { name: "View" })).toBeVisible();
@@ -220,7 +236,26 @@ test("saved Food Temperature closes the slot and leaves Second side @ci-gate", a
     await expect(food).toContainText("Completed with exception");
     expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(1);
 
-    await loginPassword(supervisor.page, accounts.supervisorEmail);
+    const before = await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } });
+    await why.click();
+    // The original page predates the change. Its old revision must not produce an answer.
+    await expect(panel.getByRole("status")).toContainText("may have changed");
+    await expect(panel.getByRole("link")).toHaveCount(0);
+    await panel.getByRole("button", { name: "Check again" }).click();
+    const review = panel.getByRole("heading", { name: "Supervisor review needed" });
+    await expect(review).toBeVisible();
+    await supervisor.page.setViewportSize({ width: 390, height: 844 });
+    await supervisor.page.reload({ waitUntil: "domcontentloaded" });
+    await expect(review).toBeVisible();
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await expect(panel.locator("time")).toHaveCount(2);
+    await expect(panel).not.toContainText("Reheated");
+    await panel.getByRole("link", { name: "View recorded values" }).click();
+    await expect(supervisor.page.locator("#recorded-values")).toBeInViewport();
+    expect(await db.operationalEvidenceRecord.findUniqueOrThrow({ where: { id: saved.id } })).toEqual(before);
+    expect(await db.operationalEvidenceRecord.count({ where: savedWhere })).toBe(1);
+
+    await supervisor.page.setViewportSize({ width: 1280, height: 720 });
     await supervisor.page.goto("/staffing/logs", { waitUntil: "domcontentloaded" });
     const run = supervisor.page.getByTestId("canonical-run-logs-page");
     await expect(run).toContainText("Food Temperature");
