@@ -354,3 +354,26 @@ for (const { name, adjusted, saved, expected } of [
     if (adjusted) assert.equal(state.milestones.items[0].timing.adjustedAt, model.timings[0].adjustedAt);
   });
 }
+
+test("a corrected late actual cannot validate a deadline revision saved after observation", async () => {
+  const point = {
+    ...second, due: "12:00", adjusted: "12:01", saved: { adjustedAt: new Date(now.getTime() + 60_000) },
+  };
+  const original = { id: "z", correctsActualId: null, cycleId: second.id, spaceId, recordedAt: now, actualLocal: "11:59" };
+  const correction = { ...original, id: "a", correctsActualId: original.id, actualLocal: "12:05" };
+  for (const rows of [[original, correction], [correction, original]]) {
+    const { state, model } = await readCase([point], operationalDateKey, rows);
+    const room = projectDashboardClockDetail({
+      ...model, departmentId, facilityTimezone: timezone, locationNames: [place], explainOnDay: operationalDateKey,
+    })?.periods[0]?.groups[0]?.rooms[0];
+    assert.ok(room?.reviewRequired);
+    assert.equal(room.actualLabel, "12:05 PM");
+    assert.equal(room.explanation, undefined);
+    assert.ok(state);
+    assert.equal(state.milestones.items[0]?.statusKey, "completed_late");
+    assert.equal(state.answers.pace, "at_risk");
+    assert.equal(explainLocationRisk(state, {
+      facilityId, departmentId, rooms: new Map([[spaceId, unitId]]), nowMs: now.getTime(),
+    }), undefined);
+  }
+});

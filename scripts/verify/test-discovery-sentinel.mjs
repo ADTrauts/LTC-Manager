@@ -6,12 +6,26 @@
  * file under src/ must appear in the discovery list; removing it from an expected set must fail.
  */
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, unlinkSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 
 import { listTestFiles, SQL_BACKED_TEST_FILES } from "./discover-tests.mjs";
 
 const ROOT = process.cwd();
+
+// Both walks lose a deleted file. Keep the evidence boundary and each explanation
+// surface in discovery even after a move. Verify behavior in the suites themselves.
+const explanationSuites = [
+  "src/lib/explanations/record-review.hermetic.test.ts",
+  "src/lib/explanations/department-snapshot.hermetic.test.ts",
+  "src/lib/dashboard/cards/record-flag.hermetic.test.ts",
+  "src/lib/employee-runtime-flow/job-flow-scope.hermetic.test.ts",
+  "src/lib/timeline/eligibility.hermetic.test.ts",
+  "src/lib/dashboard/clock-detail.hermetic.test.ts",
+  "src/lib/locations/exception-first/from-runtime-state.hermetic.test.ts",
+  "src/lib/scheduling/operational-assignments/explain-board-coverage.hermetic.test.ts",
+  "src/lib/asset-operations/explain-closeout.hermetic.test.ts",
+];
 
 function fail(message) {
   console.error(`test-discovery-sentinel: FAIL — ${message}`);
@@ -55,6 +69,13 @@ function main() {
   for (const required of SQL_BACKED_TEST_FILES) {
     if (!files.includes(required)) {
       fail(`SQL-backed suite not discovered: ${required}`);
+    }
+  }
+
+  const discovered = new Set(files.map(file => file.split(sep).join("/")));
+  for (const required of explanationSuites) {
+    if (!discovered.has(required)) {
+      fail(`explanation suite not discovered: ${required}`);
     }
   }
 

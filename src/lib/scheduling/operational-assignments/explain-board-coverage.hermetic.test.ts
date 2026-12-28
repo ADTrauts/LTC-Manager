@@ -79,3 +79,11 @@ test("a full count with a risk flag has no proven cause here, and a wrong or unp
   assert.match(explainCoverageSlot(unit, space, "REOPENED") ?? "", /short by 1/);
   assert.equal(explainCoverageSlot(unit, { ...space, unitId: "other" }, plan.status), undefined);
 });
+
+test("a valid plan cannot carry a reason across viewer scopes or time zones", async () => {
+  const original = await row({ boardExplanation: undefined });
+  assert.match((await row()).explanation ?? "", /short by 1/);
+  for (const change of [{ facilityId: "away" }, { departmentId: "other" }, { timezone: "UTC" }]) {
+    assert.deepEqual(await row({ boardExplanation: { snapshot: { ...snapshot, ...change }, plan } }), original);
+  }
+});

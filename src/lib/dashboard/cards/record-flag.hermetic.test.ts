@@ -128,3 +128,28 @@ for (const mode of ["empty", "warning", "returned error", "diagnostic", "disable
     }
   });
 }
+
+test("one failed Department Run preserves another Department's alert without asserting totals", async () => {
+  for (const departmentIds of [["d", "other"], ["other", "d"]]) {
+    for (const failed of [false, true]) {
+      const fixture = input([original], { departmentAccess: { d: "MANAGE", other: "MANAGE" } }, {}, {
+        departmentIds,
+        capabilities: async () => new Map(departmentIds.map(id => [id, { has: new Set(["records.canonical"]) }])),
+        runLogRequirements: async (id: string) => {
+          if (id === "d") return [original];
+          if (failed) throw new Error("private diagnostic");
+          return [];
+        },
+      });
+      const [card, summary] = await Promise.all([loadRecords(fixture), loadRecordsSummary(fixture)]);
+      assert.equal(card.state, "ready");
+      assert.equal(card.model.lines[0].href, original.viewRecordHref);
+      assert.equal(card.model.lines[0].flagRevision, failed ? undefined : revision);
+      assert.equal(card.model.lines.some(line => line.id === "records-incomplete"), failed);
+      assert.equal(card.model.metrics.length, failed ? 0 : 3);
+      assert.equal(summary.state, failed ? "unavailable" : "ready");
+      assert.doesNotMatch(JSON.stringify([card, summary]), /private diagnostic/);
+      if (failed) assert.ok(!JSON.stringify([card, summary]).includes(revision));
+    }
+  }
+});
