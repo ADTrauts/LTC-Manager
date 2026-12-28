@@ -14,6 +14,8 @@
 
 <!-- Explanation changes only. Follow CONTRIBUTING.md#six-safeguards-for-explanations. Cover authority, source, freshness, completeness, correction history and separation from execution. Link a supported case, a withheld answer and proof that opening it leaves the work unchanged. -->
 
+<!-- Corrections only. See CONTRIBUTING.md#learn-from-a-verified-correction. Name the failure, link the prior check or PR if repeated, and explain what escaped. Include the passing control, first result and rerun. For repeats or changes to authority, timing or history, give the independent variation and result, or explicitly mark it unverified. -->
+
 ## Documentation
 
 <!-- Link affected guidance or cards, or explain why they stay unchanged. For route changes, record the fresh reader's path and any wrong turn. -->

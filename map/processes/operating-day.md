@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-28
-revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
+revision: a1b5fb8e6ceae55da095d6c03709f0ec45b371b7
 ---
 
 # What is running at midnight?
@@ -27,3 +27,9 @@ For a noon deadline, correcting 12:05 PM to 11:59 AM removes late review on Time
 The [room sheet](../../src/components/dashboard/clock-pair/clock-detail.tsx#L839-L867) can show [fixed wording](../../src/lib/explanations/room-status.ts) at that snapshot. A revised time can still be ahead. The due minute is still within the confirmation window. An overdue confirmation does not prove service failed. A late actual closes execution and keeps review. Recording later is different from doing the work late.
 
 Check [clock cases](../../src/lib/dashboard/clock-detail.hermetic.test.ts#L488-L532), [scope](../../src/lib/dashboard/facts.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-lunch.spec.ts#L318-L380). Opening the reason leaves the confirmation, time and review decision unchanged. Follow [room risk](room-and-shift.md) for the separate Locations badge.
+
+## Which rooms does a delay affect?
+
+Follow the caller. The [staffing server action](../../src/app/%28protected%29/staffing/cycles/actions.ts#L75-L101) starts from an expectation ID but [passes the cycle and service date](../../src/app/%28protected%29/staffing/cycles/actions.ts#L11-L39) to [`recordOperationalTimingAdjustment`](../../src/lib/operational-cycles/record-timing-adjustment.ts#L120-L174). For a required location Key Point it revises all prepared rooms for that cycle on that day. Other Key Points, the next day and the published time stay separate. This does not establish that a delay control is displayed.
+
+The [single-expectation helper](../../src/lib/operational-cycles/key-time-day-actions.ts#L52-L114) edits just one row when called directly. The staffing action [does not call it](../../src/lib/dietary/meal-timing.hermetic.test.ts#L233-L245). Compare [both writers and three days in PostgreSQL](../../src/lib/operational-cycles/key-time-day-preparation.db.test.ts#L306-L404). [Reload](../../src/lib/operational-cycles/materialize-key-time-day-expectations.ts#L112-L158) scopes rows by Facility, Department and service date. [Timeline](../../src/lib/dashboard/clock-detail.ts#L442-L465) matches each room separately. Check [both room orders at the observation boundary](../../src/lib/timeline/eligibility.hermetic.test.ts#L386-L422).

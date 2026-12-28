@@ -9,7 +9,7 @@ Find **one question**. Open its card, then verify the rule, caller and focused t
 | What must a new or changed explanation prove before anyone sees it? | [Six safeguards and focused checks](../CONTRIBUTING.md#six-safeguards-for-explanations) | What can this viewer learn, and what must stay unchanged? |
 | A Department can see the neighborhood. Which rooms and Menus apply? | [Place and responsibility](objects/place.md) | Visible parent or assigned room? |
 | An available Product is missing from Build. Can a Supervisor use it? | [Product access](processes/product-access.md) | Trial, billing, installation and personal authority. |
-| Why this status on the Timeline? Why does a corrected check still need review? What if deadline history is incomplete or save times tie? Which Cycle, Phase or Key Point applies after midnight? | [Operating day](processes/operating-day.md) | Key Point deadline, actual or correction? Check when Timeline and Locations must withhold a reason. |
+| Which rooms and dates does a Key Point delay affect? Why this status on the Timeline? Why does a corrected check still need review? What if deadline history is incomplete or save times tie? Which Cycle, Phase or Key Point applies after midnight? | [Operating day](processes/operating-day.md) | Key Point deadline, actual or correction? Check when Timeline and Locations must withhold a reason. |
 | A manager previews shorter hours. What survives reload and who still works? | [Calendar preview](processes/calendar-preview.md) | Comparison, governing decision or Run? |
 | Why this coverage count on the Assignment board if a plan changes during load? Who can see names on a vendor shift? | [People, Assignments and Coverage](objects/coverage.md) | Check operator authority and the actual plan. |
 | Why is my room at risk in Locations? Why is this next? When must Job Flow withhold a reason for a changed deadline, failed clock, expired answer or conflicting copies? How do Ready and Shift now differ? | [Room and shift](processes/room-and-shift.md) | Pace, employee action or supervisor group? |
@@ -22,6 +22,7 @@ Find **one question**. Open its card, then verify the rule, caller and focused t
 | A Notification disappeared or changed priority. Did the work close? | [Scheduled Evaluation and attention](processes/attention-lifecycle.md) | Domain event, recipient state or expiry? |
 | Which instructions appear beside a Record? | [Knowledge](objects/knowledge.md) | Check publication, viewer and object links. |
 | Can AI report a missing handoff as resolved or reuse a cached brief? | [Summary evidence](processes/summary-evidence.md) | Check source scope, freshness and omissions. |
+| Has this mistake happened before? What should a new reviewer try? | [Verified corrections](../CONTRIBUTING.md#learn-from-a-verified-correction) | Find the prior check and one independent variation. |
 
 ## Names that are easy to mix up
 

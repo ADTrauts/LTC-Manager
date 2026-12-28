@@ -65,3 +65,22 @@ Use the [ICM System Map walk test](https://github.com/RinDig/icm-architect/blob/
 ## Review and handoff
 
 Use the [PR template](.github/pull_request_template.md) or equivalent evidence in a custom PR body. A reviewer follows the cited owner to a caller and a test, checks what must stay unchanged and flags unsupported claims. Link existing guidance instead of copying rules. State what remains unverified and why. Keep merge, deployment and promotion decisions separate.
+
+## Learn from a verified correction
+
+Before fixing a defect, look for a prior example under the same decision. Start with the [system map](map/AGENTS.md), the owning test and its PR history. Use the same short description when it recurs. A different room, screen or wording can expose the same mistake.
+
+1. **Reproduce it.** Record the expected result, the observed result and the exact condition that distinguished them. Use synthetic inputs. Keep a passing example alongside the failure. Label an unconfirmed report or preventive test as such.
+2. **Keep one durable check.** Put a behavior fix and its regression in the owning code and suite. For a wrong turn, repair the existing route and repeat the [cold walk](#cold-walk-for-explanation-recertification). Check the required evidence and side effects even when the answer looks right. Leave safe implementation choices open.
+3. **Try an unseen case.** For a repeat or a change to authority, timing or history, have an independent reviewer reserve a nearby variation before seeing the fix. Have them predict the outcome from the source, then run it. Record the first result, any repair, the rerun and what stayed unchanged in the PR. A skipped check remains unverified.
+4. **On a repeat**, link the previous review and identify why its check missed this variant. Strengthen that check or its route. When the rule changes, replace the obsolete example with the approved one and preserve the decision in Git.
+
+Keep these examples in development. A chat correction can prompt investigation. It cannot publish policy, change a schedule, establish authority or become saved operational evidence. Never copy transcripts, facility records or credentials into a lesson.
+
+| Mistake to recognize | Where to start | What must survive |
+| --- | --- | --- |
+| A later save appears to explain an earlier status | [`keyPointReason`](src/lib/explanations/room-status.ts#L23-L45), [room caller](src/lib/dashboard/clock-detail.ts#L212-L222) and [three screens](src/lib/timeline/eligibility.hermetic.test.ts#L330-L361) | A supported answer at the observation and the employee’s action when only the reason is withheld. |
+| A saved link outlives the viewer’s access | [`loadEvidenceRecordDetail`](src/lib/operational-evidence/log-book.ts#L136-L187), [saved page reader](src/lib/canonical-logs/load-run-log-record.ts#L105-L145) and [operator handover](src/lib/department-authority/cda06-handover.db.test.ts#L438-L484) | The authorized compliance reader keeps history without gaining correction rights. |
+| The reader follows a scheduled Record instead of a Key Point | [Map routes](map/AGENTS.md#which-change-are-you-considering) and [cold walk](#cold-walk-for-explanation-recertification) | A new reader can distinguish both questions before opening source. |
+
+The [independent explanation review](https://github.com/ADTrauts/LTC-Manager/pull/113) documents these examples. Trace the caller before generalizing from a helper. An expectation ID in a form does not establish the scope of the write. Add a row only if a recurring question cannot find its existing check.

@@ -10,8 +10,9 @@ import { PrismaClient } from "@prisma/client";
 
 import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 
-import { completeKeyTimeDayExpectation } from "./key-time-day-actions";
-import { prepareCurrentKeyTimeDayExpectations } from "./materialize-key-time-day-expectations";
+import { recordOperationalTimingAdjustment } from "./record-timing-adjustment";
+import { adjustKeyTimeDayExpectation, completeKeyTimeDayExpectation } from "./key-time-day-actions";
+import { materializeKeyTimeDayExpectations, prepareCurrentKeyTimeDayExpectations } from "./materialize-key-time-day-expectations";
 
 const databaseUrl = process.env.OPERATIONAL_CYCLES_TEST_DATABASE_URL;
 const skipReason = databaseUrl
@@ -30,7 +31,7 @@ const now2 = new Date("2026-11-06T16:00:00.000Z");
 test(
   "sql: current-day Key Point preparation is idempotent and a later version leaves the earlier day",
   { skip: skipReason },
-  async () => {
+  async (t) => {
     assert.ok(databaseUrl);
     const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
     const tag = suffix();
@@ -301,8 +302,109 @@ test(
         }),
         0,
       );
+
+      await t.test("Lunch reload distinguishes a single expectation from a cycle-wide adjustment on another day", async () => {
+        // The same published group serves both rooms each day. A version change
+        // must not be what keeps a one-day adjustment from carrying forward.
+        const scope = { facilityId: facility.id, departmentId: department.id };
+        const tuesday = "2026-12-15";
+        const wednesday = "2026-12-16";
+        const lunch = await db.departmentOperationalCycle.create({
+          data: {
+            ...scope, stableKey: `lunch-${tag}`, version: 1, label: "Lunch", cycleType: "CUSTOM",
+            nodeKind: "KEY_TIME", keyPointGrain: "LOCATION", occurrenceTracking: "REQUIRED",
+            status: "PUBLISHED", effectiveFrom: facilityLocalDateToServiceDate(tuesday),
+            publishedAt: now2, applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+          },
+        });
+        const group = await db.departmentOperationalCycleKeyTimeGroup.create({
+          data: { cycleId: lunch.id, dueLocal: "12:30" },
+        });
+        await db.departmentOperationalCycleKeyTimeGroupRoom.createMany({
+          data: [roomA, roomB].map(room => ({ keyTimeGroupId: group.id, cycleId: lunch.id, spaceId: room.id })),
+        });
+        const prepare = (day: string) => prepareCurrentKeyTimeDayExpectations({
+          ...scope, now: new Date(`${day}T12:10:00-05:00`),
+        }, db);
+        const start = await prepare(tuesday);
+        const target = start.timings.find(row => row.cycleId === lunch.id && row.spaceId === roomB.id);
+        assert.ok(target);
+        const session = {
+          scopeKind: "facility", facilityId: facility.id, role: "MANAGER", authKind: "user",
+          authMethod: "PASSWORD", uid: manager.id, name: manager.displayName, email: manager.email,
+        } as const;
+        // Direct helper only. The staffing server action uses a different writer.
+        const result = await adjustKeyTimeDayExpectation({
+          session, expectationId: target.expectationId, addMinutes: 15, reason: "Tuesday only",
+        }, db);
+        assert.equal(result.ok, true);
+
+        await prepare(wednesday);
+        const stored = () => db.operationalCycleKeyTimeDayExpectation.findMany({
+          where: { ...scope, cycleId: lunch.id }, orderBy: { id: "asc" },
+        });
+        const before = await stored();
+        assert.equal(before.length, 4);
+        const changed = before.filter(row => row.adjustedDueLocal !== null);
+        assert.equal(changed.length, 1);
+        assert.equal(changed[0].id, target.expectationId);
+        assert.equal(changed[0].adjustedByUserId, manager.id);
+        assert.ok(changed[0].adjustedAt);
+        for (const day of [wednesday, tuesday]) {
+          const read = await materializeKeyTimeDayExpectations({
+            ...scope, operationalDateKey: day, now: new Date("2026-12-16T12:35:00-05:00"),
+          }, db);
+          assert.equal(read.created, 0);
+          const rows = read.timings.filter(row => row.cycleId === lunch.id);
+          assert.equal(rows.length, 2);
+          for (const room of [roomA, roomB]) {
+            const row = rows.find(entry => entry.spaceId === room.id);
+            assert.ok(row);
+            const revised = day === tuesday && room.id === roomB.id;
+            assert.equal(row.expectationId === target.expectationId, revised);
+            assert.equal(row.configuredDueLocal, "12:30");
+            assert.equal(row.adjustedDueLocal, revised ? "12:45" : null);
+            assert.equal(row.expectedToday, revised ? "12:45" : "12:30");
+            assert.equal(row.actualDueLocal, null);
+          }
+        }
+        assert.deepEqual(await stored(), before);
+
+        // The staffing action passes the cycle and service date even when it starts
+        // with one expectation ID. Both of Wednesday's prepared rooms must move.
+        const scopeForDay = { ...scope, serviceDate: facilityLocalDateToServiceDate(wednesday) };
+        const otherPoints = () => db.operationalCycleKeyTimeDayExpectation.findMany({
+          where: { ...scopeForDay, cycleId: { not: lunch.id } }, orderBy: { id: "asc" },
+        });
+        const otherBefore = await otherPoints();
+        assert.ok(otherBefore.length > 0);
+        const moved = await recordOperationalTimingAdjustment({
+          session, cycleId: lunch.id, serviceDate: scopeForDay.serviceDate, adjustedDueLocal: "12:40",
+          reason: "Wednesday Lunch", now: new Date("2026-12-16T12:15:00-05:00"),
+        }, db);
+        assert.equal(moved.ok, true);
+        const after = await stored();
+        const isTuesday = (row: { serviceDate: Date }) => row.serviceDate.toISOString().slice(0, 10) === tuesday;
+        assert.deepEqual(after.filter(isTuesday), before.filter(isTuesday));
+        assert.deepEqual(await otherPoints(), otherBefore);
+        const revisedRows = after.filter(row => row.serviceDate.getTime() === scopeForDay.serviceDate.getTime());
+        assert.deepEqual(revisedRows.map(row => row.spaceId).sort(), [roomA.id, roomB.id].sort());
+        for (const row of revisedRows) {
+          assert.equal(row.adjustedDueLocal, "12:40");
+          assert.equal(row.configuredDueLocal, "12:30");
+          assert.equal(row.adjustedByUserId, manager.id);
+          assert.equal(row.actualDueLocal, null);
+        }
+        const next = await prepare("2026-12-17");
+        const thursday = next.timings.filter(row => row.cycleId === lunch.id);
+        assert.equal(thursday.length, 2);
+        assert.ok(thursday.every(row => row.expectedToday === "12:30" && row.adjustedDueLocal === null));
+        const published = await db.departmentOperationalCycleKeyTimeGroup.findUniqueOrThrow({ where: { id: group.id } });
+        assert.equal(published.dueLocal, "12:30");
+      });
     } finally {
       if (created.facilityId) {
+        await db.operationalCycleTimingAdjustment.deleteMany({ where: { facilityId: created.facilityId } });
         await db.operationalCycleKeyPointActual.deleteMany({ where: { facilityId: created.facilityId } });
         await db.operationalCycleKeyTimeDayExpectation.deleteMany({
           where: { facilityId: created.facilityId },
