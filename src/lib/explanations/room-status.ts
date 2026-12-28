@@ -25,13 +25,17 @@ export function keyPointReason(
   timing: {
     configured: string | null;
     adjusted: string | null;
+    adjustedAt?: Date | null;
     expectedToday: string | null;
     actual: string | null;
     recordedAt: Date | null;
   },
   observedMs: number,
 ): string | undefined {
-  const { configured, adjusted, expectedToday, actual, recordedAt } = timing;
+  const { configured, adjusted, adjustedAt, expectedToday, actual, recordedAt } = timing;
+  // The revision has its own save time, independent of the confirmation.
+  if (adjusted === null ? adjustedAt != null :
+      !adjustedAt || !Number.isFinite(adjustedAt.getTime()) || adjustedAt.getTime() > observedMs) return;
   if (!validClock(configured) || (adjusted !== null && !validClock(adjusted)) ||
       expectedToday !== (adjusted ?? configured)) return;
   const due = formatClock12(expectedToday);

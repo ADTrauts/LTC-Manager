@@ -80,3 +80,38 @@ export function selectGoverningKeyPointTimings(input: {
   }
   return selected;
 }
+
+/**
+ * Evidence for a room explanation only. Keep all owner statuses, even if a
+ * saved row disagrees with the governing definition. Check the whole day's
+ * identifiers before splitting by room so another room cannot reuse an ID.
+ */
+export function verifiedRoomKeyPointIds(
+  cycles: readonly OperationalCycleDefinition[],
+  timings: readonly KeyTimeDayTiming[],
+  serviceDate: string,
+): ReadonlySet<string> {
+  const governing = new Map(governingKeyTimeCycles(cycles, serviceDate).map(cycle => [cycle.id, cycle]));
+  const ids = new Map<string, number>();
+  const slots = new Map<string, number>();
+  const slot = (row: KeyTimeDayTiming) => JSON.stringify([row.cycleId, row.keyTimeGroupId, row.spaceId]);
+  for (const row of timings) {
+    ids.set(row.expectationId, (ids.get(row.expectationId) ?? 0) + 1);
+    const key = slot(row);
+    slots.set(key, (slots.get(key) ?? 0) + 1);
+  }
+  const verified = new Set<string>();
+  for (const row of timings) {
+    if (!row.expectationId || ids.get(row.expectationId) !== 1 || slots.get(slot(row)) !== 1) continue;
+    const cycle = governing.get(row.cycleId);
+    if (!cycle || (cycle.occurrenceTracking ?? "REQUIRED") !== "REQUIRED" ||
+        (row.occurrenceTracking ?? "REQUIRED") !== "REQUIRED" ||
+        (cycle.keyPointGrain ?? "LOCATION") !== "LOCATION" || (row.keyPointGrain ?? "LOCATION") !== "LOCATION" ||
+        !row.cycleStableKey || row.cycleStableKey !== cycle.stableKey ||
+        row.cycleVersion !== cycle.version || !(row.cycleVersion > 0)) continue;
+    const group = cycle.keyTimeGroups.find(item => item.id === row.keyTimeGroupId);
+    if (group?.spaceIds.includes(row.spaceId) && row.configuredDueLocal === group.dueLocal.trim() &&
+        row.expectedToday === (row.adjustedDueLocal ?? row.configuredDueLocal)) verified.add(row.expectationId);
+  }
+  return verified;
+}

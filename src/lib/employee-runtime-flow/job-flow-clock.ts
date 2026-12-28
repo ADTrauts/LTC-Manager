@@ -10,6 +10,8 @@ import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types"
 import { getFacilityLocalParts } from "@/lib/operational-time";
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
 
+import { checkJobFlowCopies } from "./job-flow-copies";
+
 export type EmployeeJobFlowClock = {
   overview: DashboardClockOverview;
   detail: DashboardClockDetail;
@@ -26,12 +28,12 @@ export function timingsFromAssignedStates(
   );
   const rows: KeyTimeDayTiming[] = [];
   const seen = new Set<string>();
-  for (const state of states) {
+  const scoped = states.filter(({ identity: { location } }) =>
+    assignedSpaceIds.has(location.spaceId) && (!scope?.departmentId || location.departmentId === scope.departmentId));
+  for (const state of checkJobFlowCopies(scoped, scope?.operationalDateKey ?? null, false).states) {
     const spaceId = state.identity.location.spaceId;
-    if (!assignedSpaceIds.has(spaceId)) continue;
     const serviceDate = state.asOf?.operationalDateKey ?? null;
     if (scope?.operationalDateKey && serviceDate && serviceDate !== scope.operationalDateKey) continue;
-    if (scope?.departmentId && state.identity.location.departmentId !== scope.departmentId) continue;
     for (const item of state.milestones.items) {
       const occurrence = item.occurrence;
       const configured = item.timing.configured;
@@ -60,7 +62,7 @@ export function timingsFromAssignedStates(
         expectedToday: expected,
         actualDueLocal: item.timing.actual,
         completedAt: item.timing.recordedAt,
-        adjustedAt: null,
+        adjustedAt: item.timing.adjustedAt ?? null,
         occurrenceTracking:
           trackingByCycle.get(occurrence.cycleId) ??
           (item.acceptsCompletion === false ? "NONE" : "REQUIRED"),

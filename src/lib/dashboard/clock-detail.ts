@@ -15,7 +15,7 @@ import {
   toServiceDateKey,
 } from "@/lib/operational-time";
 import { keyPointReviewRequired, resolveOperationalKeyPointStatus } from "@/lib/timeline";
-import { selectGoverningKeyPointTimings } from "@/lib/timeline/governing";
+import { selectGoverningKeyPointTimings, verifiedRoomKeyPointIds } from "@/lib/timeline/governing";
 
 import {
   agreedAdjustment,
@@ -213,6 +213,7 @@ function roomFact(input: {
   const reason = observation && input.row && keyPointReason(status.key, {
     configured,
     adjusted: revised,
+    adjustedAt: input.row.adjustedAt,
     expectedToday: input.row.expectedToday,
     actual,
     recordedAt: input.row.completedAt,
@@ -336,10 +337,7 @@ export function projectDashboardClockDetail(input: {
   const observation = input.explainOnDay === input.operationalDateKey && input.departmentId &&
     input.nowLocalHhMm === localHhMmFromInstant(input.now, input.facilityTimezone)
     ? roomObservation(input.now, input.operationalDateKey, input.facilityTimezone) : undefined;
-  const idCounts = new Map<string, number>();
-  if (observation) {
-    for (const row of input.timings) idCounts.set(row.expectationId, (idCounts.get(row.expectationId) ?? 0) + 1);
-  }
+  const verifiedIds = observation && verifiedRoomKeyPointIds(published, input.timings, input.operationalDateKey);
   const groups = selectCurrentDayKeyTimeGroups(
     published,
     governingTimings,
@@ -442,23 +440,14 @@ export function projectDashboardClockDetail(input: {
       const tracking = definition.occurrenceTracking ?? "REQUIRED";
       const grain = definition.keyPointGrain ?? "LOCATION";
       const bySpace = new Map<string, KeyTimeDayTiming>();
-      const ambiguous = new Set<string>();
-      for (const row of members) {
-        if (bySpace.has(row.spaceId)) ambiguous.add(row.spaceId);
-        bySpace.set(row.spaceId, row);
-      }
+      for (const row of members) bySpace.set(row.spaceId, row);
       const rooms =
         grain === "DEPARTMENT"
           ? []
           : membership.map((spaceId) => {
               locationIds.add(spaceId);
               const row = bySpace.get(spaceId);
-              const verified = observation && row && row.expectationId && idCounts.get(row.expectationId) === 1 &&
-                !ambiguous.has(spaceId) && tracking === "REQUIRED" &&
-                (row.occurrenceTracking ?? tracking) === tracking && (row.keyPointGrain ?? grain) === grain &&
-                row.cycleStableKey === definition.stableKey && row.cycleVersion === definition.version &&
-                row.configuredDueLocal === group.configuredDueLocal &&
-                (!row.adjustedAt || row.adjustedAt.getTime() <= observation.observedMs);
+              const verified = row && verifiedIds?.has(row.expectationId);
               return roomFact({
                 spaceId,
                 row,

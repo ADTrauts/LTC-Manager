@@ -10,6 +10,7 @@ import { CLOCK_PALETTES } from "@/lib/dashboard/clock-overview";
 import type { ClockDetailGroup, DashboardClockDetail } from "@/lib/dashboard/clock-detail";
 import type { DashboardClockOverview } from "@/lib/dashboard/clock-overview";
 import type { EmployeeRuntimeExperienceView } from "@/lib/employee-runtime-flow";
+import { watchJobFlowRefresh } from "@/lib/employee-runtime-flow/job-flow-refresh";
 
 import "./employee-job-flow.css";
 
@@ -374,7 +375,7 @@ function roomReasonBlocked(): boolean {
     Boolean(document.querySelector('[data-testid="canonical-space-offline"] [data-testid="space-command-result"]'));
 }
 
-function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
+function RoomNextReason({ reason, asOf, expiresMs }: { reason: string; asOf: string; expiresMs: number }) {
   const [state, setState] = useState<"closed" | "open" | "blocked">("closed");
   useEffect(() => {
     if (state !== "open") return;
@@ -404,7 +405,7 @@ function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
         type="button"
         className="min-h-11 text-sm font-medium underline underline-offset-4"
         aria-expanded={state === "open"}
-        onClick={() => setState(state === "open" ? "closed" : roomReasonBlocked() ? "blocked" : "open")}
+        onClick={() => setState(state === "open" ? "closed" : Date.now() >= expiresMs || roomReasonBlocked() ? "blocked" : "open")}
       >
         Why is this next?
       </button>
@@ -422,47 +423,34 @@ function RoomNextReason({ reason, asOf }: { reason: string; asOf: string }) {
 
 export function EmployeeJobFlowHost(props: Omit<Props, "onRequestRefresh" | "freshnessNote">) {
   const router = useContext(AppRouterContext);
-  const nowMs = props.clock?.detail.nowMs ?? null;
+  const snapshot = props.view.snapshot;
+  const nowMs = snapshot?.observedMs ?? props.clock?.detail.nowMs ?? null;
   const boundary = nextClockBoundaryMs(props.clock);
-  const [deferredAt, setDeferredAt] = useState<number | null>();
-  const deferred = deferredAt === nowMs;
-
+  const expiresMs = nowMs == null ? null : Math.min(
+    boundary ?? Infinity,
+    snapshot?.expiresMs ?? nowMs - (nowMs % 60_000) + 60_000,
+  );
+  const [expiredThrough, setExpiredThrough] = useState(-Infinity);
+  const expire = useCallback(() => {
+    if (nowMs != null) setExpiredThrough(previous => Math.max(previous, nowMs));
+  }, [nowMs]);
   const requestRefresh = useCallback(() => {
-    if (!router || document.visibilityState !== "visible") return false;
-    if (employeeRefreshBlocked()) {
-      setDeferredAt(nowMs);
+    if (!router || document.visibilityState !== "visible" || employeeRefreshBlocked()) {
+      expire();
       return false;
     }
     router.refresh();
     return true;
-  }, [router, nowMs]);
+  }, [router, expire]);
 
-  useEffect(() => {
-    if (!router) return;
-    let timer: number | undefined;
-    const check = () => {
-      window.clearTimeout(timer);
-      if (document.visibilityState !== "visible") return;
-      // Only an authorized server response advances the display. Never replay offline work here.
-      const requested = requestRefresh();
-      if (nowMs != null) timer = window.setTimeout(check, requested ? 60_000 : 5_000);
-    };
-    if (nowMs != null && document.visibilityState === "visible") {
-      const nextMinute = nowMs - (nowMs % 60_000) + 60_000;
-      const nextMark = Math.min(boundary ?? nextMinute, nextMinute);
-      timer = window.setTimeout(check, deferred ? 5_000 : Math.max(250, nextMark - nowMs + 250));
-    }
-    document.addEventListener("visibilitychange", check);
-    window.addEventListener("online", check);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", check);
-      window.removeEventListener("online", check);
-    };
-  }, [router, nowMs, boundary, deferred, requestRefresh]);
+  useEffect(() => watchJobFlowRefresh(
+    nowMs != null && expiresMs != null ? { observedMs: nowMs, expiresMs } : null,
+    expire,
+    requestRefresh,
+  ), [nowMs, expiresMs, expire, requestRefresh]);
 
-  const freshnessNote = deferred
-    ? props.clock ? `Last known time ${props.clock.detail.nowLabel}` : "Last known time is unchanged."
+  const freshnessNote = nowMs != null && nowMs <= expiredThrough
+    ? props.view.nowLabel ? `Last known time ${props.view.nowLabel}` : "Last known time is unchanged."
     : null;
   return <EmployeeJobFlow {...props} onRequestRefresh={requestRefresh} freshnessNote={freshnessNote} />;
 }
@@ -769,7 +757,10 @@ export function EmployeeJobFlow({ view, clock, extras, onRequestRefresh, freshne
 
           <div className="employeeJobFlowSide">
             <section className="employeeJobFlowCard" data-testid="employee-runtime-next">
-              <h2>{view.next?.label ?? "No current action"}</h2>
+              <h2>{view.next?.label ?? (view.hasConflictingItems ? "Next action unavailable" : "No current action")}</h2>
+              {view.hasConflictingItems ? (
+                <p role="status" className="employeeJobFlowMeta">Some work could not be verified. Check with your supervisor.</p>
+              ) : null}
               {view.next?.statusLabel ? (
                 <p className="employeeJobFlowStatus" aria-label="Progress">
                   {view.next.statusLabel}
@@ -809,9 +800,10 @@ export function EmployeeJobFlow({ view, clock, extras, onRequestRefresh, freshne
                   ) : null}
                 </p>
               ) : null}
-              {view.grain === "space" && canAct && !view.stale && !freshnessNote && view.next?.explanation ? (
+              {view.grain === "space" && canAct && !view.stale && !freshnessNote && view.snapshot && view.next?.explanation ? (
                 <RoomNextReason
                   key={`${view.assignmentId}:${view.spaceId}:${view.next.ownerKind}:${view.next.sourceId}:${view.next.explanation.observedMs}`}
+                  expiresMs={view.snapshot.expiresMs}
                   {...view.next.explanation}
                 />
               ) : null}

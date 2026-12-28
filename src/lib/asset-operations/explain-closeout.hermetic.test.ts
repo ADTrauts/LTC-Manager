@@ -5,7 +5,7 @@ import { loadCloseoutSnapshot } from "./closeout-snapshot";
 import { explainCloseout } from "./explain-closeout";
 import { closeoutMissingLabels, validateWorkOrderCloseout } from "./work-order-closeout-gate";
 
-const form = { repairId: "a", departmentId: "d", status: "ASSIGNED", completed: false, canExecute: true, canSupervise: true };
+const form = { repairId: "a", departmentId: "d", status: "ASSIGNED", completed: false, canExecute: true, canSupervise: true } as const;
 const snapshot = { repairId: "a", departmentId: "d", status: "ASSIGNED", loadedAt: "8:00 AM EST" };
 
 test("reasons follow the live form and saved rows without copying Record labels or work notes", () => {
@@ -33,11 +33,17 @@ test("reasons follow the live form and saved rows without copying Record labels 
 
 test("no stale, unauthorized or in-flight closeout explanation", () => {
   for (const change of [{ repairId: "b" }, { departmentId: "x" }, { status: "ON_HOLD" },
-    { completed: true }, { canExecute: false }, { canSupervise: false }]) {
+    { completed: true }, { canExecute: false }, { canSupervise: false }] as const) {
     assert.equal(explainCloseout({ ...form, ...change }, snapshot, ["LABOR"], false), undefined);
   }
   assert.equal(explainCloseout(form, undefined, ["LABOR"], false), undefined);
   assert.equal(explainCloseout(form, snapshot, ["LABOR"], true), undefined);
+});
+
+test("a matching snapshot cannot reopen a terminal Work Order", () => {
+  for (const status of ["CANCELLED", "COMPLETED"] as const) {
+    assert.equal(explainCloseout({ ...form, status }, { ...snapshot, status }, ["LABOR"], false), undefined);
+  }
 });
 
 test("only an open order with real responsibility, matching viewer and management authority qualifies", async () => {

@@ -15,6 +15,7 @@ import { sessionUserIdForFk } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
 
+import { COMPLETED_WORK_ORDER_STATUSES as COMPLETED_STATUSES, OPEN_WORK_ORDER_STATUSES } from "./types";
 import { changeAssetStatus } from "./asset-service";
 import { recordWorkOrderResponseTerminal } from "./work-order-response";
 import { enqueueWorkOrderAssignmentEnded } from "./work-order-assignment-attention";
@@ -49,16 +50,6 @@ export {
   type WorkOrderCloseoutMissingFact,
   type WorkOrderCloseoutValidation,
 } from "./work-order-closeout-gate";
-
-const ACTIVE_CLOSEOUT_STATUSES: RepairStatus[] = [
-  "OPEN",
-  "ASSIGNED",
-  "IN_PROGRESS",
-  "WAITING_ON_VENDOR",
-  "ON_HOLD",
-];
-
-const COMPLETED_STATUSES: RepairStatus[] = ["COMPLETED"];
 
 export function parseNonNegativeDecimal(raw: string, scale: number): Prisma.Decimal {
   const trimmed = raw.trim();
@@ -141,7 +132,7 @@ function assertActiveWorkOrder(status: RepairStatus, action: string) {
   if (status === "CANCELLED") {
     throw new Error(`Cancelled Work Orders cannot ${action}.`);
   }
-  if (!ACTIVE_CLOSEOUT_STATUSES.includes(status) && !COMPLETED_STATUSES.includes(status)) {
+  if (!OPEN_WORK_ORDER_STATUSES.includes(status) && !COMPLETED_STATUSES.includes(status)) {
     throw new Error(`Work Order cannot ${action} from status ${status}.`);
   }
 }
@@ -989,7 +980,7 @@ export async function applyWorkOrderCloseoutCompletion(
   if (repair.status === "CANCELLED") {
     throw new Error("Cancelled Work Orders cannot be completed.");
   }
-  if (!ACTIVE_CLOSEOUT_STATUSES.includes(repair.status)) {
+  if (!OPEN_WORK_ORDER_STATUSES.includes(repair.status)) {
     throw new Error(`Cannot complete Work Order from status ${repair.status}.`);
   }
 

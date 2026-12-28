@@ -435,7 +435,7 @@ function riskState() {
     timing: { configured: "07:00", adjusted: null, expectedToday: "07:00", actual: null, recordedAt: null },
     occurrence: {
       serviceDate: "2026-08-17", expectationId: "x", occurrenceKey: "key-point:2026-08-17:x", cycleId: "start",
-      cycleVersion: 1, departmentId: "dept-1", keyTimeGroupId: "group",
+      cycleVersion: 1, departmentId: "dept-1", keyTimeGroupId: "group", definitionMatchedAtMs: NOW.getTime(),
     },
   });
   return withRuntimeLocationAnswers({ ...room, exceptions: deriveRuntimeExceptions(room) });
@@ -463,6 +463,8 @@ test("the room reason stays outside the workspace link and disappears with stale
     (r: RuntimeLocationState) => { r.exceptions[0].location = locationId("store"); },
     (r: RuntimeLocationState) => { r.milestones.items[0].occurrence!.departmentId = "other"; },
     (r: RuntimeLocationState) => { r.milestones.items[0].occurrence!.occurrenceKey = "wrong"; },
+    (r: RuntimeLocationState) => { delete r.milestones.items[0].occurrence!.definitionMatchedAtMs; },
+    (r: RuntimeLocationState) => { r.milestones.items[0].occurrence!.definitionMatchedAtMs = NOW.getTime() - 1; },
     (r: RuntimeLocationState) => { r.milestones.items[0].timing.actual = "07:00"; },
     (r: RuntimeLocationState) => { r.milestones.items.push(r.milestones.items[0]); },
   ]) {
@@ -506,4 +508,21 @@ test("the two visible issues bound the answer, including saved exceptions and un
   room.evidence.items = [];
   room.evidence.overdue = [];
   assert.equal(card().explanation, undefined);
+});
+
+test("a Key Point without matching evidence leaves an independent Coverage reason visible", async () => {
+  const room = riskState();
+  delete room.milestones.items[0].occurrence!.definitionMatchedAtMs;
+  room.coverage.slots.push({
+    expectationId: "coverage", templateStableKey: "base", templateVersion: 1, roleKey: "TEAM:culinary",
+    roleLabel: "Private name", requiredCount: 2, filledCount: 2, state: "AT_RISK", cycleStableKey: "breakfast",
+    assignmentIds: [], assignmentRefs: [],
+  });
+  const state = withRuntimeLocationAnswers({ ...room, exceptions: deriveRuntimeExceptions(room) });
+  const card = presentExceptionFirstLocationBoard({
+    states: [state], spaceOrder: ["kitchen-1"], reasonScope: await locationReasonScope(session, department, refs, NOW, manage),
+  }).cards[0];
+  assert.equal(state.answers.wrong.length, 2);
+  assert.equal(card.explanation?.reasons.length, 1);
+  assert.match(card.explanation!.reasons[0], /staffing need/);
 });

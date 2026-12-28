@@ -32,6 +32,7 @@ export type RuntimeLocationId = {
 export type RuntimeTimeTriple = {
   configured: string | null;
   adjusted: string | null;
+  adjustedAt?: Date | null;
   expectedToday: string | null;
   actual: string | null;
   recordedAt: Date | null;
@@ -199,6 +200,8 @@ export type RuntimeKeyPointOccurrence = {
   cycleId: string;
   cycleVersion: number;
   keyTimeGroupId: string;
+  /** Same-day, unique stored expectation matched to its governing room and definition. */
+  definitionMatchedAtMs?: number;
   departmentId: string;
   occurrenceKey: string;
 };

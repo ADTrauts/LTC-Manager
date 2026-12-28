@@ -51,6 +51,7 @@ function reasonFor(state: RuntimeLocationState, issue: RuntimeException): string
       const id = point?.occurrence;
       if (matches.length !== 1 || point.kind !== "KEY_TIME" || !id?.expectationId ||
           !id.cycleId || !id.keyTimeGroupId || !(id.cycleVersion > 0) ||
+          id.definitionMatchedAtMs !== state.asOf.now.getTime() ||
           id.departmentId !== issue.location.departmentId || id.serviceDate !== state.asOf.operationalDateKey ||
           id.occurrenceKey !== establishedKeyPointOccurrenceKey(id) ||
           state.milestones.items.some(row => row !== point && row.occurrence?.expectationId === id.expectationId)) return;

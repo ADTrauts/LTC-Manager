@@ -8,6 +8,7 @@ import { requireAssignmentEligibility, recordAssignmentEligibilityOverride } fro
 import { replaceEmployeeOperationalQualifications } from "@/lib/employee-operational-qualifications/replace";
 import { applyAssignmentTemplate } from "./apply-assignment-template";
 import { resolveAssignmentWindow } from "./responsibility-window";
+import { loadAssignmentBoardSnapshot } from "./load-assignment-board-snapshot";
 import { loadDailyAssignmentBoard } from "./load-daily-assignment-board";
 import { buildAssignmentFulfillmentSummary } from "./build-assignment-fulfillment";
 import { loadPlanningCoverageDay } from "../coverage-expectations/load-planning-day";
@@ -99,6 +100,66 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
       const preview = await loadAssignmentTemplatePreview({ templateId: template.id, facilityId: facility.id, departmentId: evs.id, serviceDate: "2026-11-10" }, [], []);
       assert.equal(preview.positions.length, 0);
     });
+    await t.test("a commit between Assignment and plan reads appears only on the next Coverage board", async () => {
+      const requestedDate = "2026-11-12";
+      const date = new Date(requestedDate);
+      const scope = { facilityId: facility.id, departmentId: department.id };
+      const params = { ...scope, departmentKey: "DIETARY" as const, requestedDate };
+      const plan = await prisma.operationalAssignmentPlan.create({
+        data: { ...scope, serviceDate: date, status: "CONFIRMED" },
+      });
+      const shift = await prisma.scheduleEntry.create({
+        data: { date, employeeId: employee.id, departmentId: department.id, shift: "FULL_DAY",
+          plannedStart: "07:00", plannedEnd: "15:00" },
+      });
+      const assignment = await prisma.operationalAssignment.create({
+        data: { ...scope, serviceDate: date, employeeId: employee.id, planId: plan.id,
+          unitId: unit.id, roleKey: "COOK", roleLabel: "Cook", templateItemId: template.items[0].id,
+          locations: { create: { unitSpaceId: target.id, unitId: unit.id } } },
+      });
+
+      // Commit on another connection after the reader has the old Assignment, before it
+      // reads the plan and call-offs. No sleeps or production-only test switches.
+      let commits = 0;
+      const reader = prisma.$extends({ query: { operationalAssignment: {
+        async findMany({ args, query }) {
+          const rows = await query(args);
+          await prisma.$transaction([
+            prisma.operationalAssignment.update({ where: { id: assignment.id }, data: { status: "COMPLETED" } }),
+            prisma.operationalAssignmentPlan.update({ where: { id: plan.id }, data: { status: "REOPENED" } }),
+            prisma.scheduleEntry.update({ where: { id: shift.id }, data: { calledOffAt: new Date(), callOffReason: "Absent" } }),
+          ]);
+          commits++;
+          return rows;
+        },
+      } } });
+      async function read(client: typeof prisma) {
+        const { board, planView, coverageDay, selectedDateIso, facilityTimezone } =
+          await loadAssignmentBoardSnapshot(client, params);
+        assert(planView && coverageDay);
+        assert.equal(selectedDateIso, requestedDate);
+        const snapshot = { ...scope, timezone: facilityTimezone, loadedAt: "Board load" };
+        const summary = await buildDietaryCoverageSummary(prisma, {
+          ...scope, day: coverageDay, serviceDateKey: selectedDateIso, planStatus: planView.status,
+          boardExplanation: { snapshot, plan: planView },
+          assignments: board.assignments.map(a => ({ ...a, coveredSpaceIds: a.spaceIds })),
+          scheduledEmployeeIds: [], assignedEmployeeIds: [], callOffEmployeeIds: [],
+        });
+        const row = summary.rows.find(r => r.templateItemId === template.items[0].id && r.spaceId === target.id);
+        assert(row);
+        return { status: board.assignments.find(a => a.id === assignment.id)?.status, plan: planView.status,
+          calledOff: coverageDay.isCalledOff(employee.id, null, null), count: row.filledCount, reason: row.explanation };
+      }
+      const before = await read(prisma);
+      assert.deepEqual(before, { status: "PLANNED", plan: "CONFIRMED", calledOff: false, count: 1,
+        reason: "The plan needs 2 people. It is short by 1. A scheduled shift alone cannot fill the gap." });
+      const during = await read(reader as unknown as typeof prisma);
+      assert.equal(commits, 1);
+      assert.deepEqual(during, before);
+      assert.deepEqual(await read(prisma), { status: "COMPLETED", plan: "REOPENED", calledOff: true, count: 0,
+        reason: "No planned or active Assignment counts toward this need. A scheduled shift alone cannot fill it." });
+    });
+
     await t.test("dated Coverage, board preview and application share scoped needs and reject superseded previews atomically", async () => {
       const monday = "2027-02-15";
       const tuesday = "2027-02-16";
