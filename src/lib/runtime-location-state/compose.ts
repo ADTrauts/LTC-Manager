@@ -14,6 +14,7 @@ import {
 import type { LogRequirement } from "@/lib/logs-architecture/types";
 import {
   expectedKeyTimeToday,
+  localHhMmFromInstant,
   type KeyTimeDayTiming,
 } from "@/lib/operational-cycles/key-time-day-expectation";
 import {
@@ -34,6 +35,7 @@ import {
   selectGoverningKeyPointTimings,
   shiftOccurrenceKey,
 } from "@/lib/timeline";
+import { verifiedRoomKeyPointIds } from "@/lib/timeline/governing";
 import {
   consolidateEvaluatedCoverageSlots,
   evaluateCoverageSlots,
@@ -463,6 +465,7 @@ function composeMilestones(input: {
   spaceId: string;
   departmentId: string;
   includeServeryMilestones: boolean;
+  verifiedIds?: ReadonlySet<string>;
   todayKey: string;
   unitId: string | null;
   serveryEvents: readonly RuntimeServeryEventRow[];
@@ -501,6 +504,7 @@ function composeMilestones(input: {
       timing: {
         configured: timing.configuredDueLocal,
         adjusted: timing.adjustedDueLocal,
+        adjustedAt: timing.adjustedAt,
         expectedToday: expected,
         actual: timing.actualDueLocal,
         recordedAt: timing.completedAt,
@@ -514,6 +518,7 @@ function composeMilestones(input: {
         cycleId: timing.cycleId,
         cycleVersion: timing.cycleVersion,
         keyTimeGroupId: timing.keyTimeGroupId,
+        definitionMatchedAtMs: input.verifiedIds?.has(timing.expectationId) ? input.model?.now.getTime() : undefined,
         departmentId: input.departmentId,
         occurrenceKey: entry.identity.occurrenceKey,
       },
@@ -588,7 +593,7 @@ function composeChanges(input: {
       changes.push({
         kind: "KEY_TIME_ADJUSTED",
         sourceId: milestone.label,
-        at: milestone.timing.recordedAt ?? new Date(0),
+        at: milestone.timing.adjustedAt ?? new Date(0),
         detail: `${milestone.label} adjusted to ${milestone.timing.adjusted}`,
         doesNotRewriteBuild: true,
       });
@@ -735,6 +740,14 @@ export function composeRuntimeLocationStates(
   input: RuntimeLocationComposeInput,
 ): RuntimeLocationState[] {
   const todayKey = toServiceDateKey(getFacilityServiceDate(input.timezone, input.now));
+  const verifiedByDepartment = new Map<string, ReadonlySet<string>>();
+  const localNow = localHhMmFromInstant(input.now, input.timezone);
+  for (const [departmentId, model] of input.runModelsByDepartmentId) {
+    if (model.operationalDateKey === todayKey && model.timezone === input.timezone &&
+        model.now.getTime() === input.now.getTime() && model.nowLocalHhMm === localNow) {
+      verifiedByDepartment.set(departmentId, verifiedRoomKeyPointIds(model.cycles, model.timings, todayKey));
+    }
+  }
   return input.spaces.map((space) => {
     const model = input.runModelsByDepartmentId.get(space.departmentId);
     const program =
@@ -785,6 +798,7 @@ export function composeRuntimeLocationStates(
         spaceId: space.spaceId,
         departmentId: space.departmentId,
         includeServeryMilestones: includeDietaryMealMilestones(space),
+        verifiedIds: verifiedByDepartment.get(space.departmentId),
         unitId: space.unitId,
         serveryEvents: space.unitId
           ? (input.serveryEventsByUnitId.get(space.unitId) ?? [])

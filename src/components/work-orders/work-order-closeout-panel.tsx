@@ -1,5 +1,7 @@
 "use client";
 
+import type { RepairStatus } from "@prisma/client";
+import { isRepairOpenStatus } from "@/lib/asset-operations/repair-presentation";
 import type { CloseoutSnapshot } from "@/lib/asset-operations/closeout-snapshot";
 import { explainCloseout } from "@/lib/asset-operations/explain-closeout";
 import { useRouter } from "next/navigation";
@@ -57,7 +59,7 @@ type Props = {
   repairId: string;
   departmentId: string;
   issueId?: string | null;
-  status: string;
+  status: RepairStatus;
   completed: boolean;
   canExecute: boolean;
   canSupervise: boolean;
@@ -77,7 +79,6 @@ type Props = {
   hideVendorExpense?: boolean;
   recordedExpense: string | null;
   assetReview: string | null;
-  missing: string[];
   snapshot?: CloseoutSnapshot;
 };
 
@@ -112,9 +113,11 @@ export function WorkOrderCloseoutPanel(props: Props) {
     hasAsset: props.hasAsset,
     assetConditionReview: (assetReview || null) as RepairAssetConditionReviewChoice | null,
   });
-  const missing = props.snapshot ? closeoutMissingLabels(validation) : props.missing;
+  const open = !props.completed && isRepairOpenStatus(props.status);
+  const canEditEntries = props.canExecute && (open || (props.completed && props.canSupervise));
+  const missing = closeoutMissingLabels(validation);
   const error = failure && typeof failure !== "string"
-    ? validation.canComplete ? null : formatWorkOrderCloseoutBlockedMessage(validation)
+    ? !open || validation.canComplete ? null : formatWorkOrderCloseoutBlockedMessage(validation)
     : failure;
   const explanation = explainCloseout(props, props.snapshot, validation.missing, pending);
 
@@ -151,7 +154,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
                 <span>
                   {row.employeeName}: {row.minutes} minutes
                 </span>
-                {props.canExecute && (!props.completed || props.canSupervise) ? (
+                {canEditEntries ? (
                   <button
                     type="button"
                     className="text-xs underline"
@@ -175,7 +178,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
             </li>
           </ul>
         )}
-        {props.canExecute && (!props.completed || props.canSupervise) ? (
+        {canEditEntries ? (
           <form
             className="flex flex-wrap items-end gap-2"
             onSubmit={(e) => {
@@ -238,7 +241,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
                   {part.partNumber ? ` ${part.partNumber}` : ""} · Qty {part.quantity}
                   {part.lineCost ? ` · Recorded cost ${part.lineCost}` : ""}
                 </span>
-                {props.canExecute && (!props.completed || props.canSupervise) ? (
+                {canEditEntries ? (
                   <button
                     type="button"
                     className="text-xs underline"
@@ -259,7 +262,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
             ))}
           </ul>
         )}
-        {props.canExecute && (!props.completed || props.canSupervise) ? (
+        {canEditEntries ? (
           <form
             className="flex flex-wrap items-end gap-2"
             onSubmit={(e) => {
@@ -338,7 +341,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
                 {requirement.status === "WAIVED" && requirement.waiveReason ? (
                   <p className="text-xs text-zinc-600">Waiver: {requirement.waiveReason}</p>
                 ) : null}
-                {requirement.status === "PENDING" && props.canExecute && !props.completed ? (
+                {requirement.status === "PENDING" && props.canExecute && open ? (
                   <form
                     className="mt-2 flex flex-wrap gap-2"
                     onSubmit={(e) => {
@@ -364,7 +367,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
                     </button>
                   </form>
                 ) : null}
-                {requirement.status === "PENDING" && props.canSupervise && !props.completed ? (
+                {requirement.status === "PENDING" && props.canSupervise && open ? (
                   <form
                     className="mt-2 flex flex-wrap gap-2"
                     onSubmit={(e) => {
@@ -409,7 +412,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
             ))}
           </ul>
         )}
-        {props.canSupervise && !props.completed ? (
+        {props.canSupervise && open ? (
           <form
             className="flex flex-wrap gap-2"
             onSubmit={(e) => {
@@ -442,7 +445,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
         ) : null}
       </div>
 
-      {props.canSupervise ? (
+      {props.canSupervise && (open || props.completed) ? (
         <div className="space-y-2">
           <h3 className="text-sm font-semibold text-zinc-900">
             Recorded material & vendor expense
@@ -527,7 +530,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
             <p>Location-only work. No Asset condition review.</p>
           )}
         </div>
-      ) : props.canExecute ? (
+      ) : props.canExecute && open ? (
         <div className="space-y-3">
           <label className="block text-sm">
             Work performed
@@ -592,7 +595,7 @@ export function WorkOrderCloseoutPanel(props: Props) {
           ) : null}
           <button
             type="button"
-            disabled={pending || props.status === "COMPLETED"}
+            disabled={pending}
             className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
             onClick={() => {
               if (!validation.canComplete) {

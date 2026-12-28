@@ -10,6 +10,8 @@ import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types"
 import { getFacilityLocalParts } from "@/lib/operational-time";
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
 
+import { checkJobFlowCopies } from "./job-flow-copies";
+
 export type EmployeeJobFlowClock = {
   overview: DashboardClockOverview;
   detail: DashboardClockDetail;
@@ -19,19 +21,21 @@ export function timingsFromAssignedStates(
   states: readonly RuntimeLocationState[],
   assignedSpaceIds: ReadonlySet<string>,
   cycles: readonly OperationalCycleDefinition[] = [],
-  scope?: { operationalDateKey?: string; departmentId?: string },
+  scope?: { operationalDateKey?: string; departmentId?: string; selectedSpaceId?: string | null },
 ): KeyTimeDayTiming[] {
   const trackingByCycle = new Map(
     cycles.map((cycle) => [cycle.id, cycle.occurrenceTracking ?? (cycle.nodeKind === "KEY_TIME" ? "REQUIRED" : undefined)]),
   );
   const rows: KeyTimeDayTiming[] = [];
   const seen = new Set<string>();
-  for (const state of states) {
+  const scoped = states.filter(({ identity: { location } }) =>
+    assignedSpaceIds.has(location.spaceId) && (!scope?.departmentId || location.departmentId === scope.departmentId));
+  for (const state of checkJobFlowCopies(scoped, scope?.operationalDateKey ?? null, false).states) {
     const spaceId = state.identity.location.spaceId;
-    if (!assignedSpaceIds.has(spaceId)) continue;
+    // A disputed ID across assigned rooms must stay disputed on a single-room page.
+    if (scope?.selectedSpaceId && spaceId !== scope.selectedSpaceId) continue;
     const serviceDate = state.asOf?.operationalDateKey ?? null;
     if (scope?.operationalDateKey && serviceDate && serviceDate !== scope.operationalDateKey) continue;
-    if (scope?.departmentId && state.identity.location.departmentId !== scope.departmentId) continue;
     for (const item of state.milestones.items) {
       const occurrence = item.occurrence;
       const configured = item.timing.configured;
@@ -60,7 +64,7 @@ export function timingsFromAssignedStates(
         expectedToday: expected,
         actualDueLocal: item.timing.actual,
         completedAt: item.timing.recordedAt,
-        adjustedAt: null,
+        adjustedAt: item.timing.adjustedAt ?? null,
         occurrenceTracking:
           trackingByCycle.get(occurrence.cycleId) ??
           (item.acceptsCompletion === false ? "NONE" : "REQUIRED"),
@@ -74,18 +78,22 @@ export function projectEmployeeJobFlowClock(input: {
   cycles: readonly OperationalCycleDefinition[];
   states: readonly RuntimeLocationState[];
   assignedSpaceIds: readonly string[];
+  selectedSpaceId?: string | null;
   now: Date;
   facilityTimezone: string;
   operationalDateKey: string;
   departmentId: string;
 }): EmployeeJobFlowClock | null {
   if (input.cycles.length === 0 || input.assignedSpaceIds.length === 0) return null;
-  const spaceIdFilter = new Set(input.assignedSpaceIds);
+  const assigned = new Set(input.assignedSpaceIds);
+  if (input.selectedSpaceId && !assigned.has(input.selectedSpaceId)) return null;
+  const spaceIdFilter = input.selectedSpaceId ? new Set([input.selectedSpaceId]) : assigned;
   const parts = getFacilityLocalParts(input.now, input.facilityTimezone);
   const nowLocalHhMm = `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
   const clockInput = {
     cycles: input.cycles,
-    timings: timingsFromAssignedStates(input.states, spaceIdFilter, input.cycles, {
+    timings: timingsFromAssignedStates(input.states, assigned, input.cycles, {
+      selectedSpaceId: input.selectedSpaceId,
       operationalDateKey: input.operationalDateKey,
       departmentId: input.departmentId,
     }),

@@ -165,6 +165,8 @@ export type EmployeeRuntimeFlow = {
   locations: EmployeeRuntimeLocation[];
   operation: EmployeeRuntimeOperation;
   evidenceMode: EmployeeRuntimeEvidenceMode;
+  /** Assigned rooms with contradictory copies of a Record or dated Key Point. */
+  conflictingSpaceIds?: string[];
   evidence: EmployeeRuntimeEvidenceItem[];
   templateEvidence: EvidenceRequirement[];
   /**

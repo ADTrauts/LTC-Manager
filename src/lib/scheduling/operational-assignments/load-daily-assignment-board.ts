@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { operationPeriodWhere, withOperatorPeriod } from "@/lib/department-authority/operator-period";
 import type { OperationalDepartmentKey } from "@/lib/department-nav";
 import { employeeBelongsToDepartmentWhere } from "@/lib/employee-membership";
@@ -28,19 +29,20 @@ export type LoadDailyAssignmentBoardInput = {
  */
 export async function loadDailyAssignmentBoard(
   input: LoadDailyAssignmentBoardInput,
+  client: Prisma.TransactionClient = prisma,
 ): Promise<DailyAssignmentBoardData> {
   const { facilityId, serviceDate, departmentId } = input;
   const dateStart = facilityLocalDateToServiceDate(serviceDate);
   const dateEnd = new Date(dateStart);
   dateEnd.setUTCDate(dateEnd.getUTCDate() + 1);
   const operatorPeriod = departmentId
-    ? await operationPeriodWhere(prisma, { facilityId, departmentId })
+    ? await operationPeriodWhere(client, { facilityId, departmentId })
     : {};
 
   const deptFilter = departmentId ? { departmentId } : {};
 
   const [scheduleEntries, assignments, units] = await Promise.all([
-    prisma.scheduleEntry.findMany({
+    client.scheduleEntry.findMany({
       where: withOperatorPeriod({
         date: { gte: dateStart, lt: dateEnd },
         employee: { facilityId },
@@ -72,7 +74,7 @@ export async function loadDailyAssignmentBoard(
         },
       },
     }),
-    prisma.operationalAssignment.findMany({
+    client.operationalAssignment.findMany({
       where: {
         facilityId,
         serviceDate: dateStart,
@@ -113,7 +115,7 @@ export async function loadDailyAssignmentBoard(
         },
       },
     }),
-    prisma.unit.findMany({
+    client.unit.findMany({
       where: { facilityId, isActive: true },
       select: { id: true, name: true, isActive: true },
     }),

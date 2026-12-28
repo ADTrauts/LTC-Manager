@@ -73,6 +73,12 @@ type Point = {
   tracking: "NONE" | "OPTIONAL" | "REQUIRED";
   adjusted?: string;
   stale?: boolean;
+  saved?: {
+    cycleVersion?: number;
+    cycleStableKey?: string;
+    configuredDueLocal?: string;
+    adjustedAt?: Date | null;
+  };
 };
 
 const first: Point = { id: "am", label: "Morning marker", due: "07:00", tracking: "NONE" };
@@ -116,6 +122,7 @@ async function readCase(points: Point[], day = operationalDateKey, actuals: KeyP
         actualDueLocal: null,
         completedAt: null,
         adjustedAt: null,
+        ...point.saved,
         space: { unitId, name: place.name, unit: { name: place.unitName } },
       })),
     },
@@ -318,4 +325,32 @@ for (const order of ["01", "10", "012", "021", "102", "120", "201", "210"]) {
       assert.deepEqual(why?.reasons, late ? room.explanation.reasons : undefined);
     });
   }
+}
+
+for (const { name, adjusted, saved, expected } of [
+  { name: "original plan", adjusted: undefined, saved: {}, expected: /planned time of 12:00 PM/ },
+  { name: "revision at observation", adjusted: "12:01", saved: { adjustedAt: now }, expected: /revised time of 12:01 PM/ },
+  { name: "future revision", adjusted: "12:01", saved: { adjustedAt: new Date(now.getTime() + 60_000) } },
+  { name: "undated revision", adjusted: "12:01", saved: {} },
+  { name: "wrong version", saved: { cycleVersion: 2 } },
+  { name: "wrong stable key", saved: { cycleStableKey: "other" } },
+  { name: "wrong configured time", saved: { configuredDueLocal: "11:45" } },
+]) {
+  test(`Timeline and Locations agree on the room explanation for a noon Key Point: ${name}`, async () => {
+    const { state, model } = await readCase([{ ...second, due: "12:00", adjusted, saved }]);
+    const room = projectDashboardClockDetail({
+      ...model, departmentId, facilityTimezone: timezone, locationNames: [place], explainOnDay: operationalDateKey,
+    })?.periods[0]?.groups[0]?.rooms[0];
+    assert.ok(room?.needsAttention);
+    assert.ok(state);
+    assert.equal(state.milestones.items[0]?.statusKey, "overdue");
+    assert.equal(state.answers.pace, "at_risk");
+    const explanation = explainLocationRisk(state, {
+      facilityId, departmentId, rooms: new Map([[spaceId, unitId]]), nowMs: now.getTime(),
+    });
+    if (expected) assert.match(room.explanation?.reasons[0] ?? "", expected);
+    else assert.equal(room.explanation, undefined);
+    assert.deepEqual(explanation, room.explanation);
+    if (adjusted) assert.equal(state.milestones.items[0].timing.adjustedAt, model.timings[0].adjustedAt);
+  });
 }

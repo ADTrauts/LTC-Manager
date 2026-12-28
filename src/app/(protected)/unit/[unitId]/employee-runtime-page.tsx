@@ -94,10 +94,8 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
           loaded.operationalDateKey,
         ),
         states: loaded.states,
-        assignedSpaceIds:
-          input.spaceId && viewBase.spaceAssigned
-            ? [input.spaceId]
-            : loaded.flow.responsibility.assignedSpaceIds,
+        assignedSpaceIds: loaded.flow.responsibility.assignedSpaceIds,
+        selectedSpaceId: input.spaceId ?? null,
         now: loaded.now,
         facilityTimezone: loaded.timezone,
         operationalDateKey: loaded.operationalDateKey,

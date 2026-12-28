@@ -27,6 +27,7 @@ import {
   type JobFlowPreventiveMaintenanceSource,
   type JobFlowWorkOrderSource,
 } from "./job-flow-item";
+import { checkJobFlowCopies } from "./job-flow-copies";
 import { resolveEmployeeNextAction } from "./next-action";
 import { aggregateAssignedOperation } from "./operation";
 import type {
@@ -321,7 +322,7 @@ export function composeEmployeeRuntimeFlow(
   const spaceFilter = scopeKind === "SPACES" ? assignedSpaceIds : assignedSpaceIds.size > 0 ? assignedSpaceIds : null;
   const requestDay = requestServiceDate(input);
   const departmentId = input.spaceRefs[0]?.departmentId ?? null;
-  const states = usableStates(
+  const assigned = usableStates(
     input.states,
     assignedSpaceIds,
     assignmentUnitId,
@@ -336,6 +337,7 @@ export function composeEmployeeRuntimeFlow(
       ? "template"
       : "none";
 
+  const { states, rooms } = checkJobFlowCopies(assigned, requestDay, evidenceMode === "harbor");
   const harborEvidence = evidenceMode === "harbor" ? collectHarborEvidence(states) : [];
   const templateEvidence =
     evidenceMode === "template"
@@ -380,6 +382,7 @@ export function composeEmployeeRuntimeFlow(
     locations: presentLocations(states, input.spaceRefs),
     operation: aggregateAssignedOperation(states),
     evidenceMode,
+    conflictingSpaceIds: [...rooms],
     evidence: harborEvidence,
     templateEvidence,
     items,

@@ -39,11 +39,10 @@ import {
   responsibleOrganizationDisplayLabel,
   formatRecordedExpense,
   projectRecordedExpense,
-  validateWorkOrderCloseout,
+  OPEN_ASSET_ISSUE_STATUSES,
 } from "@/lib/asset-operations";
 import { loadCloseoutSnapshot } from "@/lib/asset-operations/closeout-snapshot";
 import { resolveWorkOrderActorAuthority } from "@/lib/asset-operations/work-order-access";
-import { closeoutMissingLabels } from "@/lib/asset-operations/work-order-closeout-gate";
 import { getSession } from "@/lib/auth";
 import { departmentFilterIdsForSession } from "@/lib/department-scope";
 import { isAiRecoveryAssistantEnabled } from "@/lib/feature-flags";
@@ -239,6 +238,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     : null;
   const sessionEmployeeId = await getOperationalEmployeeIdForSession(session);
   const linkedIssue = repair.issue;
+  const issueOpen = linkedIssue && OPEN_ASSET_ISSUE_STATUSES.includes(linkedIssue.status);
   const isAssignedTechnician =
     Boolean(repair.assignedEmployeeId) &&
     (repair.assignedEmployeeId === sessionEmployeeId ||
@@ -300,13 +300,6 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
   const closeoutExpense = projectRecordedExpense({
     parts: repair.partsUsed,
     externalCost: showVendorExpense ? repair.externalCost : null,
-  });
-  const closeoutValidation = validateWorkOrderCloseout({
-    workPerformed: repair.workPerformed,
-    laborEntryCount: repair.laborEntries.length,
-    requirements: repair.recordRequirements,
-    hasAsset: Boolean(repair.assetId),
-    assetConditionReview: repair.assetConditionReview,
   });
   const closeoutSnapshot = plantOrAssetOps && canAssign && repair.responsibleDepartment?.id === repair.responsibleDepartmentId
     ? await loadCloseoutSnapshot(session, repair, { repairId, viewerDepartmentIds, timezone: tz, now },
@@ -380,6 +373,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
     ? presentAssetLifecycleAndCondition(repair.asset.status)
     : null;
   const completed = isRepairCompletedStatus(repair.status);
+  const canceled = repair.status === "CANCELLED";
   const assetStillOos =
     completed &&
     repair.asset &&
@@ -731,7 +725,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
         <AppCard title="Why" subtitle="Linked Issue remains the condition record">
           <p className="text-sm">
             <Link href={`/asset-issues/${linkedIssue.id}`} className="underline underline-offset-2">
-              {linkedIssue.issueCode} · {linkedIssue.summary} · {linkedIssue.status}
+              {linkedIssue.issueCode} · {linkedIssue.summary} · {assetIssueStatusLabel(linkedIssue.status)}
             </Link>
           </p>
         </AppCard>
@@ -770,12 +764,8 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
             >
               <p>Work Order completed.</p>
               <p>
-                Issue:{" "}
-                {linkedIssue
-                  ? linkedIssue.status === "RESOLVED" || linkedIssue.status === "CLOSED"
-                    ? "Resolved"
-                    : "Still OPEN"
-                  : "None"}
+                Issue: {linkedIssue ? assetIssueStatusLabel(linkedIssue.status) : "None"}
+                {issueOpen ? " · Still OPEN" : null}
               </p>
               {repair.asset ? (
                 <p>
@@ -785,10 +775,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
                 <p>Location-only work. No Asset condition to update.</p>
               )}
               <div className="flex flex-wrap gap-3">
-                {linkedIssue &&
-                linkedIssue.status !== "RESOLVED" &&
-                linkedIssue.status !== "CLOSED" &&
-                linkedIssue.status !== "CANCELLED" ? (
+                {linkedIssue && issueOpen ? (
                   <Link
                     href={`/asset-issues/${linkedIssue.id}`}
                     className="font-semibold underline underline-offset-2"
@@ -806,7 +793,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
                     Update Asset condition
                   </Link>
                 ) : null}
-                {linkedIssue ? (
+                {linkedIssue && (issueOpen || linkedIssue.status === "RESOLVED") ? (
                   <Link
                     href={`/asset-issues/${linkedIssue.id}`}
                     className="font-semibold underline underline-offset-2"
@@ -817,6 +804,8 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
                 ) : null}
               </div>
             </div>
+          ) : canceled ? (
+            <p>This Work Order was canceled and cannot be completed.</p>
           ) : (
             <p className="text-zinc-700">
               When work finishes, complete this Work Order. Issue, Request, and Asset stay separate
@@ -837,7 +826,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
 
       {plantOrAssetOps ? (
         <>
-        <AppCard title="Execution" subtitle="Start, hold, resume, or update">
+        {!canceled ? <AppCard title="Execution" subtitle="Start, hold, resume, or update">
           <WorkOrderExecutionPanel
             repairId={repair.id}
             departmentId={
@@ -853,7 +842,7 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
               name: `${employee.firstName} ${employee.lastName}`.trim(),
             }))}
           />
-        </AppCard>
+        </AppCard> : null}
         <AppCard
           title="Closeout"
           subtitle="Work performed, labor, parts, required evidence, and recorded material & vendor expense"
@@ -911,12 +900,11 @@ export default async function RepairDetailPage({ params }: RepairDetailPageProps
               closeoutExpense.recordedMaterialVendorExpense,
             )}
             assetReview={repair.assetConditionReview}
-            missing={closeoutMissingLabels(closeoutValidation)}
             snapshot={closeoutSnapshot}
           />
         </AppCard>
         </>
-      ) : (
+      ) : canceled ? null : (
       <AppCard title="Repair actions" subtitle="Assign, update, or complete this repair">
         <IssueDetailActions
           issueId={repair.id}

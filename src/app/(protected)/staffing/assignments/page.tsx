@@ -9,24 +9,19 @@ import { hasAtLeastRole } from "@/lib/access";
 import { departmentViewOnlyNotice } from "@/lib/department-authority/view-notice";
 import { loadDepartmentSnapshot } from "@/lib/explanations/department-snapshot";
 import { getSession } from "@/lib/auth";
-import { loadFacilityTimezone, resolveRequestedServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { shiftScheduleIsoDate } from "@/lib/scheduling/schedule-week-range";
 import { isAnyStaffingOperationalFeatureEnabled } from "@/lib/department-operations";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import {
-  loadDailyAssignmentBoard,
   loadAssignmentFormOptions,
   loadAssignmentEvents,
   buildAssignmentFulfillmentSummary,
   resolveAssignmentAuthority,
   type AssignmentEventView,
 } from "@/lib/scheduling/operational-assignments";
-import {
-  loadAssignmentPlanView,
-} from "@/lib/scheduling/operational-assignments/assignment-plan";
+import { loadAssignmentBoardSnapshot } from "@/lib/scheduling/operational-assignments/load-assignment-board-snapshot";
 import { buildDietaryCoverageSummary } from "@/lib/scheduling/operational-assignments/build-coverage-summary";
 import { prisma } from "@/lib/prisma";
-import { loadPlanningCoverageDay } from "@/lib/scheduling/coverage-expectations/load-planning-day";
 import { planningAssignmentTemplates } from "@/lib/scheduling/operational-assignments/load-templates";
 import { assignmentStatusLabel } from "@/lib/scheduling/operational-assignments/assignment-status";
 import type { TemplateView } from "@/lib/scheduling/operational-assignments/template-types";
@@ -91,9 +86,13 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
     return <main className="mx-auto max-w-4xl p-6"><p>Department Assignment access is unavailable.</p><Link href="/dashboard">Open your Dashboard</Link></main>;
   }
 
-  const facilityTimezone = await loadFacilityTimezone(prisma, session.facilityId);
-  const selectedDate = resolveRequestedServiceDate(query?.date, facilityTimezone);
-  const selectedDateIso = toServiceDateKey(selectedDate);
+  const { board, planView, coverageDay, selectedDate, selectedDateIso, facilityTimezone } =
+    await loadAssignmentBoardSnapshot(prisma, {
+      facilityId: session.facilityId,
+      departmentId: boardDepartmentId,
+      departmentKey: deptKey,
+      requestedDate: query?.date,
+    });
   function boardDateHref(date?: string) {
     const params = new URLSearchParams();
     if (boardDepartmentId) params.set("department", boardDepartmentId);
@@ -104,25 +103,6 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
   const assignmentTime = new Intl.DateTimeFormat(undefined, {
     timeZone: facilityTimezone, hour: "2-digit", minute: "2-digit",
   });
-  const board = await loadDailyAssignmentBoard({
-    facilityId: session.facilityId,
-    serviceDate: selectedDateIso,
-    departmentId: boardDepartmentId,
-    departmentKey: deptKey,
-  });
-
-  const planView =
-    boardDepartmentId != null
-      ? await loadAssignmentPlanView(prisma, {
-            facilityId: session.facilityId,
-            departmentId: boardDepartmentId!,
-            serviceDateKey: selectedDateIso,
-          })
-      : null;
-
-  const coverageDay = boardDepartmentId ? await loadPlanningCoverageDay(prisma, {
-    facilityId: session.facilityId, departmentId: boardDepartmentId, serviceDateKey: selectedDateIso, facilityTimezone,
-  }) : null;
   const snapshot = canEdit && boardDepartmentId && coverageDay?.locations.some(row => row.expectations.length) &&
     board.facilityId === session.facilityId && board.serviceDate === selectedDateIso && board.departmentKey === deptKey
     ? await loadDepartmentSnapshot(session, {
@@ -541,7 +521,7 @@ export default async function AssignmentBoardPage({ searchParams }: AssignmentPa
                         A call-off can exclude an Assignment.
                         {row.cycleStableKey ? " When both time windows are known, the Assignment must overlap this Operational Cycle." : ""}
                       </p>
-                      <p className="text-xs text-slate-600">Service day {selectedDateIso} · Board loaded {snapshot.loadedAt}</p>
+                      <p className="text-xs text-slate-600">Service day {selectedDateIso} · Board loaded {snapshot.loadedAt}. Refresh to see later changes.</p>
                     </div>
                   </details>
                 ) : null}

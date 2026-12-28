@@ -7,7 +7,7 @@
 
 import { formatClock12 } from "@/lib/operational-cycles/day-expectation";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
-import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import { getFacilityLocalTodayWindow, getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { formatClock } from "@/lib/unit-workspace/space";
 
 import { jobFlowItemFromHarborEvidence, jobFlowItemFromMilestone } from "./job-flow-item";
@@ -97,6 +97,8 @@ export type EmployeeRuntimeExperienceView = {
   roleLabel: string | null;
   locationSummary: string | null;
   clockUnavailable: boolean;
+  hasConflictingItems: boolean;
+  snapshot: { observedMs: number; expiresMs: number } | null;
   operationLabel: string | null;
   currentAssignment: { roleLabel: string; locationSummary: string | null } | null;
   upcomingAssignment: { roleLabel: string; locationSummary: string | null; startsAtLabel: string | null } | null;
@@ -511,6 +513,7 @@ function spaceAttention(
         (row.ownerKind === "OPERATING_RHYTHM_KEY_POINT" && row.acceptsCompletion !== false)),
   );
   if (due) return `${due.label} due now`;
+  if (flow.conflictingSpaceIds?.includes(spaceId)) return "Some work could not be verified";
   return "No work currently due";
 }
 
@@ -720,6 +723,23 @@ function explainRoomNext(
   }
 }
 
+/** A room can have a Record and an Assignment without a published clock. */
+function jobFlowSnapshot(flow: EmployeeRuntimeFlow, timezone: string) {
+  const at = flow.evaluatedAt;
+  if (!at || !Number.isFinite(at.getTime())) return null;
+  const observedMs = at.getTime();
+  const nextMinute = observedMs - (observedMs % 60_000) + 60_000;
+  const endsMs = flow.currentAssignment?.endsAt?.getTime();
+  const startsMs = flow.upcomingAssignment?.startsAt?.getTime();
+  const expiresMs = Math.min(
+    nextMinute,
+    getFacilityLocalTodayWindow(timezone, at).end.getTime(),
+    endsMs != null && endsMs > observedMs ? endsMs : nextMinute,
+    startsMs != null && startsMs > observedMs ? startsMs : nextMinute,
+  );
+  return { observedMs, expiresMs };
+}
+
 export function presentEmployeeRuntimeExperience(input: {
   flow: EmployeeRuntimeFlow;
   grain: EmployeeRuntimeGrain;
@@ -734,6 +754,7 @@ export function presentEmployeeRuntimeExperience(input: {
   const spaceAssigned = spaceId ? flow.responsibility.assignedSpaceIds.includes(spaceId) : true;
   const showExecution =
     flow.assignmentAvailability === "evaluated" && !flow.device.mismatch && spaceAssigned;
+  const hasConflictingItems = showExecution && Boolean(flow.conflictingSpaceIds?.some(id => grain !== "space" || id === spaceId));
   const showPersonalWorkOrders = !showExecution && !flow.device.mismatch && grain !== "space";
   const effectiveFilter = showExecution ? (grain === "space" ? spaceId : null) : "__none__";
 
@@ -805,6 +826,8 @@ export function presentEmployeeRuntimeExperience(input: {
     roleLabel: flow.responsibility.roleLabel,
     locationSummary,
     clockUnavailable: Boolean(input.clockUnavailable),
+    hasConflictingItems,
+    snapshot: showExecution ? jobFlowSnapshot(flow, timezone) : null,
     operationLabel: scopedOperationLabel,
     currentAssignment: current
       ? {
@@ -823,7 +846,7 @@ export function presentEmployeeRuntimeExperience(input: {
       const next = selectedNext(flow, grain, spaceId, showExecution);
       if (next.kind === "none" || (!showExecution && !showPersonalWorkOrders)) return null;
       const action = presentAction(next, flow, landingUnitId, evidenceItems, timezone, grain, spaceId);
-      if (action && showExecution && selectedRoom && !input.clockUnavailable) {
+      if (action && showExecution && selectedRoom && !hasConflictingItems && !input.clockUnavailable) {
         const explanation = explainRoomNext(flow, action, selectedRoom.spaceId, timezone);
         if (explanation) action.explanation = explanation;
       }

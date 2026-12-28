@@ -160,7 +160,7 @@ test("create, confirm, complete and reopen an exact Room Assignment @ci-gate", a
   }
 });
 
-test("supervisor checks closeout without saving labor or completing the Work Order @ci-gate", async () => {
+test("supervisor and technician check closeout without saving labor or completing the Work Order @ci-gate", async () => {
   const fx = loadFixtures();
   const db = new PrismaClient({ datasources: { db: { url: process.env.VERIFY_DATABASE_URL } } });
   const { context, page } = await openPersistent("closeout");
@@ -203,8 +203,94 @@ test("supervisor checks closeout without saving labor or completing the Work Ord
     await expect(page.getByTestId("work-order-closeout")).toBeVisible();
     await expect(page.getByTestId("wo-work-performed")).toBeVisible();
     await expect(reason).toHaveCount(0);
+    await page.getByTestId("wo-complete").click();
+    await expect(blocked).toContainText("Work performed");
+    await page.getByTestId("wo-work-performed").fill("Checked the closer");
+    for (const feedback of [missing, blocked]) {
+      await expect(feedback).toContainText("Labor time");
+      await expect(feedback).not.toContainText("Work performed");
+    }
+    await page.getByTestId("wo-work-performed").fill(" AB ");
+    await expect(missing).toContainText("Work performed");
+    await expect(blocked).toContainText("Work performed");
+    await expect(reason).toHaveCount(0);
+    expect(await read()).toEqual(saved);
   } finally {
     await context.close();
+    await db.$disconnect();
+  }
+});
+
+test("cancellation prevents completion and a completed Work Order keeps the linked Issue status @ci-gate", async () => {
+  const fx = loadFixtures();
+  const db = new PrismaClient({ datasources: { db: { url: process.env.VERIFY_DATABASE_URL } } });
+  const { context, page } = await openPersistent("terminal-repairs");
+  const repairIds: string[] = [];
+  const issueIds: string[] = [];
+  const place = { unitId: fx.assignmentRoom.unitId, spaceId: fx.assignmentRoom.id };
+  const order = {
+    ...place, title: "Inspect the latch", description: "Latch sticks",
+    responsibleDepartmentId: fx.departmentId, assignedEmployeeId: fx.staffEmployeeId,
+  };
+  try {
+    await loginPassword(page, fx.supervisorEmail);
+    const canceled = await db.repair.create({
+      data: { ...order, repairCode: crypto.randomUUID(), status: "CANCELLED" },
+    });
+    repairIds.push(canceled.id);
+    await page.goto(`/repairs/${canceled.id}`);
+    await expect(page.getByTestId("repair-completion-guidance")).toContainText("cannot be completed");
+    await expect(page.getByTestId("work-order-closeout")).toBeVisible();
+    for (const control of ["wo-complete", "wo-work-performed", "wo-labor-save", "wo-start",
+      "wo-closeout-missing", "closeout-reason", "wo-post-completion"]) {
+      await expect(page.getByTestId(control)).toHaveCount(0);
+    }
+    expect(await db.repair.findUniqueOrThrow({ where: { id: canceled.id } })).toEqual(canceled);
+
+    for (const [status, label, open, another] of [
+      ["CANCELLED", "Cancelled", false, false], ["MONITORING", "Monitoring", true, true],
+      ["CLOSED", "Closed", false, false], ["RESOLVED", "Resolved", false, true],
+    ] as const) {
+      const issue = await db.assetIssue.create({
+        data: {
+          ...place, facilityId: fx.facilityId, departmentId: fx.departmentId, issueCode: crypto.randomUUID(),
+          status, observedAt: new Date(), summary: "Latch sticks", description: "Check the door",
+        },
+      });
+      issueIds.push(issue.id);
+      const completed = await db.repair.create({
+        data: {
+          ...order, repairCode: crypto.randomUUID(), issueId: issue.id, status: "COMPLETED",
+          completedAt: new Date(), workPerformed: "Checked latch",
+          laborEntries: { create: { employeeId: fx.staffEmployeeId, minutes: 12 } },
+        },
+      });
+      repairIds.push(completed.id);
+      await page.goto(`/repairs/${completed.id}`);
+      const result = page.getByTestId("wo-post-completion");
+      await expect(result).toContainText(`Issue: ${label}`);
+      if (open) await expect(result).toContainText("Still OPEN");
+      else await expect(result).not.toContainText("Still OPEN");
+      await expect(result.getByTestId("wo-resolve-issue-link")).toHaveCount(open ? 1 : 0);
+      await expect(result.getByTestId("wo-create-another-link")).toHaveCount(another ? 1 : 0);
+      await expect(page.getByTestId("wo-complete")).toHaveCount(0);
+      await expect(page.getByTestId("wo-labor-save")).toBeVisible();
+      expect(await db.assetIssue.findUniqueOrThrow({ where: { id: issue.id } })).toEqual(issue);
+    }
+
+    await context.clearCookies();
+    await loginPassword(page, fx.staffEmail);
+    await page.goto(`/repairs/${canceled.id}`);
+    await expect(page.getByTestId("repair-completion-guidance")).toContainText("cannot be completed");
+    await expect(page.getByTestId("work-order-closeout")).toBeVisible();
+    for (const control of ["wo-complete", "wo-work-performed", "wo-labor-save", "wo-start", "closeout-reason"]) {
+      await expect(page.getByTestId(control)).toHaveCount(0);
+    }
+    expect(await db.repair.findUniqueOrThrow({ where: { id: canceled.id } })).toEqual(canceled);
+  } finally {
+    await context.close();
+    await db.repair.deleteMany({ where: { id: { in: repairIds } } });
+    await db.assetIssue.deleteMany({ where: { id: { in: issueIds } } });
     await db.$disconnect();
   }
 });
