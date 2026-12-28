@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-28
-revision: cc238ef5845265c55c6b8a6298120109c9b91425
+revision: 636c5604c9071c80ca70e1c3efd544bd30d71f5d
 ---
 
 # Record requirement and saved evidence
@@ -42,6 +42,14 @@ Run the [synthetic pilot](../../src/lib/explanations/record-flag-pilot.hermetic.
 After a choice, rejection or wrong reply, call [the Record reader](../../src/lib/explanations/record-flag.ts) again. Use only the latest authorized result, including its source and time. A changed revision requires a fresh check. Denial removes the answer. Even with the same revision, [a second original](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx#L296-L318) makes the slot ambiguous. Withhold both versions. [Access loss and failed reads](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx#L248-L294) must work even when the reply is malformed.
 
 For a supervisor trial, use invented cases without an answer key. Show each case once per reader. Swap wording assignments for another reader. Keep unverified and signed-out cases identical and score them separately. Record the case version, first choice, corrections and elapsed time without names or notes. Investigate any incorrect fact or unauthorized detail. Automated checks alone cannot establish comprehension, speed or the value of a model. No provider is connected to this comparison.
+
+### How do we compare two supervisor trial results?
+
+Use the **7A.1** exercise with one fresh reader on set A and another on set B. Keep the key and both reviews out of sight until they finish. Each reader opens “View anonymous results for this session” and copies all nine lines before reloading. Use only invented cases. Do not put session exports in Git, a PR, or operational data.
+
+Open the [offline reviewer](../../docs/engineering/record-wording-review.html) locally in a browser. Paste one export per set and select **Compare results**. [The reader](../../docs/engineering/record-wording-review.html#L91-L131) checks the version, assignments, key, options, changes and time fields. Missing or inconsistent rows withhold the report. Editing either export clears the previous comparison.
+
+Review first choices before time. Compare the same case across readers for 1, 2, 3 and 7. Score 4, 5 and 6 separately because both readers saw identical messages. A correction can hide a first-choice miss. Equal first and final answers can hide changes. [The browser check](../../tests/dietary-pilot/record-wording-review.spec.ts) covers both and uses fixed examples. Neither the file nor the export can verify independent participation. Reader differences can affect the result. No scores change the signed-in explanation, grant permission or select a model.
 
 ## If you change this
 
