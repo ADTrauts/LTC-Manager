@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 944db0f84cde9a76d6bc95e575bef9310ed06743
+revision: 6bd4c95d8a24b07621f7ce70ace1190604fea3b9
 ---
 
 # From a saved check to Dashboard attention
@@ -20,7 +20,7 @@ A manager can ask from a visible saved exception on the full Records card. The [
 
 “Completed” counts closed checks, including exceptions. It says nothing about punctuality. A [flagged row keeps its deadline for sorting](../../src/lib/dashboard/clock-attention.ts#L59-L63) without a late label. A successful empty read can be quiet.
 
-**What if rooms cannot be checked?** [The Dashboard room reader](../../src/lib/dashboard/facts.ts#L220-L245) treats an unavailable view, a returned error or an error diagnostic as a failed source even with zero rooms. A warning alone does not invalidate the view. The [Records card](../../src/lib/dashboard/cards/load.ts#L281-L340) keeps independently known alerts with a warning and omits totals and explanation shortcuts. Without known alerts the card is unavailable. The summary is unavailable in either case. Other cards sharing the room read use their existing failure handling. This does not change saved review status. Check [returned and thrown failures with and without alerts](../../src/lib/dashboard/cards/record-flag.hermetic.test.ts#L89-L130) and [the signed-in handoff](../../tests/dietary-pilot/timeline-records.spec.ts#L297-L313).
+**What if rooms cannot be checked?** [The Dashboard room reader](../../src/lib/dashboard/facts.ts#L220-L245) treats an unavailable view, a returned error or an error diagnostic as a failed source even with zero rooms. A warning alone does not invalidate the view. The [Records card](../../src/lib/dashboard/cards/load.ts#L281-L340) keeps independently known alerts with a warning and omits totals and explanation shortcuts. [Small cards](../../src/components/dashboard/dashboard-screen.tsx#L174-L198) hide ordinary rows. The [warning still signals known attention](../../src/components/dashboard/dashboard-screen.hermetic.test.ts#L252-L285) without naming the Record. Without known alerts the card is unavailable. The summary is unavailable in either case. Other cards sharing the room read use their existing failure handling. This does not change saved review status. Check [returned and thrown failures with and without alerts](../../src/lib/dashboard/cards/record-flag.hermetic.test.ts#L89-L130) and [the signed-in handoff](../../tests/dietary-pilot/timeline-records.spec.ts#L297-L313).
 
 ## If you change this
 
