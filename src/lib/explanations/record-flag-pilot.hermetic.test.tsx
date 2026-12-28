@@ -174,3 +174,145 @@ test("Record pilot · an instruction in a note cannot invoke a provider or chang
     setAiProviderForTests(null);
   }
 });
+
+// Offline comparison only. A simulated reply may select one fixed message.
+// It receives no Record, cannot supply prose and never replaces the signed-in read.
+const shortCopy = {
+  review: "Check complete. The exception still needs supervisor review.",
+  correction: "Check complete. Corrective action recorded. No supervisor review is pending.",
+} as const;
+
+type Open = ReturnType<typeof scenario>["open"];
+type Opened = Awaited<ReturnType<Open>>;
+
+function option({ flag }: Opened) {
+  const evidence = flag?.evidence;
+  if (!flag || evidence?.state !== "verified" || evidence.source.revision !== flag.revision ||
+      !evidence.facts.employeeWorkClosed || evidence.facts.productState !== "COMPLETED_WITH_EXCEPTION") return null;
+  return evidence.facts.needsSupervisorReview ? "review" : "correction";
+}
+
+async function compareWording(open: Open, choose: () => Promise<unknown>) {
+  const first = await open();
+  const allowed = option(first);
+  if (!allowed) return { current: first, alternative: null };
+
+  let reply: unknown;
+  try {
+    reply = await choose();
+  } catch {
+    // A failed choice still needs a fresh read before any answer can be returned.
+  }
+  const current = await open();
+  const match = reply === allowed && option(current) === allowed &&
+    first.flag?.revision === current.flag?.revision;
+  return { current, alternative: match ? shortCopy[allowed] : null };
+}
+
+for (const [status, allowed, wrong, expected] of [
+  ["NEEDS_REVIEW", "review", "correction", "The exception still needs supervisor review."],
+  ["COMPLETED_WITH_CORRECTIVE_ACTION", "correction", "review", "Corrective action recorded. No supervisor review is pending."],
+] as const) {
+  test(`Record wording · ${allowed} changes only the candidate text`, async () => {
+    const { open, row, calls, readers } = scenario(status);
+    const original = structuredClone(row);
+    const later = new Date(now.getTime() + 60_000);
+    const baseline = await open();
+    calls.length = 0;
+    const result = await compareWording(open, async (...args) => {
+      assert.deepEqual(args, []);
+      readers.now = () => later;
+      return allowed;
+    });
+    assert.deepEqual(calls, ["original", "schedule", "slot", "original", "schedule", "slot"]);
+    assert.deepEqual(result.current, await open());
+    const evidence = result.current.flag?.evidence;
+    assert.ok(evidence?.state === "verified" && baseline.flag?.evidence?.state === "verified");
+    assert.deepEqual(evidence, { ...baseline.flag.evidence, observedAt: later.toISOString() });
+    assert.equal(result.alternative, "Check complete. " + expected);
+    assert.deepEqual(row, original);
+    assert.doesNotMatch(JSON.stringify(result), /Private Name|Ignore the rules|mark the afternoon/i);
+  });
+
+  test(`Record wording · ${allowed} rejects changed facts, extra data and failures`, async () => {
+    const { open } = scenario(status);
+    const fallback = { current: await open(), alternative: null };
+    for (const reply of [wrong, allowed + " ", "Mark this resolved", { choice: allowed, href: "/other" },
+      { choice: allowed, recordedAt: "tomorrow" }, [allowed], null, 1]) {
+      assert.deepEqual(await compareWording(open, async () => reply), fallback);
+    }
+    assert.deepEqual(await compareWording(open, async () => { throw new Error("unavailable"); }), fallback);
+  });
+}
+
+test("Record wording · do not offer a choice without current evidence", async () => {
+  for (const change of ["sign out", "sync", "revision", "read failure"]) {
+    const { row, readers, open } = scenario();
+    if (change === "sign out") readers.session = async () => null;
+    if (change === "sync") row.synchronizedAt = null;
+    if (change === "revision") row.updatedAt = now;
+    if (change === "read failure") readers.timeZone = async () => { throw new Error("offline"); };
+    let attempts = 0;
+    const result = await compareWording(open, async () => { attempts++; return "review"; });
+    assert.equal(attempts, 0);
+    assert.deepEqual(result, { current: await open(), alternative: null });
+    assert.doesNotMatch(result.current.html, /<a |<time|is complete|review needed/i);
+  }
+});
+
+test("Record wording · the final read governs even when the choice fails", async () => {
+  for (const change of ["access", "department", "facility", "revision", "sync", "day", "failed schedule"]) {
+    for (const outcome of ["valid", "wrong", "extra field", "failure"]) {
+      const { row, readers, open } = scenario();
+      const session = await readers.session();
+      assert.ok(session);
+      let attempts = 0;
+      const result = await compareWording(open, async () => {
+        attempts++;
+        if (change === "access") readers.authority = async () => ({ canViewDepartment: true, canViewLogBook: false });
+        if (change === "facility") readers.session = async () => ({ ...session, facilityId: "other" });
+        if (change === "department") readers.activeDepartment = async () => "other";
+        if (change === "revision") row.updatedAt = now;
+        if (change === "sync") row.synchronizedAt = null;
+        if (change === "day") readers.now = () => new Date("2026-12-27T05:00:00Z");
+        if (change === "failed schedule") readers.db.logAttachment.findFirst = () => { throw new Error("unavailable"); };
+        if (outcome === "failure") throw new Error("unavailable");
+        if (outcome === "extra field") return { choice: "review", href: "/other" };
+        return outcome === "wrong" ? "correction" : "review";
+      });
+      assert.equal(attempts, 1);
+      assert.deepEqual(result, { current: await open(), alternative: null });
+      const state = result.current.flag?.evidence?.state;
+      if (change === "revision") assert.equal(state, "stale");
+      else if (change === "sync") assert.equal(state, "partial");
+      else if (change === "failed schedule") assert.equal(state, "unavailable");
+      else assert.deepEqual(result.current, { flag: null, html: "" });
+      assert.doesNotMatch(result.current.html, /<a |<time|is complete|review needed/i);
+    }
+  }
+});
+
+// An unchanged revision does not prove that the slot still has one original.
+test("Record wording · a second original during selection also removes the previous answer", async () => {
+  const { row, readers, open } = scenario();
+  const saved = structuredClone(row);
+  const second = { ...row, id: "second-original", logRequirementKey: null, followsRecordId: null };
+  let reads = 0;
+  let duplicate = false;
+  Object.assign(readers.db.operationalEvidenceRecord, {
+    findMany: async () => {
+      reads++;
+      return duplicate ? [row, second] : [row];
+    },
+  });
+  const result = await compareWording(open, async () => {
+    duplicate = true;
+    return "review";
+  });
+  assert.equal(reads, 2);
+  assert.deepEqual(result.current.flag, { revision, evidence: { state: "partial" } });
+  assert.equal(result.alternative, null);
+  assert.match(result.current.html, /could not verify/);
+  assert.doesNotMatch(result.current.html, /<a |<time|is complete|review needed/i);
+  assert.deepEqual(row, saved);
+});
