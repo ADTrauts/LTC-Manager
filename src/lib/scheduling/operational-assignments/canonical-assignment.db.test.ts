@@ -105,15 +105,17 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
       const date = new Date(requestedDate);
       const scope = { facilityId: facility.id, departmentId: department.id };
       const params = { ...scope, departmentKey: "DIETARY" as const, requestedDate };
+      const worker = await prisma.employee.create({ data: { facilityId: facility.id, primaryDepartmentId: department.id,
+        roleType: "STAFF", firstName: "Snapshot", lastName: tag } });
       const plan = await prisma.operationalAssignmentPlan.create({
         data: { ...scope, serviceDate: date, status: "CONFIRMED" },
       });
       const shift = await prisma.scheduleEntry.create({
-        data: { date, employeeId: employee.id, departmentId: department.id, shift: "FULL_DAY",
+        data: { date, employeeId: worker.id, departmentId: department.id, shift: "FULL_DAY",
           plannedStart: "07:00", plannedEnd: "15:00" },
       });
       const assignment = await prisma.operationalAssignment.create({
-        data: { ...scope, serviceDate: date, employeeId: employee.id, planId: plan.id,
+        data: { ...scope, serviceDate: date, employeeId: worker.id, planId: plan.id,
           unitId: unit.id, roleKey: "COOK", roleLabel: "Cook", templateItemId: template.items[0].id,
           locations: { create: { unitSpaceId: target.id, unitId: unit.id } } },
       });
@@ -148,7 +150,7 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
         const row = summary.rows.find(r => r.templateItemId === template.items[0].id && r.spaceId === target.id);
         assert(row);
         return { status: board.assignments.find(a => a.id === assignment.id)?.status, plan: planView.status,
-          calledOff: coverageDay.isCalledOff(employee.id, null, null), count: row.filledCount, reason: row.explanation };
+          calledOff: coverageDay.isCalledOff(worker.id, null, null), count: row.filledCount, reason: row.explanation };
       }
       const before = await read(prisma);
       assert.deepEqual(before, { status: "PLANNED", plan: "CONFIRMED", calledOff: false, count: 1,
@@ -411,7 +413,7 @@ test("canonical Assignment eligibility and published Space Coverage", { skip: ur
         effectiveFrom: new Date("2026-11-01T00:00:00Z"), publishedAt: new Date("2026-11-01T00:00:00Z"), startLocal: "00:00", endLocal: "23:59",
         applicableDaysOfWeek: [0, 1, 2, 3, 4, 5, 6], locationMode: "EXPLICIT_UNITS", locations: { create: { spaceId: target.id } } } });
       const assignment = await prisma.operationalAssignment.findFirstOrThrow({ where: { employeeId: employee.id,
-        templateItemId: template.items[0].id } });
+        serviceDate: new Date("2026-11-10T00:00:00Z"), templateItemId: template.items[0].id } });
       await prisma.operationalAssignmentPlan.update({ where: { id: assignment.planId! }, data: { status: "CONFIRMED" } });
       await prisma.operationalAssignment.create({ data: { facilityId: facility.id, departmentId: department.id,
         employeeId: employee.id, serviceDate: assignment.serviceDate, planId: assignment.planId, roleKey: "COOK", roleLabel: "Cook",
