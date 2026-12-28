@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-26
-revision: 48b27b8e808c611de2b6bc5910a4b0dfb003704e
+verified_on: 2026-12-28
+revision: 47f0da9d5a8c41f7b830dd82d38a8ecc1c6e65d0
 ---
 
 # Shorter Thursday hours after reload
@@ -14,4 +14,8 @@ revision: 48b27b8e808c611de2b6bc5910a4b0dfb003704e
 
 **How an approved day is read.** [Both internal readers](../../src/lib/calendar-preview/load-calendar-day.ts#L97-L172) check the manager’s access and the governing decision for one future facility date. [The day reader](../../src/lib/calendar-preview/load-calendar-day.ts#L179-L188) skips Coverage. [Withdrawal or absence](../../src/lib/calendar-preview/load-calendar-day.hermetic.test.ts#L541-L581) restores the ordinary day.
 
-**What staffing would this require?** [The manager forecast](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210) checks [Coverage history and scoped items](../../src/lib/calendar-preview/data.ts#L150-L292) before calling [`projectCalendarCoverage`](../../src/lib/scheduling/coverage-expectations/calendar-coverage.ts#L638-L649). A [gap in the current operator’s publication history](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L999-L1015) can make the whole forecast unavailable. [The forecast example](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L850-L871) shows staffing needs. Neither reader assigns employees. Only tests call these readers at this revision. The Calendar screen still uses the comparison above.
+**What staffing would this require?** [The manager forecast](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210) checks [Coverage history and scoped items](../../src/lib/calendar-preview/data.ts#L150-L292) before calling [`projectCalendarCoverage`](../../src/lib/scheduling/coverage-expectations/calendar-coverage.ts#L638-L649). A [gap in the current operator’s publication history](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L999-L1015) can make the whole forecast unavailable. [The forecast example](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L850-L871) shows staffing needs. Neither reader assigns employees.
+
+**Two manager routes.** Calendar Preview stays at `/build/departments/[departmentId]/calendar-preview` and `/partner/calendar-preview`. The first signed-in Calendar is `/build/departments/[departmentId]/calendar` and `/partner/calendar`. [`VSSYL_MANAGER_CALENDAR_ENABLED`](../../src/lib/calendar-preview/manager-calendar-access.ts) defaults off and hides only the new links and routes. Preview comparison is unchanged.
+
+**Why this room shows one cook.** A Facility manager opens [the Department Calendar page](../../src/app/(protected)/build/departments/[departmentId]/calendar/page.tsx). A contracted manager opens [the partner Calendar page](../../src/app/partner/calendar/page.tsx), which takes the Department from the server partner context. Both call [`loadManagerCalendar`](../../src/lib/calendar-preview/manager-calendar.ts) after the rollout and session guards. That service opens one read-only RepeatableRead transaction, calls [`loadPreviewAccess`](../../src/lib/calendar-preview/authority.ts#L336-L365), then [`loadCalendarDayForManager`](../../src/lib/calendar-preview/load-calendar-day.ts#L179-L188) and [`loadCalendarCoverageForManager`](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210). [`projectManagerDay`](../../src/lib/calendar-preview/manager-calendar-model.ts) scopes the published hours, Key Points and required counts to the authorized place. The [focused service test](../../src/lib/calendar-preview/manager-calendar.hermetic.test.ts) and [Calendar host test](../../src/components/operational-calendar/manager-calendar.hermetic.test.tsx) cover that path. Opening Calendar cannot change staffing: the readers are read-only, `onAddEvent` is absent, and no composer or persistence is wired.
