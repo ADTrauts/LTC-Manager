@@ -6,6 +6,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { projectDashboardClockDetail } from "@/lib/dashboard/clock-detail";
+import { explainLocationRisk } from "@/lib/locations/exception-first/explain-risk";
+import type { KeyPointOccurrenceSource } from "@/lib/operational-cycles/cycle-canonical";
 import { materializeKeyTimeDayExpectations } from "@/lib/operational-cycles/materialize-key-time-day-expectations";
 import { loadPublishedCyclesWithKeyTimesForDate } from "@/lib/operational-cycles/load-published-cycles";
 import {
@@ -38,7 +41,7 @@ const place = {
   roomTypeLabel: null,
   facilityRoomTypeId: null,
 };
-const location = { spaceId, unitId, spaceName: place.name, unitName: place.unitName };
+const location = { spaceId, unitId, title: place.name, roomTypeLabel: null, contextLabel: place.unitName };
 const parent = {
   id: "day",
   stableKey: "day",
@@ -76,7 +79,7 @@ const first: Point = { id: "am", label: "Morning marker", due: "07:00", tracking
 const second: Point = { id: "side", label: "Second side", due: "12:30", tracking: "REQUIRED" };
 const last: Point = { id: "check", label: "Later check", due: "14:00", tracking: "REQUIRED", adjusted: "14:30" };
 
-async function readCase(points: Point[], day = operationalDateKey) {
+async function readCase(points: Point[], day = operationalDateKey, actuals: KeyPointOccurrenceSource[] = []) {
   const db = {
     facility: { findUnique: async () => ({ timezone }) },
     departmentOperationalCycle: {
@@ -116,7 +119,11 @@ async function readCase(points: Point[], day = operationalDateKey) {
         space: { unitId, name: place.name, unit: { name: place.unitName } },
       })),
     },
-    operationalCycleKeyPointActual: { findMany: async () => [] },
+    operationalCycleKeyPointActual: {
+      // Honor the actual select. A full-row stub can hide a lost correction link.
+      findMany: async ({ select }: { select: Record<string, boolean> }) =>
+        actuals.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => select[key]))),
+    },
   };
   const cycles = await loadPublishedCyclesWithKeyTimesForDate(facilityId, departmentId, day, db as never);
   const { timings } = await materializeKeyTimeDayExpectations({
@@ -198,7 +205,7 @@ async function readCase(points: Point[], day = operationalDateKey) {
     landingUnitId: unitId,
     timezone,
   });
-  return { groups, run, state, flow, view };
+  return { groups, run, state, flow, view, model };
 }
 
 test("12:30 Second side stays ahead of an adjusted 2:30 check", async () => {
@@ -280,3 +287,35 @@ test("tomorrow at noon stays a read-only due label", async () => {
   assert.equal(upcoming.canComplete, false);
   assert.equal(upcoming.statusLabel, "Due 12:00 PM");
 });
+
+for (const order of ["01", "10", "012", "021", "102", "120", "201", "210"]) {
+  for (const late of [false, true]) {
+    test(`tied corrections in order ${order} end ${late ? "late" : "on time"} on Timeline and Locations`, async () => {
+      // Descending IDs ensure sorting identifiers cannot stand in for following the chain.
+      const ids = order.length === 2 ? ["z", "a"] : ["z", "b", "a"];
+      const finalTime = late ? "12:05" : "11:59";
+      const superseded = late ? ["11:59", "11:58"] : ["12:05", "12:04"];
+      const rows = ids.map((id, i) => ({
+        id, correctsActualId: ids[i - 1] ?? null, cycleId: second.id, spaceId, recordedAt: now,
+        actualLocal: i === ids.length - 1 ? finalTime : superseded[i],
+      }));
+      const { state, model } = await readCase(
+        [{ ...second, due: "12:00" }], operationalDateKey, [...order].map(i => rows[Number(i)]),
+      );
+      assert.equal(model.timings[0].actualDueLocal, finalTime);
+      const room = projectDashboardClockDetail({
+        ...model, departmentId, facilityTimezone: timezone, locationNames: [place], explainOnDay: operationalDateKey,
+      })?.periods[0]?.groups[0]?.rooms[0];
+      assert.ok(room?.explanation);
+      assert.equal(room.reviewRequired, late);
+      assert.equal(room.actualLabel, late ? "12:05 PM" : "11:59 AM");
+      assert.ok(state);
+      assert.equal(state.milestones.items[0]?.statusKey, late ? "completed_late" : "completed_on_time");
+      assert.equal(state.answers.pace, late ? "at_risk" : "ready");
+      const why = explainLocationRisk(state, {
+        facilityId, departmentId, rooms: new Map([[spaceId, unitId]]), nowMs: now.getTime(),
+      });
+      assert.deepEqual(why?.reasons, late ? room.explanation.reasons : undefined);
+    });
+  }
+}

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { emptyProjectedLocationView } from "@/lib/locations/load-projected-location";
+import { createDashboardFactPack } from "../facts";
 import { loadRecords, loadRecordsSummary } from "./load";
 import type { CardLoadInput } from "./types";
 
@@ -83,3 +85,46 @@ test("a partial card retains known alerts without totals or explanation shortcut
   assert.equal(result.model.lines[1].id, "records-incomplete");
   assert.equal((await loadRecordsSummary(fixture)).state, "unavailable");
 });
+
+for (const mode of ["empty", "warning", "returned error", "diagnostic", "disabled", "no view", "thrown"] as const) {
+  test(`Records distinguishes a successful empty room list from a failed projection (${mode})`, async () => {
+    const complete = mode === "empty" || mode === "warning";
+    for (const hasAlert of [false, true]) {
+      const fixture = input(hasAlert ? [original] : [], {
+        scope: { kind: "DEPARTMENT", departmentId: "d" },
+        scopeDepartmentIds: ["d"], departments: [{ id: "d", key: "DIETARY" }],
+      });
+      let reads = 0;
+      const pack = createDashboardFactPack(fixture.viewer, {
+        loadLocationsView: async () => {
+          reads++;
+          if (mode === "thrown") throw new Error("private diagnostic");
+          const view = emptyProjectedLocationView("f", "LOCATIONS", "private diagnostic");
+          if (mode !== "diagnostic") {
+            view.lensKey = "department:d";
+            view.diagnostics = mode === "warning" ? [{ ...view.diagnostics[0], severity: "WARNING" }] : [];
+          }
+          return {
+            enabled: mode !== "disabled", view: mode === "no view" ? null : view, projectedUnitIds: [],
+            error: mode === "returned error" ? "private diagnostic" : null, metrics: null,
+          };
+        },
+      });
+      const card = { ...fixture, facts: { ...fixture.facts, runtimeLocations: pack.runtimeLocations } };
+      const [full, summary] = await Promise.all([loadRecords(card), loadRecordsSummary(card)]);
+      assert.equal(reads, 1);
+      assert.doesNotMatch(JSON.stringify([full, summary]), /private diagnostic/);
+      assert.equal(summary.state, complete ? "ready" : "unavailable");
+      if (!hasAlert) {
+        assert.equal(full.state, complete ? "quiet" : "unavailable");
+        if (summary.state === "ready") assert.deepEqual(summary.model.metrics.map(m => m.value), [0, 0, 0]);
+        continue;
+      }
+      assert.equal(full.state, "ready");
+      assert.equal(full.model.lines[0].href, original.viewRecordHref);
+      assert.equal(full.model.lines[0].flagRevision, complete ? revision : undefined);
+      assert.equal(full.model.lines.some(line => line.id === "records-incomplete"), !complete);
+      assert.equal(full.model.metrics.length, complete ? 3 : 0);
+    }
+  });
+}

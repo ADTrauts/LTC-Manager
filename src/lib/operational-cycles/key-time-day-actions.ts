@@ -20,7 +20,7 @@ import {
   expectedKeyTimeToday,
   localHhMmFromInstant,
 } from "./key-time-day-expectation";
-import { keyPointActualAppendDecision } from "./cycle-canonical";
+import { currentKeyPointActual, keyPointActualAppendDecision } from "./cycle-canonical";
 import {
   decideAdjustDayExpectationAuthority,
   type AdjustDayExpectationDenial,
@@ -209,8 +209,7 @@ export async function completeKeyTimeDayExpectation(
 
   const existingActuals = await client.operationalCycleKeyPointActual.findMany({
     where: { cycleId: row.cycleId, serviceDate: row.serviceDate, spaceId: row.spaceId },
-    orderBy: { recordedAt: "asc" },
-    select: { id: true },
+    select: { id: true, recordedAt: true, correctsActualId: true },
   });
   const allowCorrection = Boolean(input.allowCorrection);
   const alreadyCompleted = existingActuals.length > 0;
@@ -249,7 +248,7 @@ export async function completeKeyTimeDayExpectation(
       reason: allowCorrection ? "CORRECTION_REASON_REQUIRED" : "ALREADY_COMPLETED",
     };
   }
-  const prior = existingActuals[existingActuals.length - 1] ?? null;
+  const prior = currentKeyPointActual(existingActuals);
 
   await client.operationalCycleKeyPointActual.create({
     data: {

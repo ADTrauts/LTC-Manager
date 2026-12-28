@@ -154,7 +154,7 @@ test("team, empty, department, and other-department Records reads use the owner 
       let queried: { departmentId?: string; spaceId?: { in?: string[] } } | null = null;
       const facts = createDashboardFactPack(viewer as never, {
         now: () => now,
-        loadLocationsView: async () => ({ view: {} }),
+        loadLocationsView: async () => ({ enabled: true, error: null, view: { diagnostics: [] } }),
         collectActionableLandingSpaces: () => ({ refs: states.map((state) => state.identity.location) }),
         loadRuntimeLocationStates: async ({ spaceRefs }: { spaceRefs: { spaceId: string }[] }) => ({
           states: states.filter((state) => spaceRefs.some((ref) => ref.spaceId === state.identity.location.spaceId)),

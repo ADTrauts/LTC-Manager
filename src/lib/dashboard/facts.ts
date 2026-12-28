@@ -228,7 +228,11 @@ export function createDashboardFactPack(
         ? { mode: "DEPARTMENT", departmentId: scopeDepartment.id, departmentKey: scopeDepartment.key }
         : { mode: "FACILITY" },
     });
-    if (!locations.view) return [];
+    // An empty projection can carry a failure. Use the cards' existing partial-read path.
+    if (!locations.enabled || locations.error != null || !locations.view ||
+        locations.view.diagnostics.some(issue => issue.severity === "ERROR")) {
+      throw new Error("Dashboard room information is unavailable");
+    }
     const refs = sources
       .collectActionableLandingSpaces(locations.view)
       .refs.filter((ref) => inScope.has(ref.departmentId))

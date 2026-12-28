@@ -46,7 +46,9 @@ function fakeSources(options: { canTriage?: boolean; view?: boolean } = {}) {
     };
   const sources = {
     now: () => NOW,
-    loadLocationsView: record("loadLocationsView", options.view === false ? { view: null } : { view: { departmentSnapshots: [] } }),
+    loadLocationsView: record("loadLocationsView", {
+      enabled: true, error: null, view: options.view === false ? null : { departmentSnapshots: [], diagnostics: [] },
+    }),
     collectActionableLandingSpaces: (() => ({
       refs: [
         { spaceId: "room-1", departmentId: FN.id, unitId: "u1" },
@@ -151,7 +153,7 @@ test("runtime locations: lens follows the scope; refs keep scope Departments, Te
   assert.deepEqual([...(filter ?? [])], ["room-2"]);
 
   const noView = fakeSources({ view: false });
-  assert.deepEqual(await createDashboardFactPack(viewer({ kind: "FACILITY" }), noView.sources).runtimeLocations(), []);
+  await assert.rejects(createDashboardFactPack(viewer({ kind: "FACILITY" }), noView.sources).runtimeLocations());
   assert.equal(noView.count("loadRuntimeLocationStates"), 0);
 });
 
