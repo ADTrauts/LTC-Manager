@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 944db0f84cde9a76d6bc95e575bef9310ed06743
+revision: 54bd5191c2ae0b9991d935c4c3bac47e13be2ee3
 ---
 
 # What is running at midnight?
@@ -18,7 +18,7 @@ From Today’s timeline, expand a Key Point and select a room. The [manager’s 
 
 **Which correction wins?** For one room and Key Point on a service day, the [timing read](../../src/lib/operational-cycles/materialize-key-time-day-expectations.ts#L142-L158) keeps the actual ID and the ID it corrects. At the latest saved timestamp, [`currentKeyPointActual`](../../src/lib/operational-cycles/cycle-canonical.ts#L318-L370) follows these links to select the final entry in a correction chain. The [Key Point action](../../src/lib/operational-cycles/key-time-day-actions.ts#L210-L267) and [Dietary timing action](../../src/lib/dietary/record-meal-timing.ts#L165-L196) use the same rule for the next correction. Earlier entries remain in history.
 
-For a noon deadline, correcting 12:05 PM to 11:59 AM removes late review on Timeline and the corresponding risk in Locations. Reversing those times restores both. Other rooms and days keep their own facts. Check [both screens in all 16 orders and directions](../../src/lib/timeline/eligibility.hermetic.test.ts#L291-L321), [both writers](../../src/lib/operational-cycles/key-time-runtime.hermetic.test.ts#L305-L359) and [saved history after reload](../../src/lib/operational-cycles/key-time-day-preparation.db.test.ts#L273-L279).
+For a noon deadline, correcting 12:05 PM to 11:59 AM removes late review on Timeline and the corresponding risk in Locations. Reversing those times restores both. Other rooms and days keep their own facts. Check [both screens in all 16 orders and directions](../../src/lib/timeline/eligibility.hermetic.test.ts#L291-L321), [both writers](../../src/lib/operational-cycles/key-time-runtime.hermetic.test.ts#L305-L359) and [saved history after reload](../../src/lib/operational-cycles/key-time-day-preparation.db.test.ts#L284-L291).
 
 The [room sheet](../../src/components/dashboard/clock-pair/clock-detail.tsx#L839-L867) can show [fixed wording](../../src/lib/explanations/room-status.ts) at that snapshot. A revised time can still be ahead. The due minute is still within the confirmation window. An overdue confirmation does not prove service failed. A late actual closes execution and keeps review. Recording later is different from doing the work late.
 
