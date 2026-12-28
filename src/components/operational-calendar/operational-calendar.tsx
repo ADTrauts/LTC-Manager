@@ -10,7 +10,7 @@ import { CalendarArtwork } from "./calendar-artwork";
 import { CALENDAR_CSS } from "./calendar-css";
 import {
   dayAt, gridDates, markers, matchesScope, move, planLabel, planTone, railFor, rowTone, shiftDate, validDate,
-  type CalendarDay, type CalendarView, type Entry, type Plan, type Selection, type Snapshot,
+  type CalendarDay, type CalendarView, type Entry, type ManagerView, type Plan, type Selection, type Snapshot,
 } from "./calendar-model";
 
 type Props = {
@@ -18,6 +18,7 @@ type Props = {
   selection: Selection;
   onSelect: (choice: Selection) => void;
   onAddEvent?: () => void;
+  managerView?: ManagerView;
 };
 type Ready = Extract<CalendarDay, {status: "ready"}>;
 type AgendaData = Pick<Ready, "coverage" | "rows" | "plan">;
@@ -41,7 +42,7 @@ function Tag({plan}: {plan: Plan}) {
   </span>;
 }
 
-function DateGrid({snapshot,selection,onSelect,showTimes,toggle}: Props & { showTimes: boolean; toggle: () => void }) {
+function DateGrid({snapshot,selection,onSelect,onAddEvent,showTimes,toggle,managerView}: Props & { showTimes: boolean; toggle: () => void }) {
   const grid = useRef<HTMLDivElement>(null);
   const restoreGridFocus = useRef(false);
   const {date,view} = selection;
@@ -69,20 +70,24 @@ function DateGrid({snapshot,selection,onSelect,showTimes,toggle}: Props & { show
         const stamp = items.map(item=>item.title+" · "+item.label);
         const times = showTimes && week && day?.status==="ready"
           ?day.rows.filter(r=>["breakfast","lunch","dinner","period"].includes(r.kind)):[];
+        const eventFeed = Boolean(onAddEvent) || Boolean(day && "rows" in day && day.status==="ready" &&
+          day.rows.some(row=>["meeting","event","request","reminder"].includes(row.kind)));
         const summary = !day ? "Not loaded" : !items.length && day.status==="ready"
-          ? (day.rows.length?"No events":"No entries") : "";
+          ? (day.rows.length?(eventFeed?"No events":""):managerView?"No service":"No entries") : "";
+        const futureOnly = Boolean(managerView && key < managerView.minDate);
         return <button key={key} type="button" className="oc-cell"
-          aria-label={[label(key), ...stamp, summary, ...times.map(r=>r.title+" "+r.clock)].filter(Boolean).join(", ")}
+          aria-label={[label(key), futureOnly?"Future dates only":"", ...stamp, summary, ...times.map(r=>r.title+" "+r.clock)].filter(Boolean).join(", ")}
           aria-pressed={date===key} aria-current={snapshot.today===key?"date":undefined}
           data-out={key.slice(0,7)!==date.slice(0,7)} tabIndex={date===key?0:-1}
-          onClick={()=>onSelect({...selection,date:key,view:"Week"})}
+          disabled={futureOnly}
+          onClick={()=>{if(!futureOnly)onSelect({...selection,date:key,view:"Week"})}}
           onKeyDown={event=>{
             if(event.altKey||event.ctrlKey||event.metaKey)return;
             const delta=({ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7} as Record<string,number>)[event.key];
             if(!delta)return;
             event.preventDefault();
             const next=shiftDate(key,delta);
-            if(!validDate(next))return;
+            if(!validDate(next)||next===key||(managerView&&next<managerView.minDate))return;
             restoreGridFocus.current=true;
             onSelect({...selection,date:next});
           }}>
@@ -125,8 +130,8 @@ function Comparison({day,plan}:{day:Ready;plan:Plan}) {
   </>;
 }
 function Highlights({day}:{day:Ready}) {
-  return <>{day.highlights?.map((item,i)=><div className="oc-note" key={i}>
-    <Check/><div><b>{item.title}</b><small>{item.hours}{day.coverage==="available"&&item.staffing?" · "+item.staffing:""}</small></div>
+  return <>{day.highlights?.map((item,i)=><div className="oc-note" data-state={item.state} key={i}>
+    {item.state==="review"?<AlertCircle/>:item.staffing&&!item.state?<Users/>:<Check/>}<div><b>{item.title}</b><small>{item.hours}{day.coverage==="available"&&item.staffing?" · "+item.staffing:""}</small></div>
   </div>)}</>;
 }
 function Rail({rows,open,zone}:{rows:readonly Entry[];open:(row:Entry)=>void;zone:string}) {
@@ -145,10 +150,10 @@ function Rail({rows,open,zone}:{rows:readonly Entry[];open:(row:Entry)=>void;zon
   </section>;
 }
 
-function Agenda({day,location,open,eventsOnly}:{day:AgendaData;location:string;eventsOnly?:boolean;open:(row:Entry)=>void}) {
+function Agenda({day,location,open,eventsOnly,emptyCopy}:{day:AgendaData;location:string;eventsOnly?:boolean;emptyCopy?:string;open:(row:Entry)=>void}) {
   return <section className="oc-panel oc-card">
     <div className="oc-heading"><h2>{eventsOnly?"Events":"Day’s timeline"}</h2><span className="oc-muted">{location}</span></div>
-    {!day.rows.length&&<p className="oc-copy">No entries for this date and location.</p>}
+    {!day.rows.length&&<p className="oc-copy">{emptyCopy??"No entries for this date and location."}</p>}
     {day.rows.map(row=>{
       const Icon=icons[row.kind],kind=row.kind;
       const art=kind==="breakfast"||kind==="lunch"||kind==="dinner";
@@ -157,7 +162,9 @@ function Agenda({day,location,open,eventsOnly}:{day:AgendaData;location:string;e
       return <button type="button" className={"oc-line "+rowTone(row)} key={row.id} onClick={()=>open(row)}>
         <span className="oc-clock">{row.clock}</span>
         <span className="oc-tile" data-art={art}>{art&&<CalendarArtwork kind={kind}/>}<Icon/></span>
-        <span className="oc-title"><b>{row.title}</b>{(secondary||staffing)&&<small>
+        <span className="oc-title"><b>{row.title}</b>
+          {row.state&&<span className={"oc-state "+row.state}>{row.state==="review"?"Needs review":"Approved"}</span>}
+          {(secondary||staffing)&&<small>
           {secondary}{secondary&&staffing?" · ":""}{staffing&&<span className="oc-staffing">{staffing}</span>}
         </small>}</span>
         {row.compare&&day.plan&&<Tag plan={day.plan}/>}<ChevronRight/>
@@ -188,7 +195,9 @@ function EntryDetails({row,day,open}:{row:Entry;day:AgendaData;open:(row:Entry)=
   const room=roomId ? row.rooms?.find(x=>x.id===roomId) : undefined;
   return <>
     {!room&&<p className="oc-copy">{row.clock}{row.until?" – "+row.until:""}{row.place?" · "+row.place:""}</p>}
-    {!room&&row.note&&<p className="oc-copy">{row.note}</p>}
+    {row.state
+      ? <span className={"oc-state "+row.state}>{row.state==="review"?"Needs review":"Approved"}</span>
+      : !room&&row.note&&<p className="oc-copy">{row.note}</p>}
     {!room&&day.coverage==="available"&&row.staffing&&<p className="oc-copy">{row.staffing}</p>}
     {linked&&<button type="button" className="oc-link" onClick={()=>open(linked)}>
       {linked.title} · {linked.clock}<ChevronRight/>
@@ -198,11 +207,12 @@ function EntryDetails({row,day,open}:{row:Entry;day:AgendaData;open:(row:Entry)=
         <option value="">{row.place?"All · "+row.place:"All locations for this service"}</option>
         {row.rooms?.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
       </select></label>
-      {room&&<><b>{room.hours}</b>{room.detail&&<p className="oc-copy">{room.detail}</p>}</>}
+      {room&&<><b>{room.hours}</b>{room.detail&&<p className="oc-copy">{room.detail}</p>}
+        {day.coverage==="available"&&room.staffing&&<p className="oc-copy">{room.staffing}</p>}</>}
     </div>}
   </>;
 }
-function SelectedDate({snapshot,selection}:{snapshot:Snapshot;selection:Selection}) {
+function SelectedDate({snapshot,selection,managerView}:{snapshot:Snapshot;selection:Selection;managerView?:ManagerView}) {
   const [detail,setDetail]=useState<Detail|null>(null);
   const day=dayAt(snapshot,selection.date);
   const ready=day?.status==="ready"?day:null;
@@ -220,19 +230,23 @@ function SelectedDate({snapshot,selection}:{snapshot:Snapshot;selection:Selectio
       {day?.observances.map((name,index)=><button type="button" key={index} className="oc-tag facility" onClick={()=>setDetail({kind:"observance",index})}><Building2/>{name}<ChevronRight/></button>)}
       <span className="oc-zone"><Clock3/>Facility time · {snapshot.timezone}</span>
     </div>
-    {!day||day.status==="unloaded"?<p className="oc-empty oc-card">{day?"Service hours haven’t been loaded for this date.":"This date hasn’t been loaded."}</p>:!ready?
+    {managerView&&selection.date<managerView.minDate?<p className="oc-empty oc-card" role="status">This Calendar shows future dates. Choose Tomorrow to continue.</p>:
+    !day||day.status==="unloaded"?<p className="oc-empty oc-card">{day?"Service hours haven’t been loaded for this date.":"This date hasn’t been loaded."}</p>:!ready?
       <p className="oc-empty oc-card" role="status">Day unavailable · Service hours and staffing could not be verified.</p>:<>
       {ready.coverage!=="available"&&<p role="status" className="oc-warning"><AlertCircle/>Coverage unavailable · Staffing needs review.</p>}
       {selection.view==="Day"&&<Rail rows={ready.rows} open={open} zone={snapshot.timezone}/>}
       <div className="oc-details">
-        <Agenda day={ready} location={location} open={open}/>
+        <Agenda day={ready} location={location} open={open}
+          emptyCopy={managerView?"No published service for this date and location.":undefined}/>
         <section className={"oc-panel oc-card oc-summary"+(plan?" oc-compare":"")}>
           <div className="oc-heading"><h2>{plan?.title??snapshot.department}</h2>
             {plan?<Tag plan={plan}/>:ready.withdrawn?<span className="oc-tag facility"><Check/>Withdrawn</span>:null}
           </div>
           {plan&&<Comparison day={ready} plan={plan}/>}
           {ready.withdrawn&&<p className="oc-copy">The change was withdrawn. Usual hours apply.</p>}
-          {ready.highlights?.length?<Highlights day={ready}/>:!plan&&<p className="oc-copy">No additional details for this selection.</p>}
+          {ready.highlights?.length?<Highlights day={ready}/>:!plan&&<p className="oc-copy">{managerView
+            ?(ready.rows.length?"Published hours for this future date.":"No published service for this date and location.")
+            :"No additional details for this selection."}</p>}
           {plan&&<button type="button" className="oc-link" onClick={()=>setDetail({kind:"plan"})}>
             {plan.state==="proposed"?"Compare plans":"View plan details"}<ChevronRight/></button>}
         </section>
@@ -253,32 +267,42 @@ function SelectedDate({snapshot,selection}:{snapshot:Snapshot;selection:Selectio
  * Keep all staffing text in the staffing fields. Never pass decision metadata.
  */
 export function OperationalCalendar(props: Props) {
-  const {selection,snapshot,onSelect,onAddEvent}=props;
+  const {selection,snapshot,onSelect,onAddEvent,managerView}=props;
   const [showTimes,setShowTimes]=useState(false);
   if(!matchesScope(snapshot,selection))return <p role="status">Calendar unavailable for this selection.</p>;
-  const go=(date:string)=>{if(validDate(date))onSelect({...selection,date})};
+  const home=managerView?.minDate??snapshot.today;
+  const previous=move(selection,-1);
+  const homeLabel=managerView?"Tomorrow":"Today";
+  const go=(date:string)=>{
+    if(!validDate(date))return;
+    if(managerView&&date<managerView.minDate)return;
+    onSelect({...selection,date});
+  };
   return <div className="vssyl-oc">
     <style>{CALENDAR_CSS}</style>
+    {managerView&&<p className="oc-copy">Future dates only. This view loads the selected day.</p>}
     <div className="oc-toolbar">
       <h1>Calendar</h1>
       <div className="oc-nav">
-        <button type="button" aria-label={"Previous "+selection.view.toLowerCase()} onClick={()=>go(move(selection,-1))}><ChevronLeft/></button>
+        <button type="button" aria-label={"Previous "+selection.view.toLowerCase()} disabled={Boolean(managerView&&previous<managerView.minDate)} onClick={()=>go(previous)}><ChevronLeft/></button>
         <b>{label(selection.date,"month")}</b>
         <button type="button" aria-label={"Next "+selection.view.toLowerCase()} onClick={()=>go(move(selection,1))}><ChevronRight/></button>
-        <button type="button" className="oc-control" onClick={()=>go(snapshot.today)}>Today</button>
+        <button type="button" className="oc-control" onClick={()=>go(home)}>{homeLabel}</button>
       </div>
-      <button type="button" className="oc-control oc-today" onClick={()=>go(snapshot.today)}>Today</button>
-      <label className="oc-loc"><MapPin/><select aria-label="Filter by location" value={selection.placeId??""}
-        onChange={e=>onSelect({...selection,placeId:e.target.value||null})}>
-        <option value="">All locations</option>
-        {snapshot.places.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
-      </select><ChevronDown/></label>
+      <div className="oc-place-actions">
+        <label className="oc-loc"><MapPin/><select aria-label="Filter by location" value={selection.placeId??""}
+          onChange={e=>onSelect({...selection,placeId:e.target.value||null})}>
+          <option value="">All locations</option>
+          {snapshot.places.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+        </select><ChevronDown/></label>
+        <button type="button" className="oc-control oc-today" onClick={()=>go(home)}>{homeLabel}</button>
+      </div>
       <div className="oc-views" role="group" aria-label="Calendar view">
         {views.map(view=><button type="button" key={view} aria-pressed={selection.view===view} onClick={()=>onSelect({...selection,view})}>{view}</button>)}
       </div>
       {onAddEvent&&<button type="button" className="oc-add" aria-haspopup="dialog" onClick={onAddEvent}><Plus/>Add event</button>}
     </div>
     {selection.view!=="Day"&&<DateGrid {...props} showTimes={showTimes} toggle={()=>setShowTimes(!showTimes)}/>}
-    <SelectedDate key={JSON.stringify([snapshot.revision,selection.placeId,selection.date])} selection={selection} snapshot={snapshot}/>
+    <SelectedDate key={JSON.stringify([snapshot.revision,selection.placeId,selection.date])} selection={selection} snapshot={snapshot} managerView={managerView}/>
   </div>;
 }

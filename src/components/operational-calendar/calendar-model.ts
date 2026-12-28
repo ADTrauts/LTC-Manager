@@ -27,8 +27,11 @@ export type Entry = {
   staffing?: string;
   note?: string;
   compare?: boolean;
+  state?: "approved" | "review";
+  /** No unambiguous wall-clock interval, so use the labelled agenda only. */
+  textOnly?: boolean;
   linkedEntryId?: string;
-  rooms?: readonly { id: string; label: string; hours: string; detail?: string }[];
+  rooms?: readonly { id: string; label: string; hours: string; detail?: string; staffing?: string }[];
 };
 // Independently supplied calendar entries must never stand in for verified service.
 export type EventEntry = Omit<Entry, "kind" | "rooms" | "staffing" | "compare"> & {
@@ -47,7 +50,7 @@ export type CalendarDay = DayKey & (
     rows: readonly Entry[];
     plan?: Plan;
     withdrawn?: boolean;
-    highlights?: readonly { title: string; hours: string; staffing?: string }[];
+    highlights?: readonly { title: string; hours: string; staffing?: string; state?: "approved" | "review" }[];
   }
 );
 export type Snapshot = {
@@ -60,6 +63,9 @@ export type Snapshot = {
   placeId: string | null;
   days: Readonly<Partial<Record<string, CalendarDay>>>;
   timesLabel?: string;
+};
+export type ManagerView = {
+  minDate: string;
 };
 export function validDate(key: string): boolean {
   if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(key)) return false;
@@ -123,6 +129,11 @@ export function markers(day?: CalendarDay) {
   }
   if (day.status === "ready") {
     if (day.plan) result.push({ title: day.plan.title, label: planLabel(day.plan), tone: planTone(day.plan) });
+    if (!day.plan && !day.withdrawn) {
+      for (const row of day.rows) {
+        if (row.state) result.push({ title: row.title, label: row.state === "review" ? "Needs review" : "Approved", tone: row.state });
+      }
+    }
     if (day.coverage !== "available") result.push({ title: "Coverage", label: "Unavailable", tone: "unavailable" });
     if (day.withdrawn) result.push({ title: "Change withdrawn", label: "Usual hours", tone: "withdrawn" });
   }
@@ -135,7 +146,7 @@ export function markers(day?: CalendarDay) {
 }
 export function railFor(rows: readonly Entry[]) {
   // Repeated hours and malformed ranges still have exact text in the agenda.
-  if (!rows.length || rows.some(({start,end}) => !Number.isInteger(start) || start < 0 || start >= 2880 ||
+  if (!rows.length || rows.some(({start,end,textOnly}) => textOnly || !Number.isInteger(start) || start < 0 || start >= 2880 ||
       (end !== undefined && (!Number.isInteger(end) || end <= start || end > 2880)))) return null;
   const startHour = Math.floor(Math.min(...rows.map(r => r.start)) / 60);
   const endHour = Math.ceil(Math.max(...rows.map(r => r.end ?? r.start)) / 60);
@@ -144,4 +155,15 @@ export function railFor(rows: readonly Entry[]) {
     const h = startHour + i * step;
     return `${h % 12 || 12} ${h % 24 < 12 ? "AM" : "PM"}${h >= 24 ? " +" + Math.floor(h / 24) : ""}`;
   }) };
+}
+
+export function managerCalendarHref(
+  path: string,
+  selection: { date: string; view: CalendarView; placeId: string | null },
+): string {
+  const params = new URLSearchParams();
+  params.set("date", selection.date);
+  params.set("view", selection.view);
+  if (selection.placeId) params.set("place", selection.placeId);
+  return `${path}?${params.toString()}`;
 }

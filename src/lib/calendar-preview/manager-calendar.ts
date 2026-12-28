@@ -1,0 +1,140 @@
+// Isolated typecheck programs do not load ambient declarations automatically.
+// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- keep the existing web-push module visible
+/// <reference path="../../types/web-push-module.ts" />
+import { randomUUID } from "node:crypto";
+
+import { Prisma, type PrismaClient } from "@prisma/client";
+
+import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+import { loadPreviewAccess, PreviewAccessError, type PreviewAccess } from "./authority";
+import { loadCalendarCoverageForManager, loadCalendarDayForManager } from "./load-calendar-day";
+import {
+  authorizedPlace,
+  readManagerCalendarQuery,
+  type ManagerCalendarQuery,
+  type ManagerCalendarView,
+} from "./manager-calendar-access";
+import {
+  managerSnapshot,
+  projectManagerDay,
+  unavailableDay,
+} from "./manager-calendar-model";
+import type { Snapshot } from "@/components/operational-calendar/calendar-model";
+
+type Session = FacilitySession | PartnerFacilitySession;
+
+export type ManagerCalendarSelection = {
+  date: string;
+  view: ManagerCalendarView;
+  placeId: string | null;
+};
+
+export type ManagerCalendarResult =
+  | { status: "display"; selection: ManagerCalendarSelection; snapshot: Snapshot }
+  | { status: "denied" }
+  | { status: "invalid" }
+  | { status: "unavailable" };
+
+function accessFailure(error: unknown): ManagerCalendarResult | null {
+  if (!(error instanceof PreviewAccessError)) return null;
+  if (error.code === "FORBIDDEN") return { status: "denied" };
+  if (error.code === "INVALID_DATE") return { status: "invalid" };
+  return { status: "unavailable" };
+}
+
+function capturedInstant(asOf: Date): Date | null {
+  if (!(asOf instanceof Date) || !Number.isFinite(asOf.getTime())) return null;
+  return new Date(asOf.getTime());
+}
+
+export async function loadManagerCalendar(
+  session: Session,
+  departmentId: string,
+  query: ManagerCalendarQuery,
+  db: PrismaClient = prisma,
+  asOf: Date = new Date(),
+): Promise<ManagerCalendarResult> {
+  const parsed = readManagerCalendarQuery(query);
+  if (parsed.status !== "ok") return { status: "invalid" };
+  const instant = capturedInstant(asOf);
+  if (!instant || typeof departmentId !== "string" || departmentId.trim() === "") {
+    return { status: "unavailable" };
+  }
+
+  try {
+    return await db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+        let scope: PreviewAccess;
+        try {
+          scope = await loadPreviewAccess(tx, session, departmentId, parsed.date, instant);
+        } catch (error) {
+          return accessFailure(error) ?? { status: "unavailable" };
+        }
+
+        const selected = authorizedPlace(scope.places, parsed.place);
+        if (selected === "invalid") return { status: "invalid" };
+
+        const selection: ManagerCalendarSelection = {
+          date: scope.serviceDate,
+          view: parsed.view,
+          placeId: selected ? `${selected.kind}:${selected.id}` : null,
+        };
+
+        let cycles;
+        try {
+          cycles = await loadCalendarDayForManager(tx, session, departmentId, scope.serviceDate, instant);
+        } catch (error) {
+          const failed = accessFailure(error);
+          if (failed) return failed;
+          return {
+            status: "display" as const,
+            selection,
+            snapshot: managerSnapshot({
+              revision: randomUUID(),
+              scope,
+              selected,
+              day: unavailableDay(scope, selected),
+            }),
+          };
+        }
+
+        let needs: Awaited<ReturnType<typeof loadCalendarCoverageForManager>> | null = null;
+        let coverage: "available" | "unavailable" = "available";
+        try {
+          needs = await loadCalendarCoverageForManager(tx, session, departmentId, scope.serviceDate, instant);
+        } catch (error) {
+          const failed = accessFailure(error);
+          if (failed) return failed;
+          coverage = "unavailable";
+        }
+
+        const day = projectManagerDay({
+          scope,
+          selected,
+          cycles,
+          needs: needs?.needs ?? null,
+          reviewRequired: needs?.reviewRequired === true,
+          coverage,
+        });
+        return {
+          status: "display" as const,
+          selection,
+          snapshot: managerSnapshot({
+            revision: randomUUID(),
+            scope,
+            selected,
+            day,
+          }),
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15_000 },
+    );
+  } catch (error) {
+    return accessFailure(error) ?? { status: "unavailable" };
+  }
+}
+
+export type { ManagerCalendarQuery };

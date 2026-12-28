@@ -497,6 +497,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
     notes: "Read-only Calendar preview. The service checks active partner management and the operator on the selected date.",
   },
   {
+    pattern: "/partner/calendar",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "PARTNER_SESSION" },
+    module: "partner-facility-session",
+    requiresDownstreamAuthorization: true,
+    notes: "Read-only manager Calendar. Default-off rollout hides the route. The service checks active partner management and the operator on the selected date.",
+  },
+  {
     pattern: "/partner/rhythm",
     match: "EXACT",
     surface: "PAGE",
@@ -1370,6 +1379,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
     module: "administration",
     requiresDownstreamAuthorization: true,
     notes: "Read-only Calendar preview. The service checks current Department management and the operator on the selected date.",
+  },
+  {
+    pattern: "/build/departments/[departmentId]/calendar",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "ROLE_RESTRICTED", allowedRoles: rolesAtLeast("MANAGER") },
+    module: "administration",
+    requiresDownstreamAuthorization: true,
+    notes: "Read-only manager Calendar. Default-off rollout hides the route. The service checks current Department management and the operator on the selected date.",
   },
   {
     pattern: "/build/departments/[departmentId]/preventive-maintenance",

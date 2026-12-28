@@ -10,7 +10,11 @@ export const CALENDAR_CSS = `
  & svg:not(.scene){height:17px;width:17px;flex:none;stroke-width:1.85}
  & button,& select{font:inherit;letter-spacing:inherit;cursor:pointer;color:inherit}
  & button{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:transparent;border:0;padding:0}
- & button:hover{background:#f2f7f8}
+ & button:hover:not(:disabled){background:#f2f7f8}
+ & button:disabled{cursor:default;background:#f5f7f9}
+ & button:disabled .oc-num,& button:disabled svg{opacity:.58}
+ & .oc-state{justify-self:start;color:var(--fg);background:var(--fill);padding:2px 6px;font-size:12px;font-weight:600;border-radius:5px}
+ & .oc-note[data-state=review] svg,& .oc-note[data-state=review] b{color:#a13726}
  & :is(button,select):focus-visible{outline:3px solid #4385ca;outline-offset:-3px}
  & .facility,& .period{--fill:#e0f4ed;--fg:#116657;--edge:#2d9a81}
  & .meeting,& .dinner{--fill:#eee9ff;--fg:#544092;--edge:#8974cf}
@@ -22,6 +26,7 @@ export const CALENDAR_CSS = `
  & .withdrawn{--fill:#edf2f6;--fg:#41516b;--edge:#61728b}
  & .point{--fill:#edf2f6;--fg:#50677d;--edge:#60768c}
  & .oc-toolbar,& .oc-nav,& .oc-views,& .oc-loc,& .oc-head,& .oc-heading,& .oc-legend,& .oc-legend span,& .oc-note,& .oc-zone,& .oc-warning{display:flex;align-items:center;gap:9px}
+ & .oc-place-actions{display:contents}
  & .oc-today{display:none}
  & .oc-toolbar{padding:24px 0;gap:12px;flex-wrap:wrap}
  & .oc-nav{border-left:1px solid var(--border);padding-left:12px;gap:4px}
@@ -171,8 +176,10 @@ export const CALENDAR_CSS = `
  .vssyl-oc .oc-rail>button>b{padding-block:3px;text-wrap:balance}
  .vssyl-oc .oc-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 4px}
  .vssyl-oc .oc-toolbar h1{font-size:24px}
- .vssyl-oc .oc-loc{grid-column:1/-1;grid-row:3;width:calc(100% - 76px);margin-left:0}
- .vssyl-oc .oc-today{display:inline-flex;grid-area:3/2;justify-self:end;height:38px;padding-inline:11px}
+ .vssyl-oc .oc-place-actions{display:grid;grid-column:1/-1;grid-row:3;grid-template-columns:minmax(0,1fr) max-content;gap:8px;min-width:0}
+ .vssyl-oc .oc-loc{width:100%;margin-left:0}
+ .vssyl-oc .oc-loc select{min-width:0}
+ .vssyl-oc .oc-today{display:inline-flex;height:38px;padding-inline:11px}
  .vssyl-oc .oc-add{grid-area:1/2;justify-self:end}
  .vssyl-oc .oc-nav{grid-area:2/1;gap:0}
  .vssyl-oc .oc-views{grid-area:2/2;justify-self:end}
@@ -187,7 +194,7 @@ export const CALENDAR_CSS = `
  .vssyl-oc .oc-sides span,.vssyl-oc .oc-sides small{font-size:11.7px}
  .vssyl-oc .oc-line{gap:7px}
  .vssyl-oc .oc-line .oc-tag{display:none}
- .vssyl-oc .oc-clock{font-size:12px;width:62px;white-space:nowrap}
+ .vssyl-oc .oc-clock{font-size:12px;width:62px;white-space:normal}
  .vssyl-oc .oc-title b{font-size:14px}
  .vssyl-oc .oc-title small{font-size:12px}
  .vssyl-oc .oc-heading h2{font-size:18px}
