@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-27
-revision: d9bd391d597138ab8ae7978feaf2f3de99ddfa14
+verified_on: 2026-12-28
+revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
 ---
 
 # Record requirement and saved evidence
@@ -22,6 +22,8 @@ A scheduled check (`LogRequirement`) can exist before anyone saves evidence (`Op
 ## When can Vssyl explain the review flag?
 
 The [Dashboard shortcut](../processes/record-attention.md#why-is-this-flagged) passes the version it saw. Only the saved page may answer.
+
+**Who can reopen a Record after an operator change?** The [saved page reader](../../src/lib/canonical-logs/load-run-log-record.ts#L105-L145) and [Log Book list](../../src/lib/operational-evidence/log-book.ts#L111-L125) use the same [operator period for detail](../../src/lib/operational-evidence/log-book.ts#L136-L180) when enforcement is enabled. A Department manager loses the previous vendor’s Records. An authorized Facility Administrator retains compliance history. This alone cannot authorize an explanation. Check the [original session](../../src/lib/department-authority/cda06-handover.db.test.ts#L243-L258), [vendor handover](../../src/lib/department-authority/cda06-handover.db.test.ts#L438-L445) and [return to Facility operation](../../src/lib/department-authority/cda06-handover.db.test.ts#L475-L484).
 
 On [the saved Record](../../src/app/%28protected%29/staffing/logs/records/%5BrecordId%5D/page.tsx#L38-L44), **Why is this flagged?** explains a scheduled exception on the current Facility day. [The panel](../../src/components/records/record-flag.tsx) uses fixed wording. Both statuses above close the employee check. Only one leaves supervisor review pending. Neither proves the underlying problem was resolved.
 
