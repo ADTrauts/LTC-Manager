@@ -16,6 +16,7 @@ const ROOT = process.cwd();
 // Both walks lose a deleted file. Keep the evidence boundary and each explanation
 // surface in discovery even after a move. Verify behavior in the suites themselves.
 const explanationSuites = [
+  "src/lib/explanations/record-flag-pilot.hermetic.test.tsx",
   "src/lib/explanations/record-review.hermetic.test.ts",
   "src/lib/explanations/department-snapshot.hermetic.test.ts",
   "src/lib/dashboard/cards/record-flag.hermetic.test.ts",
