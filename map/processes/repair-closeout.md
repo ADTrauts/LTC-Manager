@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 60dbb1469905a0e29b3cf313f146052c444367f9
+revision: a860264525d608bd2d7d1d4f1474195a92e1410d
 ---
 
 # A kitchen cooler repair closes
@@ -16,7 +16,7 @@ The [form](../../src/components/work-orders/work-order-closeout-panel.tsx#L108-L
 
 The [explanation](../../src/lib/asset-operations/explain-closeout.ts) describes missing categories without copying names or notes. When none are missing the reason disappears. [Submission](../../src/lib/asset-operations/work-order-closeout.ts#L972-L1007) checks authority and facts again. Check [form edits, denials and crossed orders](../../src/lib/asset-operations/explain-closeout.hermetic.test.ts), [saved labor](../../src/lib/asset-operations/work-order-closeout.hermetic.test.ts#L43-L65) and [keyboard use without saving](../../tests/assignment-browser/ci-gate.spec.ts#L163-L222).
 
-**What if the order was canceled?** Only [open orders](../../src/lib/asset-operations/types.ts#L36-L57) offer completion. [The detail page](../../src/app/%28protected%29/repairs/[id]/page.tsx#L759-L814) shows cancellation and preserves history. Completing a different order does not determine its linked Issue’s [status](../../src/lib/asset-operations/types.ts#L87-L106). Monitoring stays open. A canceled, closed or resolved Issue cannot be described as still open. Check [cancellation, Issue labels and allowed controls](../../tests/assignment-browser/ci-gate.spec.ts#L224-L286).
+**What if the order was canceled?** Only [open orders](../../src/lib/asset-operations/types.ts#L36-L57) offer completion. [The detail page](../../src/app/%28protected%29/repairs/[id]/page.tsx#L759-L814) shows cancellation and preserves history. Completing a different order does not determine its linked Issue’s [status](../../src/lib/asset-operations/types.ts#L87-L106). Monitoring stays open. A canceled, closed or resolved Issue cannot be described as still open. Check [cancellation for both roles, Issue labels and allowed controls](../../tests/assignment-browser/ci-gate.spec.ts#L224-L296).
 
 ## What happens after completion?
 
