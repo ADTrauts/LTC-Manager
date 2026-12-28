@@ -695,6 +695,7 @@ function explainRoomNext(
     const row = rows[0];
     if (rows.length !== 1 || row.spaceId !== spaceId || row.serviceDate !== day ||
         !row.expectationId || row.expectationId !== action.expectationId ||
+        row.explanationSnapshot?.observedMs !== at.getTime() || row.explanationSnapshot.timezone !== timezone ||
         row.actualLocal || row.recordedAt || row.acceptsCompletion !== true) return;
     owner = jobFlowItemFromMilestone(row);
     subject = "This Key Point";

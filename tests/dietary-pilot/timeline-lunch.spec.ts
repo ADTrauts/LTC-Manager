@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { expect, test, chromium, type BrowserContext, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 
+import { requireBoundVerificationDatabase } from "../../scripts/verify/lib/timeline-records-guard.mjs";
 import { expectCanonicalOfflinePreparation } from "../offline-browser/canonical-journey";
 import { setNetworkOffline, waitForServiceWorkerControl } from "../offline-browser/helpers";
 
@@ -97,7 +98,7 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
   const fx = loadFixtures().timelineLunch;
   const accounts = loadFixtures();
   const db = new PrismaClient({
-    datasources: { db: { url: process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL } },
+    datasources: { db: { url: requireBoundVerificationDatabase() } },
   });
   const staff = await openPersistent(`timeline-staff-${Date.now()}`);
   const supervisor = await openPersistent("timeline-supervisor");
@@ -129,11 +130,30 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
         preparations += 1;
       }
     });
+    const next = staff.page.getByTestId("employee-runtime-next");
+    const start = next.getByRole("button", { name: /Start|Confirm service start/ });
+    const why = next.getByRole("button", { name: "Why is this next?" });
+
+    // Only the disposable pilot's assigned room differs from the published definition.
+    const expectation = db.operationalCycleKeyTimeDayExpectation;
+    const where = { id: fx.assignedExpectationId };
+    const original = await expectation.findUniqueOrThrow({ where, select: { cycleVersion: true, updatedAt: true } });
+    try {
+      await expectation.update({ where, data: { cycleVersion: original.cycleVersion + 1 } });
+      await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
+      await expect(next.getByRole("heading").first()).toHaveText("Lunch start", { timeout: 30_000 });
+      await expect(start).toBeVisible();
+      await expect(start).toHaveAttribute("aria-controls", `employee-key-time-${encodeURIComponent(fx.assignedExpectationId)}`);
+      await expect(why).toHaveCount(0);
+      await expect(next).not.toContainText("Job Flow as of");
+      expect(preparations).toBe(0);
+    } finally {
+      await expectation.update({ where, data: original });
+    }
+
     await staff.page.goto(spaceUrl, { waitUntil: "domcontentloaded" });
     await expect(staff.page.getByTestId("employee-runtime-experience")).toBeVisible({ timeout: 30_000 });
-    const next = staff.page.getByTestId("employee-runtime-next");
     await expect(next.getByRole("heading").first()).toHaveText("Lunch start");
-    const start = next.getByRole("button", { name: /Start|Confirm service start/ });
     await expect(start).toBeVisible();
     const controlId = await start.getAttribute("aria-controls");
     expect(controlId, "Employee Next focuses the Lunch start control").toBeTruthy();
@@ -146,7 +166,6 @@ test("17-room Lunch start stays one actual @ci-gate", async ({}, info) => {
     await expect(staff.page.getByTestId("canonical-space-offline")).toBeVisible({ timeout: 30_000 });
     const prepare = staff.page.getByTestId("space-offline-prepare");
     await expect(prepare, "Lunch certification starts from an unprepared room").toBeVisible({ timeout: 30_000 });
-    const why = next.getByRole("button", { name: "Why is this next?" });
     await why.click();
     await expect(next.getByRole("status")).toContainText("This Key Point");
     await expect(next.getByRole("status")).toContainText("Job Flow as of");

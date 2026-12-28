@@ -117,6 +117,7 @@ function state(input: {
                 cycleId: "start",
                 cycleVersion: 1,
                 keyTimeGroupId: "start-group",
+                definitionMatchedAtMs: NOW.getTime(),
                 departmentId: "dietary",
                 occurrenceKey: `key-point:${DAY}:${input.spaceId}-start`,
               },
@@ -565,4 +566,28 @@ test("a failed clock read withholds only the explanation for the same due Record
     timezone: "America/New_York", clockUnavailable: true,
   });
   assert.deepEqual(failed.next, action);
+});
+
+test("missing or stale Key Point proof in either copy withholds only the reason", () => {
+  const room = state({ spaceId: "s07", name: "2C", operation: "Lunch", nextLabel: null, nextAt: null, overdueStart: true });
+  const point = room.milestones.items[0]!;
+  const value = flow([room]);
+  const selected = roomNext(value);
+  assert.ok(selected);
+  const { explanation, ...action } = selected;
+  assert.ok(explanation);
+  for (const definitionMatchedAtMs of [undefined, NOW.getTime() - 1, NOW.getTime() + 1]) {
+    const unverified = { ...point, occurrence: { ...point.occurrence!, definitionMatchedAtMs } };
+    for (const copies of [[unverified], [point, unverified], [unverified, point], [point, unverified, point]]) {
+      room.milestones.items = copies;
+      const view = roomView(flow([room]));
+      assert.equal(view.hasConflictingItems, false);
+      assert.deepEqual(view.next, action);
+    }
+  }
+  assert.deepEqual(roomNext({ ...value, evaluatedAt: new Date(NOW.getTime() + 1) }), action);
+  const crossed = presentEmployeeRuntimeExperience({
+    flow: value, grain: "space", spaceId: "s07", landingUnitId: "front-park", timezone: "America/Toronto",
+  });
+  assert.deepEqual(crossed.next, action);
 });

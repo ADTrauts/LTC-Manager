@@ -4,6 +4,7 @@
  */
 
 import type { JobFlowAssignmentSnapshot } from "@/lib/dietary-job-flow/types";
+import { keyPointReason } from "@/lib/explanations/room-status";
 import type { EvidenceRequirement } from "@/lib/operational-evidence/types";
 import {
   getFacilityServiceDate,
@@ -147,12 +148,25 @@ function requestServiceDate(input: ComposeEmployeeRuntimeFlowInput): string | nu
   return toServiceDateKey(getFacilityServiceDate(input.timeZone, input.evaluatedAt));
 }
 
+function keyPointSnapshot(
+  state: RuntimeLocationState,
+  item: RuntimeLocationState["milestones"]["items"][number],
+): EmployeeRuntimeMilestone["explanationSnapshot"] {
+  const id = item.occurrence;
+  const observedMs = state.asOf?.now?.getTime();
+  if (!item.canonical || item.kind !== "KEY_TIME" || !item.acceptsCompletion ||
+      !id?.expectationId || !id.cycleId || !id.keyTimeGroupId || !(id.cycleVersion > 0) ||
+      id.departmentId !== state.identity.location.departmentId || id.serviceDate !== state.asOf?.operationalDateKey ||
+      !Number.isFinite(observedMs) || id.definitionMatchedAtMs !== observedMs ||
+      item.statusKey === "not_recorded" || !keyPointReason(item.statusKey, item.timing, observedMs)) return;
+  return { observedMs, timezone: state.asOf.timezone };
+}
+
 function collectMilestones(
   states: readonly RuntimeLocationState[],
   requestDay: string | null,
 ): EmployeeRuntimeMilestone[] {
-  const rows: EmployeeRuntimeMilestone[] = [];
-  const seen = new Set<string>();
+  const rows = new Map<string, EmployeeRuntimeMilestone>();
   for (const state of states) {
     const spaceId = state.identity.location.spaceId;
     const serviceDate = state.asOf?.operationalDateKey ?? null;
@@ -170,15 +184,22 @@ function collectMilestones(
       const cycleKey = item.cycleStableKey?.trim() || "legacy";
       const occurrenceKey = item.occurrence?.occurrenceKey ?? null;
       const dedupeKey = occurrenceKey ?? `${serviceDate ?? ""}:${spaceId}:${cycleKey}:${item.kind}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
+      const explanationSnapshot = keyPointSnapshot(state, item);
+      const prior = rows.get(dedupeKey);
+      if (prior) {
+        // Matching work stays available. Every copy must support the same explanation.
+        if (prior.explanationSnapshot?.observedMs !== explanationSnapshot?.observedMs ||
+            prior.explanationSnapshot?.timezone !== explanationSnapshot?.timezone) delete prior.explanationSnapshot;
+        continue;
+      }
       const local = item.timing.expectedToday ?? item.timing.adjusted ?? item.timing.configured;
       const occurrenceDate = item.occurrence?.serviceDate ?? serviceDate;
       const effectiveAt =
         local && occurrenceDate && timeZone
           ? parseFacilityLocalScheduledStartOnDate(local, occurrenceDate, timeZone)
           : null;
-      rows.push({
+      rows.set(dedupeKey, {
+        ...(explanationSnapshot && { explanationSnapshot }),
         spaceId,
         spaceName: state.identity.displayName,
         kind: item.kind,
@@ -199,7 +220,7 @@ function collectMilestones(
       });
     }
   }
-  return rows;
+  return [...rows.values()];
 }
 
 function collectIssues(states: readonly RuntimeLocationState[]): EmployeeRuntimeIssue[] {

@@ -108,13 +108,7 @@ export async function searchEvidenceRecords(
     where.recordedByEmployeeId = filters.recordedByEmployeeId;
   }
 
-  const periodWhere = isFacilityAdministratorRole(session.role)
-    ? {}
-    : await operationPeriodWhere(prisma, {
-        facilityId: filters.facilityId,
-        departmentId: filters.departmentId,
-      });
-  const scopedWhere = withOperatorPeriod(where, periodWhere);
+  const scopedWhere = withOperatorPeriod(where, await evidencePeriod(session, filters));
   const [total, records] = await Promise.all([
     prisma.operationalEvidenceRecord.count({ where: scopedWhere }),
     prisma.operationalEvidenceRecord.findMany({
@@ -139,6 +133,13 @@ export async function searchEvidenceRecords(
   };
 }
 
+// A saved Dashboard link and the Log Book list must follow the same operator handover.
+// Facility Administrators keep compliance history subject to their existing authority.
+async function evidencePeriod(session: FacilitySession, scope: { facilityId: string; departmentId: string }) {
+  if (isFacilityAdministratorRole(session.role)) return {};
+  return operationPeriodWhere(prisma, { facilityId: scope.facilityId, departmentId: scope.departmentId });
+}
+
 /**
  * Load one Evidence Record with field values and append-preserving corrections history.
  */
@@ -156,11 +157,11 @@ export async function loadEvidenceRecordDetail(input: {
   requireEvidenceLogBook(authority);
 
   const record = await prisma.operationalEvidenceRecord.findFirst({
-    where: {
+    where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
       id: input.recordId,
       facilityId: input.facilityId,
       departmentId: input.departmentId,
-    },
+    }, await evidencePeriod(input.session, input)),
     include: {
       values: { orderBy: { fieldKey: "asc" } },
       corrections: { orderBy: { createdAt: "desc" } },

@@ -336,8 +336,8 @@ for (const { name, adjusted, saved, expected } of [
   { name: "wrong stable key", saved: { cycleStableKey: "other" } },
   { name: "wrong configured time", saved: { configuredDueLocal: "11:45" } },
 ]) {
-  test(`Timeline and Locations agree on the room explanation for a noon Key Point: ${name}`, async () => {
-    const { state, model } = await readCase([{ ...second, due: "12:00", adjusted, saved }]);
+  test(`Timeline, Locations and Job Flow agree on when to explain a noon Key Point: ${name}`, async () => {
+    const { state, model, view } = await readCase([{ ...second, due: "12:00", adjusted, saved }]);
     const room = projectDashboardClockDetail({
       ...model, departmentId, facilityTimezone: timezone, locationNames: [place], explainOnDay: operationalDateKey,
     })?.periods[0]?.groups[0]?.rooms[0];
@@ -351,6 +351,11 @@ for (const { name, adjusted, saved, expected } of [
     if (expected) assert.match(room.explanation?.reasons[0] ?? "", expected);
     else assert.equal(room.explanation, undefined);
     assert.deepEqual(explanation, room.explanation);
+    assert.equal(view.next?.sourceId, "key-point:2026-12-14:exp-side");
+    assert.equal(view.next?.href, "#employee-key-time-exp-side");
+    assert.equal(view.next?.actionLabel, "Start");
+    if (expected) assert.match(view.next?.explanation?.reason ?? "", /Key Point is overdue/);
+    else assert.equal(view.next?.explanation, undefined);
     if (adjusted) assert.equal(state.milestones.items[0].timing.adjustedAt, model.timings[0].adjustedAt);
   });
 }

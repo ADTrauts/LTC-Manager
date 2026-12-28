@@ -82,6 +82,8 @@ export type EmployeeRuntimeEvidenceItem = {
 };
 
 export type EmployeeRuntimeMilestone = {
+  /** Governing room and deadline verified for this observation. Used only for the explanation. */
+  explanationSnapshot?: { observedMs: number; timezone: string };
   spaceId: string;
   spaceName: string;
   kind: RuntimeMilestoneKind;
