@@ -38,6 +38,14 @@ The change author checks inbound references and updates affected contracts, rout
 
 Create a card only for a recurring question with a demonstrated navigation gap. Link the question to the owner, incoming callers and test. Name direct effects and one neighboring behavior that stays unchanged. For new or changed routes, have a fresh reader start at `AGENTS.md` and try to locate the owner and check within two more files. Count source verification separately. Report any wrong turn. When the map stays unchanged, give the reason in the PR.
 
+### Cold walk for explanation recertification
+
+Use the [ICM System Map walk test](https://github.com/RinDig/icm-architect/blob/main/references/system-map.md#walk-test-this-form) for each affected question. At Phase 6A recertification cover Dashboard, Job Flow, Timeline, Locations, Coverage and Work Orders. A focused walk during a fix covers only the questions it checks.
+
+1. Give a fresh reader the candidate revision and one product question, without chat history, file hints or a proposed answer. Start at [AGENTS.md](AGENTS.md). Within two more files, locate the rule and a focused check. Record the route and any wrong turn before following source links.
+2. Verify the rule, caller and test against that revision. Explain who can see the answer, which time or revision applies, what happens on missing or conflicting evidence, which other screens change and one result that must stay independent.
+3. Report the revision, route, citations, verdict and gaps per question. Record executed tests separately. If the route or a cited claim fails, repair the map and repeat with a fresh reader. Passing navigation alone cannot certify behavior.
+
 ## Two examples
 
 - **Supervisor review rule.** Define which accepted exceptions need review and whether corrections follow the same rule. Trace the [save path](src/lib/canonical-logs/submit-canonical-log.ts#L577-L585). Compare [submission](src/lib/canonical-logs/evidence-rules.ts#L532-L540) and [correction](src/lib/operational-evidence/correct-evidence.ts#L110-L117). Check [rejected input](src/lib/canonical-logs/phase-3-exceptions.hermetic.test.ts#L164-L196) separately. Verify the supervisor flag and [employee View without a second Start](src/lib/timeline/records.hermetic.test.ts#L162-L201). A Dashboard priority alone cannot prove review is required.

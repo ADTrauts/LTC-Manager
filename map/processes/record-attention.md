@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: dcee67b403f9fdf7945b5315c02ed6f439bbd088
+revision: 944db0f84cde9a76d6bc95e575bef9310ed06743
 ---
 
 # From a saved check to Dashboard attention
@@ -16,9 +16,11 @@ revision: dcee67b403f9fdf7945b5315c02ed6f439bbd088
 
 ## Why is this flagged?
 
-A manager can ask from a visible saved exception on the full Records card. The [scoped Run read](../../src/lib/dashboard/facts.ts#L298-L311) requests the [original revision](../../src/lib/canonical-logs/load-run-requirements.ts#L269-L300) for eligible password sessions. [Match the exact key, day and saved destination](../../src/lib/dashboard/cards/load.ts#L281-L340). The [Dashboard button](../../src/components/dashboard/dashboard-screen.tsx#L191-L235) sends that revision to the [saved Record verifier](../objects/record-requirement.md#when-can-vssyl-explain-the-review-flag). That page checks access and evidence again. Never derive a review decision from the card.
+A manager can ask from a visible saved exception on the full Records card. The [scoped Run read](../../src/lib/dashboard/facts.ts#L307-L318) requests the [original revision](../../src/lib/canonical-logs/load-run-requirements.ts#L269-L300) for eligible password sessions. [Match the exact key, day and saved destination](../../src/lib/dashboard/cards/load.ts#L281-L340). The [Dashboard button](../../src/components/dashboard/dashboard-screen.tsx#L191-L235) sends that revision to the [saved Record verifier](../objects/record-requirement.md#when-can-vssyl-explain-the-review-flag). That page checks access and evidence again. Never derive a review decision from the card.
 
-“Completed” counts closed checks, including exceptions. It says nothing about punctuality. A [flagged row keeps its deadline for sorting](../../src/lib/dashboard/clock-attention.ts#L59-L63) without a late label. A partial read keeps known alerts, omits totals and withholds shortcuts. Check [restricted and incomplete cards](../../src/lib/dashboard/cards/record-flag.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-records.spec.ts#L297-L313).
+“Completed” counts closed checks, including exceptions. It says nothing about punctuality. A [flagged row keeps its deadline for sorting](../../src/lib/dashboard/clock-attention.ts#L59-L63) without a late label. A successful empty read can be quiet.
+
+**What if rooms cannot be checked?** [The Dashboard room reader](../../src/lib/dashboard/facts.ts#L220-L245) treats an unavailable view, a returned error or an error diagnostic as a failed source even with zero rooms. A warning alone does not invalidate the view. The [Records card](../../src/lib/dashboard/cards/load.ts#L281-L340) keeps independently known alerts with a warning and omits totals and explanation shortcuts. Without known alerts the card is unavailable. The summary is unavailable in either case. Other cards sharing the room read use their existing failure handling. This does not change saved review status. Check [returned and thrown failures with and without alerts](../../src/lib/dashboard/cards/record-flag.hermetic.test.ts#L89-L130) and [the signed-in handoff](../../tests/dietary-pilot/timeline-records.spec.ts#L297-L313).
 
 ## If you change this
 
