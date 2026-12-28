@@ -635,7 +635,7 @@ export function EmployeeJobFlow({ view, clock, extras, onRequestRefresh, freshne
               ) : null}
             </div>
             {view.clockUnavailable ? (
-              <p className="employeeJobFlowMeta">The day schedule could not be loaded. Assigned work remains listed below.</p>
+              <p className="employeeJobFlowMeta">The day schedule could not be loaded. Check again after refreshing.</p>
             ) : null}
             {freshnessNote ? <p className="employeeJobFlowMeta">{freshnessNote}</p> : null}
             {clock && selected ? (
@@ -736,7 +736,7 @@ export function EmployeeJobFlow({ view, clock, extras, onRequestRefresh, freshne
                   </div>
                 </div>
               </>
-            ) : (
+            ) : view.clockUnavailable && view.fullShift.length === 0 ? null : (
               <ul className="employeeJobFlowList">
                 {view.fullShift.length === 0 ? (
                   <li>No Operating Rhythm is available for this assignment.</li>

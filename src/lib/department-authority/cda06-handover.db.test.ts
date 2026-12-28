@@ -29,7 +29,7 @@ import {
 import { acceptVendorHead, assignVendorHead } from "@/lib/department-authority/vendor-heads";
 import { listVendorDepartmentPeople } from "@/lib/department-authority/vendor-workforce";
 import { createOrganizationMembership, createOrganizationOnlyUserAccount } from "@/lib/organization-membership";
-import { searchEvidenceRecords } from "@/lib/operational-evidence/log-book";
+import { loadEvidenceRecordDetail, searchEvidenceRecords } from "@/lib/operational-evidence/log-book";
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 import { loadDepartmentDaySchedule } from "@/lib/scheduling/load-department-day-schedule";
 import { listMenus } from "@/lib/menu-db";
@@ -242,6 +242,9 @@ test("a vendor handover hides the previous period and keeps compliance Records",
 
     const fa = session({ uid: `fa-${suffix}`, facilityId: facility.id, role: "FACILITY_ADMINISTRATOR" });
     const manager = session({ uid: managerUser.id, facilityId: facility.id, role: "MANAGER" });
+    const detail = (who: FacilitySession, recordId: string) => loadEvidenceRecordDetail({
+      session: who, facilityId: facility.id, departmentId: department.id, recordId,
+    });
     const evidenceIds = async (who: FacilitySession) => {
       const book = await searchEvidenceRecords(who, {
         facilityId: facility.id,
@@ -252,6 +255,7 @@ test("a vendor handover hides the previous period and keeps compliance Records",
 
     assert.deepEqual(await evidenceIds(fa), [metzEvidence.id]);
     assert.deepEqual(await evidenceIds(manager), [metzEvidence.id]);
+    assert.equal((await detail(manager, metzEvidence.id)).record.id, metzEvidence.id);
     assert.deepEqual(
       (await listVendorDepartmentPeople(prisma, { facilityId: facility.id, departmentId: department.id })).map(
         (person) => person.name,
@@ -432,6 +436,13 @@ test("a vendor handover hides the previous period and keeps compliance Records",
 
     assert.deepEqual((await evidenceIds(fa)).sort(), [metzEvidence.id, sodexoEvidence.id].sort());
     assert.deepEqual(await evidenceIds(manager), [sodexoEvidence.id]);
+    assert.equal((await detail(manager, sodexoEvidence.id)).record.id, sodexoEvidence.id);
+
+    // Re-open the saved ID under the original manager session after the vendor changes.
+    await assert.rejects(detail(manager, metzEvidence.id), /Evidence record not found/);
+    const compliance = await detail(fa, metzEvidence.id);
+    assert.equal(compliance.record.id, metzEvidence.id);
+    assert.equal(compliance.canCorrect, false);
 
     const metzArchive = await listVendorArchive(prisma, metz.id);
     assert.equal(metzArchive.length, 1);
@@ -462,6 +473,11 @@ test("a vendor handover hides the previous period and keeps compliance Records",
     assert.equal((await prisma.menu.findUniqueOrThrow({ where: { id: sodexoMenu.id } })).status, "INACTIVE");
     assert.deepEqual(await menusFor(), ["House menu"]);
     assert.deepEqual((await evidenceIds(manager)).sort(), [houseEvidence.id]);
+    assert.equal((await detail(manager, houseEvidence.id)).record.id, houseEvidence.id);
+    for (const id of [metzEvidence.id, sodexoEvidence.id]) {
+      await assert.rejects(detail(manager, id), /Evidence record not found/);
+      assert.equal((await detail(fa, id)).record.id, id);
+    }
     assert.deepEqual(
       (await evidenceIds(fa)).sort(),
       [metzEvidence.id, sodexoEvidence.id, houseEvidence.id].sort(),
