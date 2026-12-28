@@ -553,3 +553,16 @@ test("a room clock checks disputed IDs across assigned rooms before narrowing th
     assert.equal(rows(states, new Set(["s07"])).length, 1);
   }
 });
+
+test("a failed clock read withholds only the explanation for the same due Record", () => {
+  const value = flow([recordRoom()]);
+  const selected = roomView(value).next;
+  assert.ok(selected);
+  const { explanation, ...action } = selected;
+  assert.match(explanation?.reason ?? "", /Record check is due/);
+  const failed = presentEmployeeRuntimeExperience({
+    flow: value, grain: "space", spaceId: "s07", landingUnitId: "front-park",
+    timezone: "America/New_York", clockUnavailable: true,
+  });
+  assert.deepEqual(failed.next, action);
+});

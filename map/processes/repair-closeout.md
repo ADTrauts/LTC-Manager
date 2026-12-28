@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: a860264525d608bd2d7d1d4f1474195a92e1410d
+revision: d9bd391d597138ab8ae7978feaf2f3de99ddfa14
 ---
 
 # A kitchen cooler repair closes
@@ -14,7 +14,7 @@ In Repairs, open the Work Order and check Closeout. [The detail page](../../src/
 
 The [form](../../src/components/work-orders/work-order-closeout-panel.tsx#L108-L122) uses [the same validation](../../src/lib/asset-operations/work-order-closeout-gate.ts#L73-L108) as its submit button. It evaluates the current work description and Asset choice alongside saved labor and required Records. The [checklist and blocked message](../../src/components/work-orders/work-order-closeout-panel.tsx#L533-L617) follow edits by an assigned technician or supervisor. The technician still has no supervisor explanation. Typing minutes cannot replace a saved entry. A saved zero-minute entry counts. A location-only repair has no Asset review. A pending requirement blocks closeout until satisfied, waived or removed.
 
-The [explanation](../../src/lib/asset-operations/explain-closeout.ts) describes missing categories without copying names or notes. When none are missing the reason disappears. [Submission](../../src/lib/asset-operations/work-order-closeout.ts#L972-L1007) checks authority and facts again. Check [form edits, denials and crossed orders](../../src/lib/asset-operations/explain-closeout.hermetic.test.ts), [saved labor](../../src/lib/asset-operations/work-order-closeout.hermetic.test.ts#L43-L65) and [keyboard use without saving](../../tests/assignment-browser/ci-gate.spec.ts#L163-L222).
+The [explanation](../../src/lib/asset-operations/explain-closeout.ts) describes missing categories without copying names or notes. When none are missing the reason disappears. [Submission](../../src/lib/asset-operations/work-order-closeout.ts#L972-L1007) checks authority and facts again. Check [form edits, denials and crossed orders](../../src/lib/asset-operations/explain-closeout.hermetic.test.ts), [the unchanged form and closeout decision](../../src/lib/asset-operations/explain-closeout.hermetic.test.ts#L65-L77), [saved labor](../../src/lib/asset-operations/work-order-closeout.hermetic.test.ts#L43-L65) and [keyboard use without saving](../../tests/assignment-browser/ci-gate.spec.ts#L163-L222).
 
 **What if the order was canceled?** Only [open orders](../../src/lib/asset-operations/types.ts#L36-L57) offer completion. [The detail page](../../src/app/%28protected%29/repairs/[id]/page.tsx#L759-L814) shows cancellation and preserves history. Completing a different order does not determine its linked Issue’s [status](../../src/lib/asset-operations/types.ts#L87-L106). Monitoring stays open. A canceled, closed or resolved Issue cannot be described as still open. Check [cancellation for both roles, Issue labels and allowed controls](../../tests/assignment-browser/ci-gate.spec.ts#L224-L296).
 

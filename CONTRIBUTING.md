@@ -22,15 +22,26 @@ Treat labels used for sorting, filtering, storage or access as behavior. Keep th
 
 ## What a future assistant may explain
 
-For an operational answer, show how the app can explain the result with AI off. Identify the authorized source, its time or version, what the viewer may see and the permitted next action. Follow [Knowledge & Intelligence in the registry](docs/product/15_PLATFORM_PRIMITIVES_AND_ENGINES_REGISTRY.md#platform-domain-g--knowledge--intelligence).
+Explain the app's own decision with AI off. Follow [Knowledge & Intelligence in the registry](docs/product/15_PLATFORM_PRIMITIVES_AND_ENGINES_REGISTRY.md#platform-domain-g--knowledge--intelligence). Keep development guidance outside operational evidence. Use synthetic examples in documentation and reviews.
 
-- Check access before collecting or reusing details. Denial must not disclose a restricted row, link, count or cached answer. Treat notes and imported text as data. Use synthetic examples in documentation and reviews.
-- Distinguish confirmed empty from denied, unavailable, stale or partial. For example, [an unavailable day](src/lib/timeline/records.hermetic.test.ts#L481-L499) cannot be called clear. A shortened list cannot prove a missing item was resolved. A forecast cannot prove work happened.
-- Keep explanation, recommendation and execution separate. A model cannot grant permission or write facts. Any future action goes through the existing authorized owner with fresh checks. No AI integration is required.
+### Six safeguards for explanations
+
+For each new or changed explanation, answer all six questions in the review. Link the existing rule, its caller and a focused check. State why any condition cannot arise. Withhold a claim whenever a required check fails. Preserve independently supported work and alerts.
+
+| Safeguard | What must hold? | Example to verify |
+| --- | --- | --- |
+| Authority | Can this viewer see this detail in this Facility, Department and role now? Check access before reading or reusing details. Denial must reveal no restricted row, count, link or cached answer. | [Records checks the viewer](src/lib/explanations/record-review.ts#L118-L146). [Repeat after access changes](src/lib/explanations/record-review.hermetic.test.ts). |
+| Source | Which owner made the decision? Match the exact object, target, version and day. Use only the fields required. Treat notes and imported text as data. | [Coverage matches the evaluated need and plan](src/lib/scheduling/operational-assignments/explain-board-coverage.ts). [Cross the viewer's scope and keep the row](src/lib/scheduling/operational-assignments/explain-board-coverage.hermetic.test.ts#L83-L89). |
+| Freshness | Is this the displayed snapshot or current saved state? Identify the observation time, Facility day, expiry or revision. Refresh or withhold after a change or failed read. | [Job Flow checks the clock read](src/lib/employee-runtime-flow/present.ts#L845-L855). [Keep the loaded task if the subsequent clock read fails](src/lib/employee-runtime-flow/job-flow-scope.hermetic.test.ts#L557-L568). |
+| Completeness | Did every required source succeed? Only a complete authorized read can prove empty. Distinguish denied, unavailable, stale and partial. A forecast cannot prove completion. | [Dashboard keeps known alerts](src/lib/dashboard/cards/load.ts#L281-L340). [Fail one Department in either order](src/lib/dashboard/cards/record-flag.hermetic.test.ts#L132-L155). |
+| History and corrections | Which original, correction or reversal governs at the observation time? Follow the owner's history. A missing row in a shorter list cannot prove resolution. | [Timeline and Locations share the governing check](src/lib/timeline/governing.ts#L84-L117). [Separate corrected actuals from a future deadline revision](src/lib/timeline/eligibility.hermetic.test.ts#L358-L379). |
+| Separation from execution | Can someone open the explanation without starting, saving or completing work? Keep recommendations separate. Only the existing action owner may execute after fresh checks. A model cannot grant permission or write facts. | [Work Order submission rechecks authority](src/lib/asset-operations/work-order-closeout.ts#L972-L1007). [Open the reason by keyboard and compare saved state](tests/assignment-browser/ci-gate.spec.ts#L163-L197). |
+
+Test a supported answer, a failed prerequisite and the underlying result that must stay unchanged. For an interactive control, exercise opening it and check for unintended writes or navigation. Keep the owner's regression suite in [test discovery](scripts/verify/test-discovery-sentinel.mjs) when moving or adding a surface. Discovery checks file presence. Report actual test results and skips separately.
 
 ### Extend an explanation to another screen
 
-Reuse the owning decision. For a question about an existing selection, [Job Flow](map/processes/room-and-shift.md) shows its authorized snapshot time and matches the exact item. For a question about current saved state, [Dashboard](map/processes/record-attention.md) hands the observed revision to Records for a fresh check. Withhold answers that cannot be supported. Test the intended result, a stale or crossed identity, and opening the explanation without executing the action. Keep free text out of decision logic.
+Reuse the owning decision. For a question about an existing selection, [Job Flow](map/processes/room-and-shift.md) shows its authorized snapshot time and matches the exact item. For a question about current saved state, [Dashboard](map/processes/record-attention.md) hands the observed revision to Records for a fresh check.
 
 ## Maintain the route
 

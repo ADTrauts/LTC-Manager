@@ -165,3 +165,17 @@ test("only a completed authorized query may explicitly return empty", async () =
     ...reader, read: async () => { throw new Error("private details"); },
   }), { state: "unavailable" });
 });
+
+test("a rejected projection cannot carry facts, a destination or a previous observation", async () => {
+  for (const state of ["denied", "unavailable", "stale", "partial", "empty"] as const) {
+    const result = await readExplanationEvidence({
+      authorize: async () => true,
+      read: async () => [],
+      now: () => now,
+      project: () => ({
+        state, facts: { note: "private" }, source: { href: "/restricted" }, observedAt: row.recordedAt.toISOString(),
+      }),
+    });
+    assert.deepEqual(result, { state });
+  }
+});

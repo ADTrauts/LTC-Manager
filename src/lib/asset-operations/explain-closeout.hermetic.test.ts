@@ -61,3 +61,17 @@ test("only an open order with real responsibility, matching viewer and managemen
   assert.equal(await loadCloseoutSnapshot(session, order, context, async () => { throw Error("denied"); }, read), undefined);
   assert.equal(await loadCloseoutSnapshot(session, order, context, allowed, async () => undefined), undefined);
 });
+
+test("explaining a blocked closeout leaves the form and the gate's decision intact", () => {
+  const input = { workPerformed: "Repair done", laborEntryCount: 0, hasAsset: false,
+    assetConditionReview: null, requirements: [{ status: "PENDING", templateName: "Private label" }] };
+  const gate = validateWorkOrderCloseout(input);
+  const before = structuredClone({ form, snapshot, gate });
+  const answer = explainCloseout(form, snapshot, gate.missing, false);
+  assert.ok(answer);
+  assert.deepEqual(Object.keys(answer).sort(), ["loadedAt", "reasons"]);
+  assert.equal(answer.loadedAt, snapshot.loadedAt);
+  assert.equal(answer.reasons.length, 2);
+  assert.deepEqual({ form, snapshot, gate }, before);
+  assert.deepEqual(gate.missing, ["LABOR", "REQUIRED_RECORD"]);
+});

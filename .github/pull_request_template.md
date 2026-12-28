@@ -12,6 +12,8 @@
 
 <!-- Link the focused check. Give commands, results, skips and remaining uncertainty. Include a negative case for behavior changes or a rendered example for copy. -->
 
+<!-- Explanation changes only. Follow CONTRIBUTING.md#six-safeguards-for-explanations. Cover authority, source, freshness, completeness, correction history and separation from execution. Link a supported case, a withheld answer and proof that opening it leaves the work unchanged. -->
+
 ## Documentation
 
 <!-- Link affected guidance or cards, or explain why they stay unchanged. For route changes, record the fresh reader's path and any wrong turn. -->

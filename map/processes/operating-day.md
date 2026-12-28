@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: 60dbb1469905a0e29b3cf313f146052c444367f9
+revision: d9bd391d597138ab8ae7978feaf2f3de99ddfa14
 ---
 
 # What is running at midnight?
@@ -16,7 +16,7 @@ Trace [alternative hours](calendar-preview.md) separately. For a time-triggered 
 
 From Today’s timeline, expand a Key Point and select a room. The [manager’s Department read](../../src/lib/dashboard/facts.ts#L253-L266) opts in for that Facility day only for a direct password session with MANAGE access to the selected Department. [Match a unique stored expectation](../../src/lib/dashboard/clock-detail.ts#L437-L465) to its governing version, group and room. [The room projection](../../src/lib/dashboard/clock-detail.ts#L164-L241) uses the [Key Point owner’s decision](../../src/lib/timeline/project-key-point.ts#L75-L105). A group total, untracked marker or empty slot cannot explain an individual room.
 
-**When should both screens stay silent?** [Timeline](../../src/lib/dashboard/clock-detail.ts#L327-L340) and [Locations](../../src/lib/runtime-location-state/compose.ts#L741-L751) check the [same governing definition and room](../../src/lib/timeline/governing.ts#L84-L117). A different version, stable key or configured time withholds the reason. A revised deadline needs [its own save time](../../src/lib/explanations/room-status.ts#L23-L45) at or before the observation. A later confirmation cannot supply that time. [Test both screens with the same inputs](../../src/lib/timeline/eligibility.hermetic.test.ts#L330-L356). The alert and the saved history remain independent.
+**When should both screens stay silent?** [Timeline](../../src/lib/dashboard/clock-detail.ts#L327-L340) and [Locations](../../src/lib/runtime-location-state/compose.ts#L741-L751) check the [same governing definition and room](../../src/lib/timeline/governing.ts#L84-L117). A different version, stable key or configured time withholds the reason. A revised deadline needs [its own save time](../../src/lib/explanations/room-status.ts#L23-L45) at or before the observation. A later confirmation cannot supply that time. [A corrected late actual still needs review](../../src/lib/timeline/eligibility.hermetic.test.ts#L358-L379) even if a future revision prevents both screens from explaining it. [Test both screens with the same inputs](../../src/lib/timeline/eligibility.hermetic.test.ts#L330-L356). The alert and the saved history remain independent.
 
 **Which correction wins?** For one room and Key Point on a service day, the [timing read](../../src/lib/operational-cycles/materialize-key-time-day-expectations.ts#L142-L158) keeps the actual ID and the ID it corrects. At the latest saved timestamp, [`currentKeyPointActual`](../../src/lib/operational-cycles/cycle-canonical.ts#L318-L370) follows these links to select the final entry in a correction chain. The [Key Point action](../../src/lib/operational-cycles/key-time-day-actions.ts#L210-L267) and [Dietary timing action](../../src/lib/dietary/record-meal-timing.ts#L165-L196) use the same rule for the next correction. Earlier entries remain in history.
 
