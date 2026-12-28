@@ -79,8 +79,8 @@ Keep these examples in development. A chat correction can prompt investigation. 
 
 | Mistake to recognize | Where to start | What must survive |
 | --- | --- | --- |
-| A later save appears to explain an earlier status | [Key Point timing](map/processes/operating-day.md#why-this-status-on-the-timeline) and [three screens](src/lib/timeline/eligibility.hermetic.test.ts#L330-L361) | A supported answer at the observation and the employee’s action when only the reason is withheld. |
-| A saved link outlives the viewer’s access | [Record review](map/objects/record-requirement.md) and [operator handover](src/lib/department-authority/cda06-handover.db.test.ts#L438-L484) | The authorized compliance reader keeps history without gaining correction rights. |
-| The reader follows a scheduled Record instead of a Key Point | [Operating day](map/processes/operating-day.md) and [Record entry](map/objects/record-entry.md) | A new reader can distinguish both questions before opening source. |
+| A later save appears to explain an earlier status | [`keyPointReason`](src/lib/explanations/room-status.ts#L23-L45), [room caller](src/lib/dashboard/clock-detail.ts#L212-L222) and [three screens](src/lib/timeline/eligibility.hermetic.test.ts#L330-L361) | A supported answer at the observation and the employee’s action when only the reason is withheld. |
+| A saved link outlives the viewer’s access | [`loadEvidenceRecordDetail`](src/lib/operational-evidence/log-book.ts#L136-L187), [saved page reader](src/lib/canonical-logs/load-run-log-record.ts#L105-L145) and [operator handover](src/lib/department-authority/cda06-handover.db.test.ts#L438-L484) | The authorized compliance reader keeps history without gaining correction rights. |
+| The reader follows a scheduled Record instead of a Key Point | [Map routes](map/AGENTS.md#which-change-are-you-considering) and [cold walk](#cold-walk-for-explanation-recertification) | A new reader can distinguish both questions before opening source. |
 
-All three examples come from [the independent explanation review](https://github.com/ADTrauts/LTC-Manager/pull/113). Add a row only if a recurring question cannot find its existing check.
+The [independent explanation review](https://github.com/ADTrauts/LTC-Manager/pull/113) documents these examples. Trace the caller before generalizing from a helper. An expectation ID in a form does not establish the scope of the write. Add a row only if a recurring question cannot find its existing check.
