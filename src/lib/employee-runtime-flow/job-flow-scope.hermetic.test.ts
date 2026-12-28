@@ -537,3 +537,19 @@ test("slow device time cannot extend a snapshot and late or offline mounts immed
     assert.equal(tab.timers.size, 0);
   }
 });
+
+test("a room clock checks disputed IDs across assigned rooms before narrowing the result", () => {
+  const room = state({ spaceId: "s07", name: "2C", operation: "Lunch", nextLabel: null, nextAt: null, overdueStart: true });
+  const other = state({ spaceId: "s08", name: "Pantry", operation: "Lunch", nextLabel: null, nextAt: null, overdueStart: true });
+  const scope = { operationalDateKey: DAY, departmentId: "dietary", selectedSpaceId: "s07" };
+  const both = new Set(["s07", "s08"]);
+  const rows = (states: RuntimeLocationState[], assigned = both) => timingsFromAssignedStates(states, assigned, [], scope);
+  assert.deepEqual(rows([room, other]).map(row => row.spaceId), ["s07"]);
+  assert.deepEqual(rows([room, other], new Set(["s08"])), []);
+  other.milestones.items[0]!.occurrence = structuredClone(room.milestones.items[0]!.occurrence);
+  for (const states of [[room, other], [other, room]]) {
+    assert.equal(roomView(flow(states)).next, null);
+    assert.deepEqual(rows(states), []);
+    assert.equal(rows(states, new Set(["s07"])).length, 1);
+  }
+});

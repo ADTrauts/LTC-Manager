@@ -277,6 +277,16 @@ test("cancellation prevents completion and a completed Work Order keeps the link
       await expect(page.getByTestId("wo-labor-save")).toBeVisible();
       expect(await db.assetIssue.findUniqueOrThrow({ where: { id: issue.id } })).toEqual(issue);
     }
+
+    await context.clearCookies();
+    await loginPassword(page, fx.staffEmail);
+    await page.goto(`/repairs/${canceled.id}`);
+    await expect(page.getByTestId("repair-completion-guidance")).toContainText("cannot be completed");
+    await expect(page.getByTestId("work-order-closeout")).toBeVisible();
+    for (const control of ["wo-complete", "wo-work-performed", "wo-labor-save", "wo-start", "closeout-reason"]) {
+      await expect(page.getByTestId(control)).toHaveCount(0);
+    }
+    expect(await db.repair.findUniqueOrThrow({ where: { id: canceled.id } })).toEqual(canceled);
   } finally {
     await context.close();
     await db.repair.deleteMany({ where: { id: { in: repairIds } } });
