@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-27
-revision: e9ebdea61ba06bb06fddfefea55bd1eb8619f286
+revision: d9bd391d597138ab8ae7978feaf2f3de99ddfa14
 ---
 
 # A vendor shift and a room Coverage gap
@@ -24,4 +24,4 @@ From [Coverage by Unit / Duty](../../src/app/%28protected%29/staffing/assignment
 
 A shift alone cannot fill a need. A draft with one match is provisional. For a confirmed need of two, one matching person leaves a gap of one. A completed Assignment stops counting here, even though its history remains. Reopening it can restore the count. No count proves attendance or service. A full count with an unexplained risk gets no reason.
 
-The page checks Assignment viewing authority before loading names. The explanation additionally requires Assignment management and a [direct Facility password session](../../src/lib/explanations/department-snapshot.ts) at Supervisor or above with membership or leadership and MANAGE access. Withhold the explanation on a mismatched plan or day. No extra read per row. Check [viewer restrictions](../../src/lib/explanations/department-snapshot.hermetic.test.ts#L13-L40), [scope and counts](../../src/lib/scheduling/operational-assignments/explain-board-coverage.hermetic.test.ts) and [a saved Assignment through completion and reopening](../../tests/assignment-browser/ci-gate.spec.ts#L99-L161). Opening a reason leaves the plan and Assignment intact.
+The page checks Assignment viewing authority before loading names. The explanation additionally requires Assignment management and a [direct Facility password session](../../src/lib/explanations/department-snapshot.ts) at Supervisor or above with membership or leadership and MANAGE access. Withhold the explanation on a mismatched plan or day. No extra read per row. Check [viewer restrictions](../../src/lib/explanations/department-snapshot.hermetic.test.ts#L13-L40), [scope and counts](../../src/lib/scheduling/operational-assignments/explain-board-coverage.hermetic.test.ts), [the same row with a mismatched viewer snapshot](../../src/lib/scheduling/operational-assignments/explain-board-coverage.hermetic.test.ts#L83-L89) and [a saved Assignment through completion and reopening](../../tests/assignment-browser/ci-gate.spec.ts#L99-L161). Opening a reason leaves the plan and Assignment intact.
