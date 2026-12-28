@@ -146,6 +146,8 @@ async function loadExistingTimings(
       serviceDate: input.serviceDate,
     },
     select: {
+      id: true,
+      correctsActualId: true,
       cycleId: true,
       spaceId: true,
       actualLocal: true,

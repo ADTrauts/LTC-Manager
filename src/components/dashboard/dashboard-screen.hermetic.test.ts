@@ -4,7 +4,7 @@ import test from "node:test";
 
 import ts from "typescript";
 
-import { loadCallOffs, loadCoverage, loadMaintenance, loadPm } from "@/lib/dashboard/cards/load";
+import { loadCallOffs, loadCoverage, loadMaintenance, loadPm, loadRecords } from "@/lib/dashboard/cards/load";
 import { dashboardHrefForViewer, isDashboardHrefAuthorized } from "@/lib/dashboard/drill-down";
 import type { DashboardFactPack } from "@/lib/dashboard/facts";
 import type { DashboardViewer } from "@/lib/dashboard/viewer/types";
@@ -245,6 +245,41 @@ test("a small preventive maintenance card keeps due soon and the incomplete warn
       });
       assert.equal(card.state, "quiet");
       assert.equal(card.headerHref, canView ? "/preventive-maintenance" : null);
+    }
+  }
+});
+
+test("the small Records card signals known attention without showing partial totals or row details", async () => {
+  const view = loadCardView();
+  const viewer = {
+    role: "MANAGER", facilityId: "f", serviceDate: DAY, departmentAccess: { dietary: "MANAGE" },
+    routeFlags: { canonicalLogsEnabled: true },
+    session: { facilityId: "f", role: "MANAGER", scopeKind: "facility", authKind: "user", authMethod: "PASSWORD" },
+  } as unknown as DashboardViewer;
+  const alert = {
+    departmentId: "dietary", attachmentId: "a", displayName: "Food Temperature", targetLabel: "2C",
+    productState: "COMPLETED_WITH_EXCEPTION", requirementKey: "key", operationalDateKey: DAY,
+    recordId: "saved", viewRecordHref: "/staffing/logs/records/saved", flagRevision: "private revision",
+  };
+  for (const known of [true, false]) {
+    const facts = {
+      departmentIds: ["dietary"],
+      capabilities: async () => new Map([["dietary", { has: new Set(["records.canonical"]) }]]),
+      runtimeLocations: async () => { throw new Error("private diagnostic"); },
+      runLogRequirements: async () => known ? [alert] : [],
+    } as unknown as DashboardFactPack;
+    const result = await view({
+      viewer, facts, faultCardId: null, size: "S",
+      eligible: { card: { id: "records_due", load: loadRecords }, form: "full", accessMode: "MANAGE" },
+    });
+    assert.equal(result.state, known ? "ready" : "unavailable");
+    assert.deepEqual(result.metrics, []);
+    assert.doesNotMatch(JSON.stringify(result), /private|Food Temperature|2C|records\/saved/);
+    if (known) {
+      assert.equal(result.lines.length, 1);
+      assert.match(result.lines[0].title, /need attention.*could not be checked/);
+    } else {
+      assert.deepEqual(result.lines, []);
     }
   }
 });

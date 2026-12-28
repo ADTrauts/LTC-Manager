@@ -15,7 +15,8 @@ import {
 } from "./effective-cycle-spaces";
 import type { OperationalCycleDefinition } from "./types";
 import { cycleAppliesToSpace, cycleAppliesToUnit } from "./resolve-operational-cycle";
-import { decideCompleteKeyTimeAuthority } from "./key-time-day-actions";
+import { recordDietaryMealTiming } from "@/lib/dietary/record-meal-timing";
+import { completeKeyTimeDayExpectation, decideCompleteKeyTimeAuthority } from "./key-time-day-actions";
 
 function cycle(
   partial: Partial<OperationalCycleDefinition> & Pick<OperationalCycleDefinition, "stableKey">,
@@ -39,7 +40,6 @@ function cycle(
     mealType: partial.mealType ?? null,
     locationMode: partial.locationMode ?? "EXPLICIT_UNITS",
     locationInheritFromParent: partial.locationInheritFromParent ?? false,
-    roomTypeKey: partial.roomTypeKey ?? null,
     expectedMilestones: partial.expectedMilestones ?? [],
     status: partial.status ?? "PUBLISHED",
     unitIds: partial.unitIds ?? [],
@@ -301,3 +301,59 @@ test("inherited PERIOD applies via unit child spaces", () => {
     true,
   );
 });
+
+for (const writer of ["Key Point", "Dietary"] as const) {
+  test(`${writer} correction links to the last correction even when its predecessor sorts last`, async () => {
+    const now = new Date("2026-12-14T17:08:00Z");
+    const rows = [
+      { id: "a", correctsActualId: "z", recordedAt: now },
+      { id: "z", correctsActualId: null, recordedAt: now },
+    ];
+    const appended: { correctsActualId: string; correctionReason: string }[] = [];
+    const point = {
+      id: "point", stableKey: "lunch_service_started", version: 1, occurrenceTracking: "REQUIRED", keyPointGrain: "LOCATION",
+    };
+    const slot = {
+      id: "slot", facilityId: "f", departmentId: "d", spaceId: "s", cycleId: point.id, cycleStableKey: point.stableKey,
+      cycleVersion: 1, serviceDate: new Date("2026-12-14T00:00:00Z"), configuredDueLocal: "12:00", adjustedDueLocal: null,
+    };
+    const tx = {
+      $queryRaw: async () => [],
+      facility: { findUnique: async () => ({ timezone: "America/New_York" }) },
+      department: { findFirst: async () => ({ id: "d" }) },
+      departmentOperationalCycle: { findFirst: async () => point },
+      departmentOperationalCycleKeyTimeGroupRoom: { findMany: async () => [{ spaceId: "s" }] },
+      operationalCycleKeyTimeDayExpectation: {
+        findUnique: async () => slot,
+        findFirst: async () => slot,
+        update: async ({ data }: { data: object }) => ({ ...slot, ...data }),
+      },
+      operationalCycleKeyPointActual: {
+        count: async () => rows.length,
+        findMany: async ({ select }: { select: Record<string, boolean> }) =>
+          rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => select[key]))),
+        create: async ({ data }: { data: typeof appended[number] }) => {
+          appended.push(data);
+          return { id: "next" };
+        },
+      },
+    };
+    const reason = "Correct the recorded minute";
+    const result = writer === "Key Point"
+      ? await completeKeyTimeDayExpectation({
+          session: {
+            uid: "manager", role: "MANAGER", scopeKind: "facility", facilityId: "f", authKind: "user",
+            authMethod: "PASSWORD", name: "Test", email: "manager@example.invalid",
+          },
+          expectationId: slot.id, allowCorrection: true, correctionReason: reason, actualDueLocal: "12:08", now,
+        }, tx as never)
+      : await recordDietaryMealTiming({
+          facilityId: "f", unitId: "u", mealType: "LUNCH", eventType: "STARTED", action: "CORRECT", now, reason,
+          actor: { userId: "manager", employeeId: null, role: "MANAGER", authKind: "user" },
+        }, tx as never);
+    assert.equal(result.ok, true);
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0].correctsActualId, "a");
+    assert.equal(appended[0].correctionReason, reason);
+  });
+}

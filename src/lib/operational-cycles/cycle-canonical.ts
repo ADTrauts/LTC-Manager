@@ -316,6 +316,8 @@ export function appendKeyPointActual(input: {
 }
 
 export type KeyPointOccurrenceSource = {
+  id: string;
+  correctsActualId: string | null;
   cycleId: string;
   spaceId: string | null;
   actualLocal: string;

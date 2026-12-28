@@ -14,6 +14,7 @@ import {
   loadFacilityTimezone,
   toServiceDateKey,
 } from "@/lib/operational-time";
+import { currentKeyPointActual } from "@/lib/operational-cycles/cycle-canonical";
 import { localHhMmFromInstant } from "@/lib/operational-cycles/key-time-day-expectation";
 import { hasPlatformCapability } from "@/lib/platform-capability";
 import { prisma as defaultPrisma } from "@/lib/prisma";
@@ -169,11 +170,11 @@ export async function recordDietaryMealTiming(
         cycleStableKey: point.stableKey,
         spaceId,
       },
-      orderBy: { recordedAt: "asc" },
-      select: { id: true },
+      select: { id: true, recordedAt: true, correctsActualId: true },
     });
-    if (input.action === "RECORD" && existing.length > 0) {
-      firstId = firstId ?? existing[existing.length - 1]!.id;
+    const prior = currentKeyPointActual(existing);
+    if (input.action === "RECORD" && prior) {
+      firstId = firstId ?? prior.id;
       continue;
     }
     const created = await client.operationalCycleKeyPointActual.create({
@@ -190,8 +191,7 @@ export async function recordDietaryMealTiming(
         actorUserId: input.actor.userId,
         actorEmployeeId: input.actor.employeeId,
         correctionReason: input.action === "CORRECT" ? input.reason!.trim() : null,
-        correctsActualId:
-          input.action === "CORRECT" ? existing[existing.length - 1]!.id : null,
+        correctsActualId: input.action === "CORRECT" ? prior!.id : null,
       },
       select: { id: true },
     });

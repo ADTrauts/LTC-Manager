@@ -287,7 +287,7 @@ export async function loadRecords(input: CardLoadInput): Promise<CardResult<Dash
     // Keep known alerts. Omit partial totals and all explanation shortcuts.
     result.model.metrics = [];
     result.model.lines.push({
-      id: "records-incomplete", title: "Some Records could not be checked",
+      id: "records-incomplete", title: "Records need attention. Some could not be checked.",
       detail: null, tone: "attention", href: null,
     });
     return result;

@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 
 import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 
+import { completeKeyTimeDayExpectation } from "./key-time-day-actions";
 import { prepareCurrentKeyTimeDayExpectations } from "./materialize-key-time-day-expectations";
 
 const databaseUrl = process.env.OPERATIONAL_CYCLES_TEST_DATABASE_URL;
@@ -33,7 +34,7 @@ test(
     assert.ok(databaseUrl);
     const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
     const tag = suffix();
-    const created: { orgId?: string; facilityId?: string } = {};
+    const created: { orgId?: string; facilityId?: string; userId?: string } = {};
     try {
       const org = await db.organization.create({
         data: { name: `KP prep ${tag}`, organizationType: "LONG_TERM_CARE" },
@@ -133,6 +134,48 @@ test(
       const adjusted = secondPrepare.timings.find((row) => row.spaceId === roomA.id);
       assert.equal(adjusted?.adjustedDueLocal, "07:10");
       assert.equal(adjusted?.configuredDueLocal, "07:05");
+
+      // Two corrections share the original save timestamp. The pointer on the
+      // expectation cannot establish the current actual or its predecessor.
+      const actualScope = {
+        facilityId: facility.id, departmentId: department.id, serviceDate: service1,
+        cycleId: first.id, spaceId: roomA.id,
+      };
+      const original = await db.operationalCycleKeyPointActual.create({
+        data: {
+          ...actualScope, cycleStableKey: first.stableKey, cycleVersion: first.version,
+          recordedAt: now1, actualLocal: "07:15",
+        },
+      });
+      // The completion pointer has a User FK even when the session is supplied directly.
+      const manager = await db.user.create({
+        data: {
+          email: `timing-${tag}@example.invalid`, displayName: "Timing manager",
+          facility: { connect: { id: facility.id } },
+          role: { connectOrCreate: { where: { key: "MANAGER" }, create: { key: "MANAGER", name: "Manager" } } },
+        },
+        select: { id: true, displayName: true, email: true },
+      });
+      created.userId = manager.id;
+      let priorId = original.id;
+      for (const actualDueLocal of ["07:09", "07:12"]) {
+        const result = await completeKeyTimeDayExpectation({
+          session: {
+            scopeKind: "facility", facilityId: facility.id, role: "MANAGER", authKind: "user",
+            authMethod: "PASSWORD", uid: manager.id, name: manager.displayName, email: manager.email,
+          },
+          expectationId: day1Row.expectationId, actualDueLocal, now: now1,
+          allowCorrection: true, correctionReason: "Correct the recorded minute",
+        }, db);
+        assert.equal(result.ok, true);
+        const correction = await db.operationalCycleKeyPointActual.findFirstOrThrow({
+          where: { ...actualScope, actualLocal: actualDueLocal },
+        });
+        assert.equal(correction.actorUserId, manager.id);
+        assert.equal(correction.correctsActualId, priorId);
+        assert.equal(correction.recordedAt.getTime(), now1.getTime());
+        priorId = correction.id;
+      }
 
       await db.departmentOperationalCycle.update({
         where: { id: first.id },
@@ -241,6 +284,11 @@ test(
       const historicalAdjusted = historical.timings.find((row) => row.spaceId === roomA.id);
       assert.equal(historicalAdjusted?.adjustedDueLocal, "07:10");
       assert.equal(historicalAdjusted?.cycleId, first.id);
+      assert.equal(historicalAdjusted?.actualDueLocal, "07:12");
+      assert.equal(historicalAdjusted?.completedByLabel, manager.displayName);
+      assert.equal(historical.timings.find(row => row.spaceId === roomB.id)?.actualDueLocal, null);
+      assert.equal(later.timings.find(row => row.spaceId === roomA.id)?.actualDueLocal, null);
+      assert.equal(await db.operationalCycleKeyPointActual.count({ where: actualScope }), 3);
       assert.equal(
         await db.operationalCycleKeyTimeDayExpectation.count({
           where: { facilityId: facility.id, serviceDate: service1, spaceId: roomC.id },
@@ -255,6 +303,7 @@ test(
       );
     } finally {
       if (created.facilityId) {
+        await db.operationalCycleKeyPointActual.deleteMany({ where: { facilityId: created.facilityId } });
         await db.operationalCycleKeyTimeDayExpectation.deleteMany({
           where: { facilityId: created.facilityId },
         });
@@ -264,6 +313,7 @@ test(
         await db.unitSpace.deleteMany({ where: { facilityId: created.facilityId } });
         await db.unit.deleteMany({ where: { facilityId: created.facilityId } });
         await db.department.deleteMany({ where: { facilityId: created.facilityId } });
+        if (created.userId) await db.user.delete({ where: { id: created.userId } });
         await db.facility.delete({ where: { id: created.facilityId } });
       }
       if (created.orgId) {
