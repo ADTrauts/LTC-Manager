@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Supervisor trial review · Vssyl</title>
+<style>
+:root { --ink:#143733; --text:#46645e; --green:#075c50; --line:#c7d9d1; --warn:#843f08; }
+* { box-sizing:border-box }
+body { margin:0; background:#f1f5f2; color:var(--ink); font:16px/1.5 system-ui,sans-serif }
+main { margin:auto; width:min(1050px,92%); padding:24px 0 50px }
+header,.actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+header { justify-content:space-between; border-bottom:1px solid var(--line); padding-bottom:15px }
+header strong { letter-spacing:-.04em; font-size:24px }
+header span { font-size:14px; color:var(--text) }
+h1,h2,h3 { margin:0; line-height:1.2; letter-spacing:-.03em }
+h1 { margin-top:28px; font-size:clamp(27px,4vw,41px) }
+h2 { margin-top:26px; font-size:24px }
+h3 { font-size:18px }
+p { margin:9px 0 14px; max-width:79ch }
+label { font-weight:650 }
+.inputs, .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+textarea { display:block; resize:vertical; border:1px solid #97b4ab; border-radius:10px; padding:12px; width:100%; margin-top:8px;
+  min-height:130px; background:white; color:var(--ink); font:14px/1.5 ui-monospace,monospace }
+textarea[aria-invalid=true] { border:2px solid var(--warn) }
+button { background:#fff; color:var(--green); font:inherit; font-weight:650; min-height:46px; border:1px solid #90aba3; border-radius:10px; padding:9px 16px; cursor:pointer }
+button:hover { border-color:var(--green) }
+button:focus-visible,textarea:focus-visible,summary:focus-visible { outline:3px solid #ae6000; outline-offset:3px }
+.actions { margin:16px 0 }
+#compare { background:var(--green); color:white }
+#errors,.attention { color:var(--warn); font-weight:650 }
+#errors:empty { display:none }
+article,.metric { border:1px solid var(--line); background:white; padding:18px; border-radius:14px; margin-top:12px; break-inside:avoid }
+article.flag { border-left:5px solid #b25a16 }
+article .pair { margin-top:10px }
+.metric { border-top:4px solid var(--green) }
+small, .meta { display:block; color:var(--text); font-size:14px }
+.meta { margin:5px 0 0 }
+.result { font-size:15px; background:#f1f6f3; border-radius:8px; padding:12px }
+.result strong,.result span { display:block }
+.result strong { margin-bottom:5px }
+summary { cursor:pointer; font-weight:600; color:var(--green) }
+details { margin:12px 0 18px }
+#verdict { margin-top:14px; background:#ddefe6; padding:14px; border-radius:8px }
+#verdict.attention { background:#ffedda }
+#verdict:focus { outline-offset:3px }
+@media(max-width:660px) {
+  .inputs,.pair { grid-template-columns:1fr; gap:8px }
+  textarea { min-height:105px; font-size:16px }
+  article { padding:14px }
+}
+@media print {
+  body { background:white; font-size:10pt }
+  #entry,.actions { display:none }
+  main { width:100%; padding:0 }
+  .pair { grid-template-columns:1fr 1fr }
+  h2 { break-after:avoid }
+  .result,.meta,small { font-size:10pt }
+}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Vssyl</strong><span>Facilitator review &nbsp; / &nbsp; 7A.1 cases &nbsp; / &nbsp; AI off</span></header>
+<h1>How did readers interpret the flags?</h1>
+<section id="entry" aria-label="Enter two trial results">
+  <p>Use the seven invented cases from the supervisor trial. Give set A to one reader and set B to a different reader. Keep the answers private until both finish.</p>
+  <details><summary>Where to find the results</summary>
+    <p>On each results screen, open “View anonymous results for this session.” Copy all nine lines, including the version and headings, before reloading. Each reader should see each case once. If someone already knows the examples, treat their results as practice.</p>
+  </details>
+  <p id="help">Paste only the anonymous results. Leave out names, notes and real Records. This page works offline. Clear it when you finish.</p>
+  <div class="inputs">
+    <label>Set A<textarea id="A" rows="5" autocomplete="off" spellcheck="false" aria-describedby="help errors"></textarea></label>
+    <label>Set B<textarea id="B" rows="5" autocomplete="off" spellcheck="false" aria-describedby="help errors"></textarea></label>
+  </div>
+  <div class="actions">
+    <button id="compare" type="button">Compare results</button>
+    <button id="clear" type="button">Clear both</button>
+    <button id="print" type="button" hidden>Print review</button>
+  </div>
+  <p role="alert" id="errors"></p>
+  <noscript>Open this file locally in a browser with JavaScript enabled.</noscript>
+</section>
+<section aria-label="Case comparison" id="report" hidden></section>
+</main>
+<script>
+"use strict";
+
+// Set B swaps the two wording variants. The fixed answer key belongs to this exercise only.
+const cases = [
+  ["Morning cooler check", "current", "B", "The correction is recorded. No supervisor review is pending."],
+  ["Lunch temperature check", "short", "A", "Review the saved exception. The employee finished the check."],
+  ["Two checks on one cooler", "short", "C", "Do the afternoon check in its own time window."],
+  ["An edit during review", "unchanged", "B", "Verify the current Record again."],
+  ["A tablet is still syncing", "unchanged", "A", "The result is unconfirmed. Check again after sync."],
+  ["A link after sign-out", "unchanged", "C", "Sign in with your own account and check your access."],
+  ["A note about a flagged check", "current", "B", "The note cannot remove the required supervisor review."]
+];
+const heading = "Case | wording | first | final | answer | changes | first sec | total sec";
+const swap = { current:"short", short:"current", unchanged:"unchanged" };
+
+function parseExport(text, set) {
+  if (text.length > 4096) throw Error("Use only the nine lines of anonymous results.");
+  const lines = text.trim().split(/\r?\n/);
+  if (lines[0] !== "Vssyl 7A.1 / set " + set + " / AI off / synthetic")
+    throw Error("Check the set and version. Start with the 7A.1 line for set " + set + ".");
+  if (lines.length !== 9 || lines[1] !== heading)
+    throw Error("Include the headings and all seven cases, in order.");
+  return cases.map(([,assignment,key], i) => {
+    const fields = lines[i + 2].split(" | ");
+    const [number, wording, first, final, answer, count, initial, total] = fields;
+    const fail = () => { throw Error("Check case " + (i + 1) + ". Copy the original results again."); };
+    if (fields.length !== 8 || number !== String(i + 1) || answer !== key ||
+        wording !== (set === "A" ? assignment : swap[assignment])) fail();
+    if (![first, final].every(v => /^[ABC]$/.test(v)) || !/^(0|[1-9]\d*)$/.test(count)) fail();
+    const changes = Number(count);
+    if (!Number.isSafeInteger(changes) || (changes === 0 && first !== final) ||
+        (changes === 1 && first === final)) fail();
+    if (![initial, total].every(v => /^(0|[1-9]\d*)\.\d$/.test(v) &&
+        Number.isSafeInteger(Number(v.replace(".", "")))) || Number(initial) > Number(total)) fail();
+    return { set, wording, first, final, changes, initial, total, correct:first === key, endedCorrect:final === key };
+  });
+}
+
+function pairCases(a, b) {
+  return cases.map(([name, assignment, key, rule], i) => {
+    const rows = assignment === "short" ? [b[i], a[i]] : [a[i], b[i]];
+    return { number:i + 1, name, key, rule, rows, control:assignment === "unchanged" };
+  });
+}
+
+function decision(r) {
+  if (!r.endedCorrect) return r.correct ? "Changed away from correct" : "Final choice incorrect";
+  if (!r.correct) return "Corrected after first choice";
+  return r.changes ? "Returned to correct choice" : "Correct first choice";
+}
+
+const byId = id => document.getElementById(id);
+const inputs = [byId("A"), byId("B")];
+const report = byId("report");
+const errors = byId("errors");
+const printButton = byId("print");
+
+function add(parent, tag, text, className) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+function showDecision(parent, row) {
+  const block = add(parent, "div", "", "result");
+  const label = { current:"Current", short:"Shorter", unchanged:"Unchanged" }[row.wording];
+  add(block, "strong", label + " · Set " + row.set);
+  add(block, "span", decision(row), row.correct && row.endedCorrect && !row.changes ? "" : "attention");
+  add(block, "span", "First " + row.first + " → Final " + row.final + " · Changes " + row.changes);
+  add(block, "small", row.initial + " s to first choice · " + row.total + " s total", "meta");
+}
+
+function showCase(parent, item) {
+  const flag = item.rows.some(r => !r.correct || !r.endedCorrect || r.changes);
+  const article = add(parent, "article", "", flag ? "flag" : "");
+  add(article, "h3", item.number + " · " + item.name);
+  add(article, "p", "Expected " + item.key + " · " + item.rule, "meta");
+  const pair = add(article, "div", "", "pair");
+  item.rows.forEach(row => showDecision(pair, row));
+}
+
+function showReport(items) {
+  const changed = items.filter(item => !item.control);
+  const controls = items.filter(item => item.control);
+  const discuss = items.filter(item => item.rows.some(r => !r.correct || !r.endedCorrect || r.changes));
+  const message = discuss.length ? "Discuss these cases first · " + discuss.map(i => i.number).join(", ") :
+    "All first and final choices matched the key without changes.";
+  const verdict = add(report, "p", message, discuss.length ? "attention" : "");
+  verdict.id = "verdict";
+  verdict.tabIndex = -1;
+  add(report, "h2", "Same case, different wording");
+  add(report, "p", "Look at the first choice before speed. Ask what led to a change of mind. Each wording has just one reader per case. Reader differences can affect the result.");
+  const metrics = add(report, "div", "", "pair");
+  ["Current", "Shorter"].forEach((label, index) => {
+    const rows = changed.map(item => item.rows[index]);
+    const box = add(metrics, "div", "", "metric");
+    add(box, "h3", label + " · " + rows.filter(r => r.correct).length + " of 4 correct first");
+    const finals = rows.filter(r => r.endedCorrect).length;
+    const fixed = rows.filter(r => !r.correct && r.endedCorrect).length;
+    const lost = rows.filter(r => r.correct && !r.endedCorrect).length;
+    add(box, "span", finals + " correct at the end · " + fixed + " corrected · " + lost + " changed away", "meta");
+  });
+  changed.forEach(item => showCase(report, item));
+  add(report, "h2", "Unchanged cases");
+  add(report, "p", "Both readers saw the same message. Check for misunderstandings about access or missing evidence separately. These cases do not count toward either wording score.");
+  controls.forEach(item => showCase(report, item));
+  add(report, "p", "Times are rounded to tenths of a second and pause in hidden tabs. A pair of exports cannot prove the readers were independent or that a model would improve the result.", "meta");
+  report.hidden = false;
+  printButton.hidden = false;
+  verdict.focus();
+}
+
+function invalidate() {
+  report.hidden = printButton.hidden = true;
+  report.replaceChildren();
+  errors.textContent = "";
+  inputs.forEach(input => input.removeAttribute("aria-invalid"));
+}
+
+function clearAll() {
+  inputs.forEach(input => { input.value = ""; });
+  invalidate();
+}
+
+inputs.forEach(input => input.addEventListener("input", invalidate));
+window.addEventListener("pagehide", clearAll);
+byId("clear").onclick = () => { clearAll(); inputs[0].focus(); };
+printButton.onclick = () => window.print();
+byId("compare").onclick = () => {
+  invalidate();
+  const results = [];
+  for (const input of inputs) {
+    try {
+      results.push(parseExport(input.value, input.id));
+    } catch (error) {
+      errors.textContent = "Set " + input.id + " · " + error.message;
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+      return;
+    }
+  }
+  showReport(pairCases(results[0], results[1]));
+};
+</script>
+</body>
+</html>
