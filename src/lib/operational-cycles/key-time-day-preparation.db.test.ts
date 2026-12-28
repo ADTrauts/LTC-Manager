@@ -34,7 +34,7 @@ test(
     assert.ok(databaseUrl);
     const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
     const tag = suffix();
-    const created: { orgId?: string; facilityId?: string } = {};
+    const created: { orgId?: string; facilityId?: string; userId?: string } = {};
     try {
       const org = await db.organization.create({
         data: { name: `KP prep ${tag}`, organizationType: "LONG_TERM_CARE" },
@@ -147,12 +147,22 @@ test(
           recordedAt: now1, actualLocal: "07:15",
         },
       });
+      // The completion pointer has a User FK even when the session is supplied directly.
+      const manager = await db.user.create({
+        data: {
+          email: `timing-${tag}@example.invalid`, displayName: "Timing manager",
+          facility: { connect: { id: facility.id } },
+          role: { connectOrCreate: { where: { key: "MANAGER" }, create: { key: "MANAGER", name: "Manager" } } },
+        },
+        select: { id: true, displayName: true, email: true },
+      });
+      created.userId = manager.id;
       let priorId = original.id;
       for (const actualDueLocal of ["07:09", "07:12"]) {
         const result = await completeKeyTimeDayExpectation({
           session: {
             scopeKind: "facility", facilityId: facility.id, role: "MANAGER", authKind: "user",
-            authMethod: "PASSWORD", uid: `test-${tag}`, name: "Test", email: "manager@example.invalid",
+            authMethod: "PASSWORD", uid: manager.id, name: manager.displayName, email: manager.email,
           },
           expectationId: day1Row.expectationId, actualDueLocal, now: now1,
           allowCorrection: true, correctionReason: "Correct the recorded minute",
@@ -161,6 +171,7 @@ test(
         const correction = await db.operationalCycleKeyPointActual.findFirstOrThrow({
           where: { ...actualScope, actualLocal: actualDueLocal },
         });
+        assert.equal(correction.actorUserId, manager.id);
         assert.equal(correction.correctsActualId, priorId);
         assert.equal(correction.recordedAt.getTime(), now1.getTime());
         priorId = correction.id;
@@ -274,6 +285,7 @@ test(
       assert.equal(historicalAdjusted?.adjustedDueLocal, "07:10");
       assert.equal(historicalAdjusted?.cycleId, first.id);
       assert.equal(historicalAdjusted?.actualDueLocal, "07:12");
+      assert.equal(historicalAdjusted?.completedByLabel, manager.displayName);
       assert.equal(historical.timings.find(row => row.spaceId === roomB.id)?.actualDueLocal, null);
       assert.equal(later.timings.find(row => row.spaceId === roomA.id)?.actualDueLocal, null);
       assert.equal(await db.operationalCycleKeyPointActual.count({ where: actualScope }), 3);
@@ -301,6 +313,7 @@ test(
         await db.unitSpace.deleteMany({ where: { facilityId: created.facilityId } });
         await db.unit.deleteMany({ where: { facilityId: created.facilityId } });
         await db.department.deleteMany({ where: { facilityId: created.facilityId } });
+        if (created.userId) await db.user.delete({ where: { id: created.userId } });
         await db.facility.delete({ where: { id: created.facilityId } });
       }
       if (created.orgId) {
