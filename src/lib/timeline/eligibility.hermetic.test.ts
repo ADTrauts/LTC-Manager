@@ -382,3 +382,41 @@ test("a corrected late actual cannot validate a deadline revision saved after ob
     }), undefined);
   }
 });
+
+// Both rooms share a published time. A later change to one must not move the
+// other room or supply evidence for it, regardless of database row order.
+for (const [label, delta] of [["at observation", 0], ["after observation", 1]] as const) {
+  test(`one room's Lunch revision saved ${label} leaves its neighbor's reason intact`, async () => {
+    const { model } = await readCase([{ ...second, label: "Lunch" }]);
+    const neighbor = { ...place, spaceId: "neighbor", name: "Other servery" };
+    const cycles = model.cycles.map(cycle => ({
+      ...cycle,
+      keyTimeGroups: cycle.keyTimeGroups?.map(group => ({ ...group, spaceIds: [spaceId, neighbor.spaceId] })),
+    }));
+    const base = model.timings[0];
+    const changed = {
+      ...base, adjustedDueLocal: "12:45", expectedToday: "12:45",
+      adjustedAt: new Date(now.getTime() + delta),
+    };
+    const unchanged = { ...base, expectationId: "other", spaceId: neighbor.spaceId, spaceName: neighbor.name };
+    for (const timings of [[changed, unchanged], [unchanged, changed]]) {
+      const input = {
+        ...model, cycles, timings, departmentId, facilityTimezone: timezone,
+        locationNames: [place, neighbor], explainOnDay: operationalDateKey,
+      };
+      const snapshot = structuredClone(input);
+      const detail = projectDashboardClockDetail(input);
+      const rooms = detail?.periods.flatMap(period => period.groups.flatMap(group => group.rooms));
+      assert.equal(rooms?.length, 2);
+      const target = rooms?.find(room => room.spaceId === spaceId);
+      const other = rooms?.find(room => room.spaceId === neighbor.spaceId);
+      assert.equal(target?.expectationId, changed.expectationId);
+      assert.equal(other?.expectationId, unchanged.expectationId);
+      if (delta === 0) assert.match(target?.explanation?.reasons[0] ?? "", /12:30 PM to 12:45 PM/);
+      else assert.equal(target?.explanation, undefined);
+      assert.equal(other?.revisedLabel, null);
+      assert.match(other?.explanation?.reasons[0] ?? "", /scheduled for 12:30 PM/);
+      assert.deepEqual(input, snapshot);
+    }
+  });
+}
