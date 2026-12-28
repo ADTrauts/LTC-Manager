@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-28
-revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
+revision: cc238ef5845265c55c6b8a6298120109c9b91425
 ---
 
 # Record requirement and saved evidence
@@ -37,7 +37,11 @@ Check [the panel](../../src/components/records/record-flag.hermetic.test.tsx), [
 
 Run the [synthetic pilot](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx) with `node --import tsx --test src/lib/explanations/record-flag-pilot.hermetic.test.tsx`. Follow a saved morning check through the Records resolver, Timeline presentation and flag panel. The afternoon slot stays independent. Stale or unsynchronized data withholds the answer. Changed access removes it. Notes cannot change the result or invoke a model. The browser test also reopens a previously authorized URL as the employee and after sign-out.
 
-For a supervisor trial, show the same invented cases without the answer key. Ask what is finished, what is still due and what they would do next. Record the case version, first choice, corrections and elapsed time without names or notes. Investigate any incorrect fact or unauthorized detail before comparing wording. The current baseline uses no model. Test model failures and altered facts separately if a wording option is ever added.
+**Could a shorter explanation change what needs review?** Only [the offline pilot](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx#L178-L212) compares wording. The signed-in [panel](../../src/components/records/record-flag.tsx) still shows the plain answer. The test supplies no Record to the simulated chooser. It accepts only the exact label for the verified state. The test owns both shorter messages. A choice cannot supply facts, a link, free text or an action.
+
+After a choice, rejection or wrong reply, call [the Record reader](../../src/lib/explanations/record-flag.ts) again. Use only the latest authorized result, including its source and time. A changed revision requires a fresh check. Denial removes the answer. Even with the same revision, [a second original](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx#L296-L318) makes the slot ambiguous. Withhold both versions. [Access loss and failed reads](../../src/lib/explanations/record-flag-pilot.hermetic.test.tsx#L248-L294) must work even when the reply is malformed.
+
+For a supervisor trial, use invented cases without an answer key. Show each case once per reader. Swap wording assignments for another reader. Keep unverified and signed-out cases identical and score them separately. Record the case version, first choice, corrections and elapsed time without names or notes. Investigate any incorrect fact or unauthorized detail. Automated checks alone cannot establish comprehension, speed or the value of a model. No provider is connected to this comparison.
 
 ## If you change this
 
