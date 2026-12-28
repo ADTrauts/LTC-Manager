@@ -1,7 +1,7 @@
 ---
 status: verified
 verified_on: 2026-12-28
-revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
+revision: f1c241728e4893ac27546d80c6ff8638125f3c85
 ---
 
 # What is running at midnight?
@@ -27,3 +27,5 @@ For a noon deadline, correcting 12:05 PM to 11:59 AM removes late review on Time
 The [room sheet](../../src/components/dashboard/clock-pair/clock-detail.tsx#L839-L867) can show [fixed wording](../../src/lib/explanations/room-status.ts) at that snapshot. A revised time can still be ahead. The due minute is still within the confirmation window. An overdue confirmation does not prove service failed. A late actual closes execution and keeps review. Recording later is different from doing the work late.
 
 Check [clock cases](../../src/lib/dashboard/clock-detail.hermetic.test.ts#L488-L532), [scope](../../src/lib/dashboard/facts.hermetic.test.ts) and [the signed-in handoff](../../tests/dietary-pilot/timeline-lunch.spec.ts#L318-L380). Opening the reason leaves the confirmation, time and review decision unchanged. Follow [room risk](room-and-shift.md) for the separate Locations badge.
+
+**Does one adjustment change another room or day?** [The adjustment](../../src/lib/operational-cycles/key-time-day-actions.ts#L52-L114) targets one saved expectation. [Reload](../../src/lib/operational-cycles/materialize-key-time-day-expectations.ts#L112-L158) uses the Facility, Department and service day. [Timeline](../../src/lib/dashboard/clock-detail.ts#L442-L465) matches the room. Check [two rooms and two days on the same published version](../../src/lib/operational-cycles/key-time-day-preparation.db.test.ts#L305-L371) and [both room orders at the observation boundary](../../src/lib/timeline/eligibility.hermetic.test.ts#L386-L422). The published time and the other room’s supported reason stay intact.
