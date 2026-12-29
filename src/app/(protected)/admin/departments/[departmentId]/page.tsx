@@ -38,6 +38,7 @@ import { DepartmentViewNotice } from "@/components/department-view-notice";
 import { hasAtLeastRole } from "@/lib/access";
 import { getSession } from "@/lib/auth";
 import { mayEnterCalendarPreview } from "@/lib/calendar-preview/authority";
+import { showManagerCalendarLink } from "@/lib/calendar-preview/manager-calendar-access";
 import {
   loadPlantStarterInstalledKeys,
   loadPlantStarterState,
@@ -301,13 +302,24 @@ export default async function DepartmentBuilderPage({
         {tab === "overview" ? (
           <div className="space-y-4">
             {await mayEnterCalendarPreview(session, view.department.id) ? (
-              <Link
-                href={`/build/departments/${view.department.id}/calendar-preview`}
-                prefetch={false}
-                className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 px-3 text-sm font-medium hover:bg-zinc-50"
-              >
-                Calendar preview
-              </Link>
+              <>
+                {showManagerCalendarLink(true) ? (
+                  <Link
+                    href={`/build/departments/${view.department.id}/calendar`}
+                    prefetch={false}
+                    className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 px-3 text-sm font-medium hover:bg-zinc-50"
+                  >
+                    Calendar
+                  </Link>
+                ) : null}
+                <Link
+                  href={`/build/departments/${view.department.id}/calendar-preview`}
+                  prefetch={false}
+                  className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 px-3 text-sm font-medium hover:bg-zinc-50"
+                >
+                  Calendar preview
+                </Link>
+              </>
             ) : null}
             <RecordEnginePanel
               session={session}
