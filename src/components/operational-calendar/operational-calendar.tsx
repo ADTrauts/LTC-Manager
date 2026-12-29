@@ -254,7 +254,12 @@ function SelectedDate({snapshot,selection,managerView}:{snapshot:Snapshot;select
     </>}
     {!ready&&listed&&<Agenda day={listed} location={location} open={open} eventsOnly/>}
     {obs&&<Modal title={obs} close={close}><p className="oc-copy">Facility observance · {label(selection.date)}. This observance alone does not change service hours.</p></Modal>}
-    {entry&&listed&&<Modal key={entry.id} title={entry.title} close={close}><EntryDetails day={listed} row={entry} open={open}/></Modal>}
+    {entry&&listed&&<Modal key={entry.id} title={entry.title} close={close}>
+      <EntryDetails day={listed} row={entry} open={open}/>
+      {managerView && ready?.coverage === "unavailable" &&
+        (entry.kind === "period" || entry.kind === "breakfast" || entry.kind === "lunch" || entry.kind === "dinner") &&
+        <p className="oc-warning" style={{ marginTop: 10 }}><AlertCircle/>Coverage unavailable. Staffing counts could not be verified.</p>}
+    </Modal>}
     {detail?.kind==="plan"&&plan&&ready&&<Modal title={plan.title+" · "+planLabel(plan)} close={close}>
       <Comparison day={ready} plan={plan}/>
       {ready.coverage!=="available"&&<p className="oc-warning">Coverage unavailable</p>}
