@@ -499,6 +499,32 @@ describe("manager Calendar page helper", () => {
 });
 
 describe("manager Calendar location and time boundaries", () => {
+  it("names a sole Unit once but keeps its staffing distinct from a child Space", async () => {
+    for (const withChild of [false, true]) {
+      for (const place of [undefined, "UNIT:meals"]) {
+        const rows = ordinaryRows();
+        Object.assign(rows[2]!, { locations: [{ unitId: "meals", spaceId: null }] });
+        const coverage = defaultCoverage();
+        coverage[0]!.items[3] = item("meal", "MEAL", 2, null, "meals", ["resident"], "Meal service");
+        const { store, tx } = createStore({ decisions: [], rows, coverage });
+        const unit = store.units.find(u => u.id === "meals")!;
+        unit.name = "Resident meals";
+        const room = store.spaces.find(s => s.unitId === unit.id)!;
+        // The Unit and Space may even share a name and raw id. Their kinds still differ.
+        if (withChild) Object.assign(room, { id: unit.id, name: unit.name });
+        else store.spaces.splice(store.spaces.indexOf(room), 1);
+        Object.assign(tx, { $executeRaw: async () => 0 });
+        const result = await loadManagerCalendar(session(), DEPARTMENT, { date: KEY, place }, dbFor(tx), BEFORE_MIDNIGHT);
+        assert.equal(result.status, "display");
+        const day = result.snapshot.days[KEY];
+        assert.equal(day?.status, "ready");
+        const lunch = day.rows.find(row => row.title === "Resident lunch");
+        assert.equal(lunch?.place, "Resident meals");
+        assert.equal(lunch.staffing, withChild ? "Resident meals · 2 Meal services required" : "2 Meal services required");
+      }
+    }
+  });
+
   it("restores ordinary Unit hours at the counter and withdrawn café without sharing their needs", async () => {
     for (const place of ["SPACE:counter", "SPACE:cafe"]) {
       const decisions = place === "SPACE:counter" ? [] : [decision(), decision("WITHDRAW", 2)];

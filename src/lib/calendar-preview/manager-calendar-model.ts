@@ -212,8 +212,10 @@ export function projectManagerDay(input: {
       return { id: placeKey(room), label: room.label, hours, ...(staffing ? { staffing } : {}) };
     }) : undefined;
     const staffing = exact.map(n => {
-      const label = target(n)!.label;
-      return locations.length > 1 || n.unitId && !n.spaceId ? `${label} · ${staffingLabel(n)}` : staffingLabel(n);
+      const location = target(n)!;
+      // A single visible Space can still have a separate Unit-wide requirement.
+      const alreadyNamed = locations.length === 1 && placeKey(locations[0]!) === placeKey(location);
+      return alreadyNamed ? staffingLabel(n) : `${location.label} · ${staffingLabel(n)}`;
     }).join(" · ");
     const state = cycle.calendarApproval
       ? cycle.calendarApproval.reviewRequired || input.reviewRequired ? "review" : "approved"
