@@ -108,6 +108,7 @@ export function presentHistoryTable(
   days: LogExpectationHistoryDay[],
   options: {
     lineageKey?: string;
+    visibleRecordIds?: ReadonlySet<string>;
     waiversUnavailable?: boolean;
     uncertainDates?: ReadonlySet<string>;
   } = {},
@@ -161,7 +162,10 @@ export function presentHistoryTable(
       operationalDateKey: day.operationalDateKey,
       dateLabel: shortHistoryDateLabel(day.operationalDateKey),
       cells: columns.map((col, index) => {
-        const slot = byDay.get(day.operationalDateKey)?.get(keys[index]!);
+        const source = byDay.get(day.operationalDateKey)?.get(keys[index]!);
+        const slot = source?.recordId && options.visibleRecordIds && !options.visibleRecordIds.has(source.recordId)
+          ? { ...source, recordId: null, valueSummary: null }
+          : source;
         const unknown = options.uncertainDates?.has(day.operationalDateKey)
           ? "Schedule unavailable"
           : options.waiversUnavailable && slot?.state === "NOT_COMPLETE" ? "Waiver status unavailable" : null;
@@ -207,7 +211,7 @@ export function presentHistoryTable(
       }),
     })),
     unscheduled: [...days].reverse().flatMap((day) =>
-      day.unscheduledRecords.map((rec) => {
+      day.unscheduledRecords.filter(rec => !options.visibleRecordIds || options.visibleRecordIds.has(rec.id)).map((rec) => {
         const kind = rec.followsRecordId ? "Recheck" :
           rec.scheduleKind === "AD_HOC" || (!rec.scheduleKind && timingMode === "AD_HOC") ? "As needed" : "Recorded";
         const result = rec.status === "NEEDS_REVIEW" ? "Needs review" :

@@ -2,6 +2,10 @@ import { attentionFromRecords } from "@/lib/dashboard/attention-mappers/records"
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { FacilitySession } from "@/lib/auth";
+import { scopeRunRecordLinks } from "./load-run-requirements";
+import { presentHistoryTable } from "./history-presentation";
+
 import {
   deriveWindowProductState,
   mapEvidenceStateToProductState,
@@ -365,4 +369,72 @@ test("closed exceptions stay visible on Dashboard while only pending reviews ent
   assert.deepEqual(attentionFromRecords({
     engine: "CANONICAL", departmentId: "d1", states: [], requirements,
   }).map((r) => r.severity), ["watch", "watch"]);
+});
+
+test("completed Run checks stay closed when the saved entry belongs to someone else", async () => {
+  const make = (id: string) => ({
+    departmentId: "d", recordId: id, productState: "COMPLETED", flagRevision: "revision",
+    viewRecordHref: `/staffing/logs/records/${id}`, primaryActionLabel: "View record", openHref: null,
+  }) as RunLogRequirementView;
+  const calls: string[] = [];
+  const client = {
+    facility: { findUnique: async () => ({ organizationId: "org", timezone: "UTC" }) },
+    departmentOperatorRelationship: { findMany: async () => [] },
+    operationalEvidenceRecord: { findMany: async ({ where }: { where: unknown }) => {
+      const clause = JSON.stringify(where);
+      calls.push(clause);
+      assert.match(clause, /"facilityId":"f"/);
+      assert.match(clause, /"departmentId":"d"/);
+      return clause.includes('"recordedByEmployeeId":"me"') ? [{ id: "mine" }] : [{ id: "mine" }, { id: "other" }];
+    } },
+  } as never;
+  const at = new Date("2026-12-30T15:00:00Z");
+  const staff = { authKind: "employee", uid: "me", role: "STAFF", facilityId: "f" } as FacilitySession;
+  const manager = { ...staff, role: "MANAGER" } as FacilitySession;
+  const permission = async (session: FacilitySession) => ({ canViewOwn: true, canViewLogBook: session.role === "MANAGER" });
+  const own = make("mine"), hidden = make("other");
+  await scopeRunRecordLinks([own, hidden], { client, facilityId: "f", session: staff }, at, [], permission);
+  assert.equal(calls.length, 1);
+  assert.equal(own.viewRecordHref, "/staffing/logs/records/mine");
+  assert.equal(hidden.productState, "COMPLETED");
+  assert.equal(hidden.openHref, null);
+  assert.equal(hidden.recordId, null);
+  assert.equal(hidden.viewRecordHref, null);
+  assert.equal(hidden.primaryActionLabel, null);
+  assert.equal(hidden.flagRevision, undefined);
+  const visible = make("other");
+  await scopeRunRecordLinks([visible], { client, facilityId: "f", session: manager }, at, [], permission);
+  assert.equal(visible.viewRecordHref, "/staffing/logs/records/other");
+  await scopeRunRecordLinks([visible], { client, facilityId: "f", session: manager }, at, [],
+    async () => ({ canViewOwn: false, canViewLogBook: false }));
+  assert.equal(visible.recordId, null);
+  assert.equal(calls.length, 2);
+});
+
+test("history preserves a colleague's completion without leaking answers or recheck links", () => {
+  const slot = {
+    requirementKey: "scheduled", slotLabel: "Morning", state: "COMPLETE", stateLabel: "Complete",
+    recordId: "someone-else", valueSummary: { display: "81 ppm" },
+  };
+  const original = {
+    operationalDateKey: "2026-12-29", expected: true, slots: [slot],
+    unscheduledRecords: [
+      { id: "other-event", valueNumber: 2 },
+      { id: "other-follow", followsRecordId: "someone-else", valueNumber: 3 },
+      { id: "own-event", valueNumber: 4 },
+    ],
+  };
+  const days = [original] as unknown as Parameters<typeof presentHistoryTable>[2];
+  const table = presentHistoryTable("Check", "DAILY_WINDOWS", days, { visibleRecordIds: new Set(["own-event"]) });
+  const hidden = table.days[0].cells[0];
+  assert.equal(hidden.state, "COMPLETE");
+  assert.equal(hidden.recordId, null);
+  assert.equal(hidden.displayValue, null);
+  assert.doesNotMatch(hidden.accessibleLabel, /81|ppm/);
+  assert.deepEqual(table.unscheduled.map(r => r.recordId), ["own-event"]);
+  const manager = presentHistoryTable("Check", "DAILY_WINDOWS", days,
+    { visibleRecordIds: new Set(["someone-else", "other-event", "other-follow", "own-event"]) });
+  assert.equal(manager.days[0].cells[0].displayValue, "81 ppm");
+  assert.equal(manager.days[0].cells[0].recordId, "someone-else");
+  assert.equal(manager.unscheduled.length, 3);
 });

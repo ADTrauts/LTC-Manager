@@ -52,7 +52,7 @@ export default async function OpenCanonicalLogPage({
     view.productState === "COMPLETED" ||
     view.productState === "COMPLETED_WITH_EXCEPTION"
   ) {
-    if (view.recordId) redirect(`/staffing/logs/records/${view.recordId}`);
+    if (view.viewRecordHref) redirect(view.viewRecordHref);
     redirect("/staffing/logs");
   }
 

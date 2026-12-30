@@ -23,3 +23,5 @@ Pending verification on the integrated Records revision. The last verified revis
 **Records UI.** Use the [history grid](../../src/components/canonical-logs/run-target-logs-section.tsx) to distinguish unscheduled days and unavailable expectations from missed checks. Follow a saved record into Log Book or inspect [day and range answers](../../src/app/%28protected%29/reports/audit-records-panel.tsx). Count the parent check once even when a recheck is linked.
 
 **Integration checks.** The [audit projection](../../src/lib/audit/audit-records.ts) keeps recheck answers, row order and saved units together. The [report](../../src/lib/compliance-report/compose-compliance-report.ts) preserves repeated response keys. Check the original and follow-up in CSV, workbook and PDF without adding another expected slot.
+
+**Applying dates.** A room, equipment or scheduled form outside the current options stays selected until explicitly cleared. The [historical filter tests](../../src/lib/operational-review/review-date-form.hermetic.test.ts) check each named select and its selected option.

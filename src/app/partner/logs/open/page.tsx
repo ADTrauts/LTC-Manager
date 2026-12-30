@@ -31,7 +31,7 @@ export default async function PartnerOpenLogPage({ searchParams }: { searchParam
   );
   if (!view || view.departmentId !== context.activeDepartmentId) notFound();
   if (view.productState === "COMPLETED" || view.productState === "COMPLETED_WITH_EXCEPTION") {
-    if (view.recordId) redirect(`/partner/logs/records/${view.recordId}`);
+    if (view.viewRecordHref) redirect(view.viewRecordHref);
     redirect("/partner/logs");
   }
   if (view.productState === "NEEDS_SETUP") {

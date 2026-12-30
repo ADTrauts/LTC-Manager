@@ -29,6 +29,7 @@ import {
   projectLogExpectationHistory,
 } from "./expectation-history";
 import { presentHistoryTable, type TargetRunLogHistoryTable } from "./history-presentation";
+import { scopeRunRecordLinks, type RunRecordAuthority } from "./load-run-requirements";
 import { loadPublishedCyclesForLogsDateRange } from "./load-published-cycles-for-logs";
 import { groupLogicalLogAttachments } from "./logical-attachment";
 import { dedupeLocationLogRequirements } from "./log-operational-type-applicability";
@@ -238,7 +239,7 @@ export async function loadTargetRunLogs(input: {
   target: RunTargetRef;
   historyDays?: number;
   now?: Date;
-}): Promise<TargetRunLogsView | null> {
+}, authority?: RunRecordAuthority): Promise<TargetRunLogsView | null> {
   if (!isCanonicalLogsEnabled()) return null;
   if (input.session.facilityId !== input.facilityId || !hasAtLeastRole(input.session.role, "STAFF")) return null;
   const visibility = await loadDepartmentVisibility(input.client, input.session, input.facilityId);
@@ -329,6 +330,7 @@ export async function loadTargetRunLogs(input: {
     orderBy: [{ occurredAt: "desc" }, { recordedAt: "desc" }, { id: "desc" }],
     select: {
       id: true,
+      departmentId: true,
       logAttachmentId: true,
       followsRecordId: true,
       scheduleKind: true,
@@ -474,6 +476,8 @@ export async function loadTargetRunLogs(input: {
     );
   }
 
+  const visibleRecordIds = await scopeRunRecordLinks(requirements, input, now, evidence, authority);
+
   const history: TargetRunLogHistoryTable[] = [];
   for (const scope of scopes) {
     const departmentWaivers = waivers?.filter((row) => row.departmentId === scope.departmentId).map((row) => ({
@@ -505,6 +509,7 @@ export async function loadTargetRunLogs(input: {
         current.localDisplayLabel?.trim() || current.catalogDefinition.name, current.timingMode, days,
         {
           lineageKey: JSON.stringify([scope.departmentId, group.lineageKey]),
+          visibleRecordIds,
           waiversUnavailable: waivers == null,
           uncertainDates,
         },

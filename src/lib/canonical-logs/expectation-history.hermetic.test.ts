@@ -659,8 +659,9 @@ test("target loader batches only past waiver status and preserves a known result
     asset: { findFirst: async () => ({ id: "cooler-1", name: "Cooler", unit: { id: "u", name: "Unit" } }) },
     departmentOperationalCycle: { findMany: async () => [] },
     logAttachment: { findMany: async () => [{ ...attachment, createdAt: new Date("2026-09-01T18:00Z"), updatedAt }] },
-    operationalEvidenceRecord: { findMany: async () => [{
-      ...record, logAttachmentId: attachment.id, operationalDate: new Date(record.operationalDateKey),
+    operationalEvidenceRecord: { findMany: async ({ where }: { where: { id?: unknown; recordedByEmployeeId?: string } }) =>
+      where.id ? (where.recordedByEmployeeId === "author" ? [{ id: record.id }] : []) : [{
+      ...record, departmentId: attachment.departmentId, logAttachmentId: attachment.id, operationalDate: new Date(record.operationalDateKey),
       values: [{ valueNumber: 46, fieldKey: "cooler_temperature" }],
     }] },
     operationalRecordWaiver: { findMany: async (query: typeof waiverQuery) => {
@@ -673,11 +674,12 @@ test("target loader batches only past waiver status and preserves a known result
     } },
   };
   const request = {
-    client, session: { role: "STAFF", facilityId: "f1" }, facilityId: "f1",
+    client, session: { uid: "author", authKind: "employee", role: "STAFF", facilityId: "f1" }, facilityId: "f1",
     target: { kind: "ASSET", id: "cooler-1" }, now: options.now, historyDays: 3,
   } as unknown as Parameters<typeof loadTargetRunLogs>[0];
   assert.equal(await loadTargetRunLogs({ ...request, facilityId: "f2" }), null);
-  const view = await loadTargetRunLogs(request);
+  const ownOnly = async () => ({ canViewOwn: true, canViewLogBook: false });
+  const view = await loadTargetRunLogs(request, ownOnly);
   assert.equal(waiverQuery?.where.facilityId, "f1");
   const clause = waiverQuery!.where.OR[0]!;
   assert.equal(clause.departmentId, "d1");
@@ -686,11 +688,16 @@ test("target loader batches only past waiver status and preserves a known result
   assert.deepEqual(Object.keys(waiverQuery!.select).sort(), ["departmentId", "logAttachmentId", "operationalDate", "requirementKey"]);
   assert.equal(view?.history[0]!.days[2]!.cells[1]!.state, "WAIVED");
   outage = true;
-  const partial = await loadTargetRunLogs(request);
+  const partial = await loadTargetRunLogs(request, ownOnly);
   assert.deepEqual(partial?.history[0]!.days[2]!.cells.map((c) => c.state), ["COMPLETE_WITH_CORRECTIVE_ACTION", "UNAVAILABLE"]);
   assert.deepEqual(partial?.requirements, view?.requirements);
   updatedAt = new Date("2026-09-14T17:00Z");
-  const uncertain = await loadTargetRunLogs(request);
+  const uncertain = await loadTargetRunLogs(request, ownOnly);
   assert.equal(uncertain?.history[0]!.days[2]!.cells[0]!.stateLabel, "Schedule unavailable");
   assert.equal(uncertain?.history[0]!.unscheduled[0]!.recordId, record.id);
+  const coworker = await loadTargetRunLogs({
+    ...request, session: { ...request.session, uid: "coworker" },
+  }, ownOnly);
+  assert.equal(coworker?.history[0]!.days[2]!.cells[0]!.stateLabel, "Schedule unavailable");
+  assert.deepEqual(coworker?.history[0]!.unscheduled, []);
 });
