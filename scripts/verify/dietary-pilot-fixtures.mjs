@@ -336,6 +336,25 @@ async function main() {
       departmentId: dietary.id,
       actorUserId: gm.id,
     });
+    // Dedicated to the Records tablet journey. Keep the offline room's checks independent.
+    const { createLogAttachment } = await tsImport(
+      "../../src/lib/canonical-logs/attachment-service.ts", import.meta.url,
+    );
+    const machine = await db.asset.create({
+      data: {
+        unitId: room.unitId, spaceId: room.id, departmentId: dietary.id,
+        assetCode: "PILOT-RECORDS-PPM", name: "Pilot chemical dishwasher", equipmentType: "CHEMICAL_DISHWASHER",
+      },
+    });
+    const chemical = await db.catalogLogDefinition.findFirstOrThrow({
+      where: { stableKey: "low_temp_chemical_dishwasher_log", status: "PUBLISHED", ownerKind: "VSSYL" },
+      orderBy: { version: "desc" },
+    });
+    const reading = await createLogAttachment(db, {
+      facilityId: facility.id, departmentId: dietary.id, catalogDefinitionId: chemical.id,
+      target: { kind: "ASSET", assetId: machine.id }, timingMode: "AD_HOC", allowAdHoc: true,
+      localDisplayLabel: "Sanitizer concentration (ppm)", effectiveFromKey: serviceDateKey,
+    });
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
@@ -351,6 +370,7 @@ async function main() {
           serveryUnitId: primaryServery.id,
           serveryUnitName: primaryServery.name,
           assignmentRoom: room,
+          readingAttachmentId: reading.id,
           serveryCount: serverys.length,
           supervisorEmail: supervisor.email,
           gmEmail: gm.email,
