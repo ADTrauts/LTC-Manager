@@ -278,6 +278,7 @@ export function managerSnapshot(input: {
   scope: PreviewAccess;
   selected: ScopePlace | null;
   day: CalendarDay;
+  summaries?: Snapshot["summaries"];
 }): Snapshot {
   return {
     revision: input.revision,
@@ -287,6 +288,7 @@ export function managerSnapshot(input: {
     places: managerPlaces(input.scope.places),
     placeId: input.selected ? placeKey(input.selected) : null,
     days: { [input.scope.serviceDate]: input.day },
+    ...(input.summaries && Object.keys(input.summaries).length ? { summaries: input.summaries } : {}),
     timesLabel: "Service times",
   };
 }

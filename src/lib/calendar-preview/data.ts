@@ -116,6 +116,172 @@ export async function loadAuthorizedCalendarRhythm(db: Prisma.TransactionClient,
   return rows.map(mapCycleRow);
 }
 
+function dateHasOperatorBoundary(scope: PreviewAccess, day: Date): boolean {
+  return (
+    scope.operatingModel === "CONTRACTED" ||
+    scope.operatorPeriods.some(
+      (period) => period.organizationId !== scope.facilityOrganizationId && period.effectiveFrom <= day,
+    )
+  );
+}
+
+type CycleMetadata = {
+  id: string;
+  stableKey: string;
+  version: number;
+  operatorPeriodId: string | null;
+  createdAt: Date;
+  publishedAt: Date | null;
+  status: string;
+  effectiveFrom: Date;
+  effectiveTo: Date | null;
+};
+
+function lineageEligibleIds(
+  metadata: CycleMetadata[],
+  scope: PreviewAccess,
+  day: Date,
+): string[] {
+  const eligibleIds: string[] = [];
+  for (const lineage of byStableKey(metadata)) {
+    for (const row of lineage) {
+      if (row.status === "DRAFT" || row.effectiveFrom > day || (row.effectiveTo && row.effectiveTo < day))
+        continue;
+      const ancestors = lineage.filter((source) => source.version <= row.version);
+      const stampsMatch = ancestors.every(
+        (source) =>
+          source.operatorPeriodId === scope.operatorPeriodId ||
+          (source.operatorPeriodId === null && scope.operatingModel === "FACILITY_OPERATED"),
+      );
+      if (stampsMatch && coverageLineageBelongsToPreview(scope, ancestors, row.version))
+        eligibleIds.push(row.id);
+    }
+  }
+  return eligibleIds;
+}
+
+function cycleEffectiveOn(row: { effectiveFrom: Date; effectiveTo: Date | null; status: string }, day: Date): boolean {
+  if (row.effectiveFrom > day) return false;
+  if (row.effectiveTo && row.effectiveTo < day) return false;
+  return row.status === "PUBLISHED" || (row.status === "RETIRED" && row.effectiveTo !== null);
+}
+
+/** One overlapping rhythm read. Each authorized date keeps its own lineage and window. */
+export async function loadAuthorizedCalendarRhythmForDates(
+  db: Prisma.TransactionClient,
+  scope: PreviewAccess,
+  dateKeys: readonly string[],
+) {
+  const dates = dateKeys.map((dateKey) => ({ dateKey, day: facilityLocalDateToServiceDate(dateKey) }));
+  const byDate = new Map<string, ReturnType<typeof mapCycleRow>[]>();
+  if (!dates.length) return byDate;
+  const first = dates.reduce((min, row) => (row.day < min ? row.day : min), dates[0]!.day);
+  const last = dates.reduce((max, row) => (row.day > max ? row.day : max), dates[0]!.day);
+  const anyBoundary = dates.some((row) => dateHasOperatorBoundary(scope, row.day));
+  const { facilityId, departmentId } = scope;
+  let metadata: CycleMetadata[] | null = null;
+  if (anyBoundary) {
+    metadata = await db.departmentOperationalCycle.findMany({
+      where: { facilityId, departmentId },
+      select: {
+        id: true,
+        stableKey: true,
+        version: true,
+        operatorPeriodId: true,
+        createdAt: true,
+        publishedAt: true,
+        status: true,
+        effectiveFrom: true,
+        effectiveTo: true,
+      },
+      orderBy: [{ stableKey: "asc" }, { version: "asc" }],
+    });
+  }
+  const allowedByDate = new Map<string, Set<string>>();
+  const unionIds = new Set<string>();
+  const stampDays: Date[] = [];
+  for (const { dateKey, day } of dates) {
+    if (metadata && dateHasOperatorBoundary(scope, day)) {
+      const ids = new Set(lineageEligibleIds(metadata, scope, day));
+      allowedByDate.set(dateKey, ids);
+      for (const id of ids) unionIds.add(id);
+    } else {
+      stampDays.push(day);
+    }
+  }
+
+  // A successor can carry the current stamp but copy a prior operator's configuration.
+  // Only verified IDs may open those details, even when the eligible union is empty.
+  const permitted: Prisma.DepartmentOperationalCycleWhereInput[] = [];
+  if (unionIds.size) permitted.push({ id: { in: [...unionIds] } });
+  if (stampDays.length) {
+    const stamps: Prisma.DepartmentOperationalCycleWhereInput[] = [];
+    if (scope.operatorPeriodId) stamps.push({ operatorPeriodId: scope.operatorPeriodId });
+    if (scope.operatingModel === "FACILITY_OPERATED") stamps.push({ operatorPeriodId: null });
+    // The selected date is read separately. Do not fetch rows effective only in a gap.
+    if (stamps.length) permitted.push({
+      AND: [
+        { OR: stamps },
+        { OR: stampDays.map((day) => ({
+          effectiveFrom: { lte: day },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: day } }],
+        })) },
+      ],
+    });
+  }
+  if (!permitted.length) {
+    for (const { dateKey } of dates) byDate.set(dateKey, []);
+    return byDate;
+  }
+  const rows = await db.departmentOperationalCycle.findMany({
+    where: {
+      facilityId,
+      departmentId,
+      locationMode: { in: [...CANONICAL_CYCLE_LOCATION_MODES] },
+      effectiveFrom: { lte: last },
+      AND: [
+        { OR: [{ effectiveTo: null }, { effectiveTo: { gte: first } }] },
+        { OR: [{ status: "PUBLISHED" }, { status: "RETIRED", effectiveTo: { not: null } }] },
+      ],
+      OR: permitted,
+    },
+    include: {
+      locations: { select: { unitId: true, spaceId: true } },
+      milestoneTimes: { select: { unitId: true, milestone: true, configuredTime: true } },
+      keyTimeGroups: {
+        orderBy: [{ displaySequence: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          dueLocal: true,
+          displaySequence: true,
+          rooms: { select: { spaceId: true }, orderBy: { spaceId: "asc" } },
+        },
+      },
+    },
+    orderBy: [{ displaySequence: "asc" }, { stableKey: "asc" }, { version: "asc" }, { id: "asc" }],
+  });
+  for (const { dateKey, day } of dates) {
+    const allowed = allowedByDate.get(dateKey);
+    const stampsForDate = new Set<string | null>(scope.operatorPeriodId ? [scope.operatorPeriodId] : []);
+    if (
+      scope.operatingModel === "FACILITY_OPERATED" &&
+      !scope.operatorPeriods.some(
+        (period) => period.organizationId !== scope.facilityOrganizationId && period.effectiveFrom <= day,
+      )
+    ) {
+      stampsForDate.add(null);
+    }
+    byDate.set(
+      dateKey,
+      rows
+        .filter((row) => cycleEffectiveOn(row, day))
+        .filter((row) => (allowed ? allowed.has(row.id) : stampsForDate.has(row.operatorPeriodId)))
+        .map(mapCycleRow),
+    );
+  }
+  return byDate;
+}
+
 function readCoverageHistory(db: Prisma.TransactionClient, scope: PreviewAccess) {
   const { facilityId, departmentId } = scope;
   // Coverage has no operator stamp. Verify creation/publication and predecessor provenance

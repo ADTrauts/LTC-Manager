@@ -463,6 +463,29 @@ function vendorHistoryExists(
   );
 }
 
+function assertOperatorFacts(
+  facilityOrganizationId: string,
+  periods: readonly OperatorPeriodRow[],
+  row: SavedDecision,
+  snapshot: SnapshotBasis,
+  serviceDate: Date,
+): void {
+  let current: OperatorPeriodRow | null;
+  try {
+    current = findPeriodForDate([...periods], serviceDate);
+  } catch {
+    reject();
+  }
+  if ((current?.id ?? null) !== row.operatorPeriodId) reject();
+  if (row.operatorPeriodId) {
+    if (!current || current.organizationId !== snapshot.operatorOrganizationId) reject();
+    return;
+  }
+  if (current) reject();
+  if (snapshot.operatorOrganizationId !== facilityOrganizationId) reject();
+  if (vendorHistoryExists(periods, facilityOrganizationId, serviceDate)) reject();
+}
+
 async function assertOperatorScope(
   tx: DecisionReader,
   board: CalendarDecisionBoard,
@@ -482,20 +505,7 @@ async function assertOperatorScope(
     },
     select: { id: true, organizationId: true, effectiveFrom: true, effectiveTo: true },
   });
-  let current: OperatorPeriodRow | null;
-  try {
-    current = findPeriodForDate(periods, serviceDate);
-  } catch {
-    reject();
-  }
-  if ((current?.id ?? null) !== row.operatorPeriodId) reject();
-  if (row.operatorPeriodId) {
-    if (!current || current.organizationId !== snapshot.operatorOrganizationId) reject();
-    return;
-  }
-  if (current) reject();
-  if (snapshot.operatorOrganizationId !== facility.organizationId) reject();
-  if (vendorHistoryExists(periods, facility.organizationId, serviceDate)) reject();
+  assertOperatorFacts(facility.organizationId, periods, row, snapshot, serviceDate);
 }
 
 function projectActivation(
@@ -549,4 +559,82 @@ export async function loadGoverningActivations(
   const snapshot = parseSnapshot(row.snapshot, board.serviceDateKey);
   await assertOperatorScope(tx, board, row, snapshot, serviceDate);
   return [projectActivation(row, snapshot, now)];
+}
+
+type RangeDecisionReader = Pick<Prisma.TransactionClient, "departmentCalendarDecision">;
+
+export type GoverningDateResult =
+  | { status: "ready"; activations: GoverningActivation[] }
+  | { status: "unavailable" };
+
+/** Highest edition per authorized date, including WITHDRAW. A bad latest edition stays on that date. */
+export async function loadGoverningActivationsForDates(
+  tx: RangeDecisionReader,
+  input: {
+    facilityId: string;
+    departmentId: string;
+    facilityOrganizationId: string;
+    operatorPeriods: readonly OperatorPeriodRow[];
+    dateKeys: readonly string[];
+  },
+  now = new Date(),
+): Promise<Map<string, GoverningDateResult>> {
+  const results = new Map<string, GoverningDateResult>();
+  if (!input.facilityId || !input.departmentId) {
+    for (const dateKey of input.dateKeys) results.set(dateKey, { status: "unavailable" });
+    return results;
+  }
+  const dates = input.dateKeys.map((dateKey) => ({ dateKey, serviceDate: parseBoardDate(dateKey) }));
+  if (!dates.length) return results;
+  const where = {
+    facilityId: input.facilityId,
+    departmentId: input.departmentId,
+    serviceDate: { in: dates.map((row) => row.serviceDate) },
+  };
+  // History may be long. Scope the second read to exact (day, edition) pairs,
+  // including withdrawals, under the caller's repeatable-read snapshot.
+  const maxima = await tx.departmentCalendarDecision.groupBy({
+    where, by: ["serviceDate"], _max: { number: true },
+  });
+  const expected = new Map(maxima.map((group) => [toServiceDateKey(group.serviceDate), group._max.number]));
+  const pairs = maxima.flatMap(({ serviceDate, _max }) =>
+    _max.number === null ? [] : [{ serviceDate, number: _max.number }]);
+  const rows = pairs.length
+    ? await tx.departmentCalendarDecision.findMany({
+        where: { ...where, OR: pairs },
+        select: {
+          id: true, facilityId: true, departmentId: true, serviceDate: true,
+          number: true, action: true, operatorPeriodId: true, snapshot: true,
+        },
+      })
+    : [];
+  const latest = new Map<string, SavedDecision | null>();
+  for (const row of rows) {
+    const key = toServiceDateKey(row.serviceDate);
+    latest.set(key, latest.has(key) ? null : row);
+  }
+  for (const { dateKey, serviceDate } of dates) {
+    try {
+      const row = latest.get(dateKey);
+      if (!expected.has(dateKey) && !latest.has(dateKey)) {
+        results.set(dateKey, { status: "ready", activations: [] });
+        continue;
+      }
+      // Missing, duplicate or mismatched details must not restore ordinary service.
+      if (!row || row.number !== expected.get(dateKey) || row.number < 1 ||
+          row.facilityId !== input.facilityId || row.departmentId !== input.departmentId ||
+          +row.serviceDate !== +serviceDate) reject();
+      if (row.action === "WITHDRAW") {
+        results.set(dateKey, { status: "ready", activations: [] });
+        continue;
+      }
+      if (!CURRENT_ACTIONS.has(row.action)) reject();
+      const snapshot = parseSnapshot(row.snapshot, dateKey);
+      assertOperatorFacts(input.facilityOrganizationId, input.operatorPeriods, row, snapshot, serviceDate);
+      results.set(dateKey, { status: "ready", activations: [projectActivation(row, snapshot, now)] });
+    } catch {
+      results.set(dateKey, { status: "unavailable" });
+    }
+  }
+  return results;
 }

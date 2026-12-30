@@ -250,6 +250,31 @@ export function readDateContext(db: PrismaClient, input: Actor & { serviceDate: 
   });
 }
 
+function publishedObservances(
+  dateKey: string,
+  serviceDate: Date,
+  candidates: Array<{
+    id: string;
+    classificationKey: string;
+    currentRevision: number;
+    revisions: Array<{
+      number: number;
+      label: string;
+      status: string;
+      serviceDate: Date;
+      referenceId: string | null;
+    }>;
+  }>,
+) {
+  return candidates.flatMap(({ id, classificationKey, currentRevision, revisions: [current] }) => {
+    if (!current || current.number !== currentRevision) {
+      throw new DateContextError("UNAVAILABLE", "Facility date context is temporarily unavailable.");
+    }
+    if (current.status !== "PUBLISHED" || current.serviceDate.getTime() !== serviceDate.getTime()) return [];
+    return [{ id, classificationKey, number: current.number, label: current.label, serviceDate: dateKey, referenceId: current.referenceId }];
+  });
+}
+
 /** The caller must establish a live facility audience in this same transaction. */
 export async function readPublishedDateContext(tx: Prisma.TransactionClient, facilityId: string, dateKey: string) {
   const serviceDate = parseServiceDate(dateKey);
@@ -264,14 +289,34 @@ export async function readPublishedDateContext(tx: Prisma.TransactionClient, fac
     },
     orderBy: { id: "asc" },
   });
-  const observances = candidates.flatMap(({ id, classificationKey, currentRevision, revisions: [current] }) => {
-    if (!current || current.number !== currentRevision) {
-      throw new DateContextError("UNAVAILABLE", "Facility date context is temporarily unavailable.");
-    }
-    if (current.status !== "PUBLISHED" || current.serviceDate.getTime() !== serviceDate.getTime()) return [];
-    return [{ id, classificationKey, number: current.number, label: current.label, serviceDate: dateKey, referenceId: current.referenceId }];
-  });
+  const observances = publishedObservances(dateKey, serviceDate, candidates);
   return { kind: observances.length ? "classified" as const : "ordinary" as const, observances };
+}
+
+/** One current-revision read for authorized civil dates. A moved or withdrawn observance leaves its old date. */
+export async function readPublishedDateContextRange(
+  tx: Prisma.TransactionClient,
+  facilityId: string,
+  dateKeys: readonly string[],
+) {
+  const dates = [...new Set(dateKeys)].map((dateKey) => ({ dateKey, serviceDate: parseServiceDate(dateKey) }));
+  if (!dates.length) return new Map<string, Awaited<ReturnType<typeof readPublishedDateContext>>["observances"]>();
+  const stamps = dates.map((row) => row.serviceDate);
+  const candidates = await tx.facilityDateOccurrence.findMany({
+    where: { facilityId, revisions: { some: { status: "PUBLISHED", serviceDate: { in: stamps } } } },
+    select: {
+      id: true, classificationKey: true, currentRevision: true,
+      revisions: {
+        orderBy: { number: "desc" }, take: 1,
+        select: { number: true, label: true, status: true, serviceDate: true, referenceId: true },
+      },
+    },
+    orderBy: { id: "asc" },
+  });
+  return new Map(dates.map(({ dateKey, serviceDate }) => [
+    dateKey,
+    publishedObservances(dateKey, serviceDate, candidates),
+  ]));
 }
 
 export function loadObservanceWorkspace(db: PrismaClient, input: Actor & { year: number }) {

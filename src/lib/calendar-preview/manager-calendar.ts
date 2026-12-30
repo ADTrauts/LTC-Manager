@@ -21,6 +21,7 @@ import {
   projectManagerDay,
   unavailableDay,
 } from "./manager-calendar-model";
+import { loadManagerRangeSummaries, unavailableRange } from "./manager-calendar-range";
 import type { Snapshot } from "@/components/operational-calendar/calendar-model";
 
 type Session = FacilitySession | PartnerFacilitySession;
@@ -83,6 +84,29 @@ export async function loadManagerCalendar(
           placeId: selected ? `${selected.kind}:${selected.id}` : null,
         };
 
+        let summaries: Awaited<ReturnType<typeof loadManagerRangeSummaries>> = {};
+        try {
+          summaries = await loadManagerRangeSummaries(tx, scope, selected, parsed.view);
+        } catch (error) {
+          const failed = accessFailure(error);
+          if (failed) return failed;
+          // Propagate driver failures to the transaction boundary. For an uncoded
+          // source failure keep only the verified shell and mark every day unavailable.
+          // Neither branch may issue another query in this transaction.
+          if (!(error instanceof Error) || "code" in error || error.name.startsWith("Prisma")) throw error;
+          return {
+            status: "display" as const,
+            selection,
+            snapshot: managerSnapshot({
+              revision: randomUUID(),
+              scope,
+              selected,
+              day: unavailableDay(scope, selected),
+              summaries: unavailableRange(scope, selection.placeId, parsed.view),
+            }),
+          };
+        }
+
         let cycles;
         try {
           cycles = await loadCalendarDayForManager(tx, session, departmentId, scope.serviceDate, instant);
@@ -97,6 +121,7 @@ export async function loadManagerCalendar(
               scope,
               selected,
               day: unavailableDay(scope, selected),
+              summaries,
             }),
           };
         }
@@ -127,6 +152,7 @@ export async function loadManagerCalendar(
             scope,
             selected,
             day,
+            summaries,
           }),
         };
       },

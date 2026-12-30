@@ -205,6 +205,30 @@ function createStore(options: {
             && row.serviceDate.getTime() === query.where.serviceDate.getTime())
           .sort((a, b) => b.number - a.number)[0] ?? null);
       },
+      findMany: async (query: { where: { facilityId: string; departmentId: string; serviceDate?: Date | { in?: Date[] } } }) => {
+        mark("decision-range");
+        if (store.decisionDown) throw new Error("decision down");
+        const wanted = query.where.serviceDate;
+        return structuredClone(store.decisions.filter((row) => {
+          if (row.facilityId !== query.where.facilityId || row.departmentId !== query.where.departmentId) return false;
+          if (!wanted) return true;
+          if (wanted instanceof Date) return row.serviceDate.getTime() === wanted.getTime();
+          return (wanted.in ?? []).some((date) => row.serviceDate.getTime() === date.getTime());
+        }));
+      },
+      groupBy: async (query: { where: { facilityId: string; departmentId: string; serviceDate?: { in?: Date[] } } }) => {
+        mark("decision-range");
+        if (store.decisionDown) throw new Error("decision down");
+        const latest = new Map<number, (typeof store.decisions)[number]>();
+        for (const row of store.decisions) {
+          if (row.facilityId !== query.where.facilityId || row.departmentId !== query.where.departmentId) continue;
+          const stamp = row.serviceDate.getTime();
+          if (query.where.serviceDate?.in && !query.where.serviceDate.in.some((date) => date.getTime() === stamp)) continue;
+          const prior = latest.get(stamp);
+          if (!prior || row.number > prior.number) latest.set(stamp, row);
+        }
+        return [...latest.values()].map((row) => ({ serviceDate: row.serviceDate, _max: { number: row.number } }));
+      },
     },
     departmentOperationalCycle: {
       findMany: async (query: { select?: Record<string, unknown>; where: Record<string, unknown> }) => {

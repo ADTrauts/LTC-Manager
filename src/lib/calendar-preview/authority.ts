@@ -333,6 +333,31 @@ export async function mayEnterCalendarPreview(
   }
 }
 
+/** Per-date ownership for a neighboring civil day. Ambiguity and gaps stay unavailable. */
+export function previewDateGoverned(scope: PreviewAccess, dateKey: string): boolean {
+  if (typeof dateKey !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(dateKey)) return false;
+  try {
+    const date = facilityLocalDateToServiceDate(dateKey);
+    if (toServiceDateKey(date) !== dateKey || dateKey < scope.minDate) return false;
+    const today = facilityLocalDateToServiceDate(scope.minDate);
+    today.setUTCDate(today.getUTCDate() - 1);
+    const target = findPeriodForDate(scope.operatorPeriods, date);
+    return (target?.id ?? null) === scope.operatorPeriodId && governedInterval(scope, today, date);
+  } catch {
+    return false;
+  }
+}
+
+export function previewRhythmPeriodIds(scope: PreviewAccess, dateKey: string): (string | null)[] {
+  const date = facilityLocalDateToServiceDate(dateKey);
+  const rhythmPeriodIds: (string | null)[] = scope.operatorPeriodId ? [scope.operatorPeriodId] : [];
+  const vendorHistory = scope.operatorPeriods.some(
+    (period) => period.organizationId !== scope.facilityOrganizationId && period.effectiveFrom <= date,
+  );
+  if (scope.operatingModel === "FACILITY_OPERATED" && !vendorHistory) rhythmPeriodIds.push(null);
+  return rhythmPeriodIds;
+}
+
 export async function loadPreviewAccess(
   tx: Tx,
   session: PreviewSession,
