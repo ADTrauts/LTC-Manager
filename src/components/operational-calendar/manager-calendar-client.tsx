@@ -31,9 +31,9 @@ export function ManagerCalendarClient({
     });
   }
 
-  const waiting = current.date !== selection.date || current.placeId !== selection.placeId;
+  const waiting = current.date !== selection.date || current.placeId !== selection.placeId || current.view !== selection.view;
   const shown: Snapshot = waiting
-    ? { ...snapshot, placeId: current.placeId, days: {}, revision: `${snapshot.revision}:pending` }
+    ? { ...snapshot, placeId: current.placeId, days: {}, summaries: {}, revision: `${snapshot.revision}:pending` }
     : snapshot;
 
   return (

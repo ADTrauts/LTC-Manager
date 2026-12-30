@@ -53,6 +53,19 @@ export type CalendarDay = DayKey & (
     highlights?: readonly { title: string; hours: string; staffing?: string; state?: "approved" | "review" }[];
   }
 );
+export type CalendarDaySummary = {
+  date: string;
+  placeId: string | null;
+  status: "ready" | "unavailable";
+  observances?: readonly string[];
+  services?: readonly {
+    title: string;
+    clock: string;
+    kind: "breakfast" | "lunch" | "dinner" | "period";
+    state?: "approved" | "review";
+  }[];
+  points?: readonly { title: string; clock: string }[];
+};
 export type Snapshot = {
   /** Change on any permission, Department, facility or data revision. */
   revision: string;
@@ -62,6 +75,7 @@ export type Snapshot = {
   places: readonly Place[];
   placeId: string | null;
   days: Readonly<Partial<Record<string, CalendarDay>>>;
+  summaries?: Readonly<Partial<Record<string, CalendarDaySummary>>>;
   timesLabel?: string;
 };
 export type ManagerView = {
@@ -120,6 +134,27 @@ export function planTone(plan: Plan) {
 }
 export function rowTone(entry: Entry) {
   return entry.kind === "event" ? "facility" : entry.kind;
+}
+export function summaryAt(snapshot: Snapshot, key: string): CalendarDaySummary | undefined {
+  const summary = snapshot.summaries?.[key];
+  if (!summary || summary.date !== key || summary.placeId !== snapshot.placeId) return;
+  if (summary.status === "unavailable") return { date: key, placeId: snapshot.placeId, status: "unavailable" };
+  return summary;
+}
+export function summaryMarkers(summary?: CalendarDaySummary) {
+  if (!summary) return [];
+  if (summary.status === "unavailable") {
+    return [{ title: "Day unavailable", label: "Hours unverified", tone: "unavailable" }];
+  }
+  const result = (summary.observances ?? []).map(title => ({ title, label: "All day", tone: "facility" }));
+  for (const row of summary.services ?? []) {
+    if (row.state) result.push({ title: row.title, label: row.state === "review" ? "Needs review" : "Approved", tone: row.state });
+    else result.push({ title: row.title, label: row.clock, tone: row.kind });
+  }
+  for (const row of summary.points ?? []) {
+    result.push({ title: row.title, label: row.clock, tone: "point" });
+  }
+  return result;
 }
 export function markers(day?: CalendarDay) {
   if (!day) return [];

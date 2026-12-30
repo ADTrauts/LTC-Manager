@@ -12,6 +12,10 @@ import {
   dayAt, gridDates, markers, matchesScope, move, planLabel, planTone, railFor, rowTone, shiftDate, validDate,
   type CalendarDay, type CalendarView, type Entry, type ManagerView, type Plan, type Selection, type Snapshot,
 } from "./calendar-model";
+import {
+  ManagerGridCell, ManagerSymbol, isManagerService, managerArrowDate, managerCellModel,
+  managerTones, previousManagerDate,
+} from "./manager-calendar-grid";
 
 type Props = {
   snapshot: Snapshot;
@@ -54,27 +58,52 @@ function DateGrid({snapshot,selection,onSelect,onAddEvent,showTimes,toggle,manag
   },[date]);
   const keys = gridDates(date,view);
   const cells = keys.map(key => {
+    const futureOnly = Boolean(managerView && key < managerView.minDate);
+    if (managerView) {
+      const model = managerCellModel(snapshot, key, date, futureOnly);
+      return { key, futureOnly, manager: model, day: undefined, items: model.items };
+    }
     const day=dayAt(snapshot,key);
-    return {key,day,items:markers(day)};
+    return {key,futureOnly,manager:undefined,day,items:markers(day)};
   });
   const legend:Record<string,string> = {
     facility:"Facility",meeting:"Team event",request:"Service request",reminder:"Reminder",
     proposed:"Proposed",approved:"Approved",review:"Needs review",unavailable:"Unavailable",withdrawn:"Withdrawn",
+    breakfast:"Breakfast",lunch:"Lunch",dinner:"Dinner",period:"Service",point:"Key Point",
   };
-  const tones = new Set(cells.flatMap(c=>c.items.map(x=>x.tone)));
+  if (managerView) Object.assign(legend, {
+    facility: "Observance", unavailable: "Day unavailable", coverage: "Coverage unavailable",
+    empty: "No published service", pending: "Not loaded",
+  });
+  const tones = new Set(cells.flatMap(c=>c.manager ? managerTones(c.manager) : c.items.map(x=>x.tone)));
   const week = view==="Week";
   return <section className="oc-card" aria-label={view+" calendar"}>
     <div className={week?"oc-grid oc-week":"oc-grid oc-month"} ref={grid}>
       {!week && keys.slice(0,7).map(k=><span className="oc-dow" key={"head"+k}>{label(k,"short")}</span>)}
-      {cells.map(({key,day,items})=>{
+      {cells.map(({key,day,items,futureOnly,manager})=>{
+        if (manager) {
+          return <ManagerGridCell key={key} dateKey={key} selected={date===key} today={snapshot.today===key}
+            out={key.slice(0,7)!==date.slice(0,7)} week={week} showTimes={showTimes} futureOnly={futureOnly}
+            model={manager} label={label(key)} short={week?label(key,"short"):""}
+            onSelect={()=>{if(!futureOnly)onSelect({...selection,date:key,view:"Week"})}}
+            onKeyDown={event=>{
+              if(event.altKey||event.ctrlKey||event.metaKey)return;
+              const delta=({ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7} as Record<string,number>)[event.key];
+              if(!delta)return;
+              event.preventDefault();
+              const next=managerView ? managerArrowDate(key,delta,managerView.minDate) : shiftDate(key,delta);
+              if(!next||!validDate(next)||next===key)return;
+              restoreGridFocus.current=true;
+              onSelect({...selection,date:next});
+            }} />;
+        }
         const stamp = items.map(item=>item.title+" · "+item.label);
         const times = showTimes && week && day?.status==="ready"
           ?day.rows.filter(r=>["breakfast","lunch","dinner","period"].includes(r.kind)):[];
         const eventFeed = Boolean(onAddEvent) || Boolean(day && "rows" in day && day.status==="ready" &&
           day.rows.some(row=>["meeting","event","request","reminder"].includes(row.kind)));
         const summary = !day ? "Not loaded" : !items.length && day.status==="ready"
-          ? (day.rows.length?(eventFeed?"No events":""):managerView?"No service":"No entries") : "";
-        const futureOnly = Boolean(managerView && key < managerView.minDate);
+          ? (day.rows.length?(eventFeed?"No events":""):"No entries") : "";
         return <button key={key} type="button" className="oc-cell"
           aria-label={[label(key), futureOnly?"Future dates only":"", ...stamp, summary, ...times.map(r=>r.title+" "+r.clock)].filter(Boolean).join(", ")}
           aria-pressed={date===key} aria-current={snapshot.today===key?"date":undefined}
@@ -87,7 +116,7 @@ function DateGrid({snapshot,selection,onSelect,onAddEvent,showTimes,toggle,manag
             if(!delta)return;
             event.preventDefault();
             const next=shiftDate(key,delta);
-            if(!validDate(next)||next===key||(managerView&&next<managerView.minDate))return;
+            if(!validDate(next)||next===key)return;
             restoreGridFocus.current=true;
             onSelect({...selection,date:next});
           }}>
@@ -105,7 +134,7 @@ function DateGrid({snapshot,selection,onSelect,onAddEvent,showTimes,toggle,manag
       })}
     </div>
     {(tones.size>0||(week&&snapshot.timesLabel))&&<div className="oc-legend">
-      {Object.entries(legend).filter(([k])=>tones.has(k)).map(([k,v])=><span key={k} className={k}><i/>{v}</span>)}
+      {Object.entries(legend).filter(([k])=>tones.has(k)).map(([k,v])=><span key={k} className={k}>{managerView?<ManagerSymbol tone={k}/>:<i/>}{v}</span>)}
       {week&&snapshot.timesLabel&&<button type="button" role="switch" aria-checked={showTimes} onClick={toggle}><i/>{snapshot.timesLabel}</button>}
     </div>}
   </section>;
@@ -245,7 +274,7 @@ function SelectedDate({snapshot,selection,managerView}:{snapshot:Snapshot;select
           {plan&&<Comparison day={ready} plan={plan}/>}
           {ready.withdrawn&&<p className="oc-copy">The change was withdrawn. Usual hours apply.</p>}
           {ready.highlights?.length?<Highlights day={ready}/>:!plan&&<p className="oc-copy">{managerView
-            ?(ready.rows.length?"Published hours for this future date.":"No published service for this date and location.")
+            ?(ready.rows.some(isManagerService)?"Published hours for this future date.":"No published service for this date and location.")
             :"No additional details for this selection."}</p>}
           {plan&&<button type="button" className="oc-link" onClick={()=>setDetail({kind:"plan"})}>
             {plan.state==="proposed"?"Compare plans":"View plan details"}<ChevronRight/></button>}
@@ -276,7 +305,7 @@ export function OperationalCalendar(props: Props) {
   const [showTimes,setShowTimes]=useState(false);
   if(!matchesScope(snapshot,selection))return <p role="status">Calendar unavailable for this selection.</p>;
   const home=managerView?.minDate??snapshot.today;
-  const previous=move(selection,-1);
+  const previous=managerView ? previousManagerDate(selection,managerView.minDate) : move(selection,-1);
   const homeLabel=managerView?"Tomorrow":"Today";
   const go=(date:string)=>{
     if(!validDate(date))return;
@@ -285,11 +314,11 @@ export function OperationalCalendar(props: Props) {
   };
   return <div className="vssyl-oc">
     <style>{CALENDAR_CSS}</style>
-    {managerView&&<p className="oc-copy">Future dates only. This view loads the selected day.</p>}
+    {managerView&&<p className="oc-copy">Future dates only.</p>}
     <div className="oc-toolbar">
       <h1>Calendar</h1>
       <div className="oc-nav">
-        <button type="button" aria-label={"Previous "+selection.view.toLowerCase()} disabled={Boolean(managerView&&previous<managerView.minDate)} onClick={()=>go(previous)}><ChevronLeft/></button>
+        <button type="button" aria-label={"Previous "+selection.view.toLowerCase()} disabled={!previous} onClick={()=>{if(previous)go(previous)}}><ChevronLeft/></button>
         <b>{label(selection.date,"month")}</b>
         <button type="button" aria-label={"Next "+selection.view.toLowerCase()} onClick={()=>go(move(selection,1))}><ChevronRight/></button>
         <button type="button" className="oc-control" onClick={()=>go(home)}>{homeLabel}</button>
@@ -308,6 +337,6 @@ export function OperationalCalendar(props: Props) {
       {onAddEvent&&<button type="button" className="oc-add" aria-haspopup="dialog" onClick={onAddEvent}><Plus/>Add event</button>}
     </div>
     {selection.view!=="Day"&&<DateGrid {...props} showTimes={showTimes} toggle={()=>setShowTimes(!showTimes)}/>}
-    <SelectedDate key={JSON.stringify([snapshot.revision,selection.placeId,selection.date])} selection={selection} snapshot={snapshot} managerView={managerView}/>
+    <SelectedDate key={JSON.stringify([snapshot.revision,selection.placeId,selection.date,selection.view])} selection={selection} snapshot={snapshot} managerView={managerView}/>
   </div>;
 }
