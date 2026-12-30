@@ -49,11 +49,17 @@ export function ManagerSymbol({ tone }: { tone: string }) {
   return Icon ? <Icon aria-hidden="true" className={"oc-symbol " + tone} /> : null;
 }
 
-export function managerTones(model: ManagerCellModel) {
+function compactMarkers(model: ManagerCellModel) {
   const tones = new Set(model.items.map((item) => item.tone));
+  // One symbol per tone. Empty and loading indicators do not represent entries.
+  const extra = model.items.length - tones.size;
   if (model.empty) tones.add("empty");
   if (model.unloaded) tones.add("pending");
-  return [...tones];
+  return { tones: [...tones], extra };
+}
+
+export function managerTones(model: ManagerCellModel) {
+  return compactMarkers(model).tones;
 }
 
 // Keep one marker for each relevant decision or outage before filling remaining slots.
@@ -114,6 +120,7 @@ export function ManagerGridCell({
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const { visible, extra, hiddenStates } = bound(model.items, week ? "Week" : "Month");
+  const compact = compactMarkers(model);
   const times = showTimes && week ? model.times : [];
   // A pinned service must keep its own start even if earlier rows fill the strip.
   const starts = times.length <= CHIP_LIMIT.Week ? times :
@@ -140,14 +147,15 @@ export function ManagerGridCell({
       onClick={onSelect}
       onKeyDown={onKeyDown}>
       <span className="oc-num">{short}<b>{Number(dateKey.slice(-2))}</b></span>
-      <span className="oc-dots">{managerTones(model).map((tone) => <ManagerSymbol key={tone} tone={tone} />)}</span>
+      <span className="oc-dots">{compact.tones.map((tone) => <ManagerSymbol key={tone} tone={tone} />)}</span>
       {visible.map((item, index) => (
         <span key={index} className={"oc-chip " + item.tone}>
           <b><ManagerSymbol tone={item.tone} />{item.title}</b>
           {(STATUS.includes(item.tone) || (week && ["facility", "point"].includes(item.tone))) && <small>{item.label}</small>}
         </span>
       ))}
-      {extra > 0 && <small className="oc-extra">+{extra} more{hiddenStates.map((item) => " · " + item.label)}</small>}
+      {extra > 0 && <small className="oc-extra oc-extra-wide">+{extra} more{hiddenStates.map((item) => " · " + item.label)}</small>}
+      {compact.extra > 0 && <small className="oc-extra oc-extra-compact">+{compact.extra} more</small>}
       {summary && <small className="oc-muted">{summary}</small>}
       {times.length > 0 && (
         <span className="oc-times">{starts.map((row, index) => {

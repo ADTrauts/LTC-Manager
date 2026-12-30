@@ -170,6 +170,75 @@ test("Week switches ordinary starts once, keeps the saved local clock and announ
   assert.equal(off.label, on.label);
 });
 
+// Order the two layouts explicitly so an invisible desktop label cannot satisfy a compact check.
+function extras(html: string) {
+  return ["wide", "compact"].map(layout =>
+    html.match(new RegExp('<small class="oc-extra oc-extra-' + layout + '">([^<]*)</small>'))?.[1] ?? "");
+}
+
+test("Month and Week count shared symbols independently of named entries", () => {
+  for (const state of ["approved", "review", undefined] as const) {
+    const base = { date: key, placeId: null, status: "ready" as const, observances: ["Facility observance"] };
+    const services = [
+      { kind: "period" as const, title: "Retail", clock: "11 AM", state },
+      { kind: "period" as const, title: "Resident lunch", clock: "12 PM" },
+    ];
+    const rows = services.map((service, i) => ({ ...service, id: String(i), start: 660 + 60 * i }));
+    const data: Snapshot = { ...snapshot, placeId: null,
+      summaries: { [key]: { ...base, services } },
+      days: { [key]: { ...base, coverage: "available", rows } },
+    };
+    for (const selected of [true, false]) {
+      for (const week of [true, false]) {
+        const { html, label } = cell(data, selected, week);
+        assert.deepEqual(extras(html), [week ? "" : "+1 more", state ? "" : "+1 more"]);
+        assert.equal(html.match(/oc-symbol /g)?.length, (week ? 3 : 2) + (state ? 3 : 2));
+        assert.match(label, /Retail 11 AM/);
+        assert.match(label, /Resident lunch 12 PM/);
+        if (state) assert.ok(label.includes(state === "review" ? "Needs review" : "Approved"));
+      }
+    }
+  }
+});
+
+test("two ordinary services share a compact symbol even when both names fit", () => {
+  const services = ["Counter", "Café"].map(title => ({ kind: "period" as const, title, clock: "11 AM" }));
+  const data: Snapshot = { ...snapshot, summaries: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready", services },
+  } };
+  for (const week of [true, false]) {
+    const { html, label } = cell(data, false, week, true);
+    assert.deepEqual(extras(html), ["", "+1 more"]);
+    assert.equal(label.split("11 AM").length - 1, 2);
+  }
+});
+
+test("no-service and pending cues cannot hide shared Key Point symbols", () => {
+  const points = ["Cooler", "Freezer"].map(title => ({ title, clock: "12 PM" }));
+  const base = { date: key, placeId: snapshot.placeId, status: "ready" as const, services: [] };
+  const data: Snapshot = { ...snapshot, summaries: { [key]: { ...base, points } } };
+  const result = cell(data, false, false);
+  assert.deepEqual(extras(result.html), ["", "+1 more"]);
+  assert.match(result.html, /oc-symbol empty/);
+  assert.match(result.label, /Cooler 12 PM, Freezer 12 PM, No published service/);
+  assert.deepEqual(extras(cell({ ...data, summaries: {} }, false, false).html), ["", ""]);
+  assert.deepEqual(extras(cell({ ...data, summaries: { [key]: base } }, false, false).html), ["", ""]);
+});
+
+test("compact Month keeps each simultaneous warning symbol without a false fourth item", () => {
+  const data: Snapshot = { ...snapshot, days: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready", observances: [], coverage: "unavailable",
+      rows: [
+        { id: "r", title: "Retail", kind: "period", clock: "11 AM", start: 660, state: "review" },
+        { id: "c", title: "Café", kind: "period", clock: "12 PM", start: 720, state: "approved" },
+      ] },
+  } };
+  const { html, label } = cell(data, true, false);
+  assert.deepEqual(extras(html), ["+1 more · Approved", ""]);
+  assert.match(label, /Retail 11 AM Needs review, Café 12 PM Approved, Coverage unavailable/);
+  for (const tone of ["coverage", "review", "approved"]) assert.ok(html.includes("oc-symbol " + tone));
+});
+
 test("dense grids keep status text, associate review with its service and bound the time strip", () => {
   const services = Array.from({ length: 12 }, (_, i) => ({
     title: "Retail " + i, clock: i === 11 ? "1 PM" : "11 AM", kind: "period" as const,
@@ -181,7 +250,8 @@ test("dense grids keep status text, associate review with its service and bound 
   for (const week of [false, true]) {
     const { text, html, label } = cell(data, false, week, true);
     assert.match(text, /Retail 11Needs review/);
-    assert.match(text, /\+\d+ more/);
+    assert.deepEqual(extras(html), [week ? "+10 more" : "+12 more", "+11 more"]);
+    assert.equal(text.includes("+8 starts"), week);
     assert.match(html, /oc-symbol review/);
     assert.match(label, /Retail 11 1 PM Needs review/);
     assert.equal(text.split("11 AM").length - 1, week ? 3 : 0);
