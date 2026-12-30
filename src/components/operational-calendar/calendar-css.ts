@@ -63,6 +63,7 @@ export const CALENDAR_CSS = `
  & .oc-chip .oc-symbol{margin-right:4px;vertical-align:-2px}
  & .oc-chip.coverage,& .oc-symbol.coverage{--fill:#f0ebf4;--fg:#593861;--edge:#80508b}
  & .oc-extra{font-size:12px;color:var(--muted)}
+ & .oc-extra-compact{display:none}
  & .oc-times{display:grid;border-top:1px solid var(--hair);gap:7px;padding-top:8px;margin-top:auto}
  & .oc-times span{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--fg)}
  & .oc-times svg{width:15px;height:15px}
@@ -163,6 +164,8 @@ export const CALENDAR_CSS = `
  .vssyl-oc .oc-month .oc-cell{min-height:51px}
  .vssyl-oc .oc-dots{display:flex;gap:3px;justify-content:center;flex-wrap:wrap}
  .vssyl-oc .oc-cell .oc-chip,.vssyl-oc .oc-cell .oc-muted{display:none}
+ .vssyl-oc .oc-extra-wide{display:none}
+ .vssyl-oc .oc-extra-compact{display:block}
  .vssyl-oc .oc-extra,.vssyl-oc .oc-times small{font-size:10px}
  .vssyl-oc .oc-num{flex-direction:column;font-size:12px;gap:3px}
  .vssyl-oc .oc-month .oc-num{align-items:center}
