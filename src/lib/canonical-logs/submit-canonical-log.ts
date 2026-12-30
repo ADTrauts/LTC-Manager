@@ -68,6 +68,22 @@ function toDate(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value);
 }
 
+export async function equipmentRoomAtSubmission(
+  tx: Db, facilityId: string, departmentId: string, assetId: string,
+) {
+  const asset = await tx.asset.findFirst({
+    where: { id: assetId, departmentId, unit: { facilityId } },
+    select: {
+      unitId: true,
+      space: { select: { id: true, name: true, unitId: true, facilityId: true } },
+    },
+  });
+  const room = asset?.space;
+  return room && room.facilityId === facilityId && room.unitId === asset.unitId && room.name.trim()
+    ? { id: room.id, name: room.name }
+    : null;
+}
+
 async function placeLabelAtSubmission(
   client: Db,
   input: { facilityId: string; spaceId: string | null; supplied?: string | null },
@@ -546,7 +562,6 @@ export async function performCanonicalLogSubmission(
     unitId: attachment.unitId,
     targetDepartmentId: attachment.targetDepartmentId,
   });
-  const boundSpaceId = null;
 
   const isFollowUp = Boolean(followsRecordId);
   if (input.adHoc && !isFollowUp && attachment.timingMode !== "AD_HOC" && !attachment.allowAdHoc) {
@@ -714,6 +729,11 @@ export async function performCanonicalLogSubmission(
       if (("operatorPeriodId" in period ? period.operatorPeriodId : null) !== operatorPeriodId) {
         throw new Error("The Department operator changed. Reload this check.");
       }
+      // Room context describes an equipment reading. Retain the exclusive assignment
+      // target and never stamp a queued entry with the room found at sync time.
+      const equipmentRoom = target.assetId && recordedOnline
+        ? await equipmentRoomAtSubmission(tx, input.facilityId, input.departmentId, target.assetId)
+        : null;
       return tx.operationalEvidenceRecord.create({
       data: {
         id: recordId,
@@ -736,10 +756,10 @@ export async function performCanonicalLogSubmission(
         windowStartLocal: isFollowUp ? null : (input.windowStartLocal ?? null),
         windowEndLocal: isFollowUp ? null : (input.windowEndLocal ?? null),
         unitId: target.unitId,
-        spaceId: boundSpaceId ?? target.spaceId,
-        placeLabelSnapshot: await placeLabelAtSubmission(client, {
+        spaceId: target.spaceId,
+        placeLabelSnapshot: target.assetId ? equipmentRoom?.name ?? null : await placeLabelAtSubmission(tx, {
           facilityId: input.facilityId,
-          spaceId: boundSpaceId ?? target.spaceId,
+          spaceId: target.spaceId,
           supplied: input.placeLabelSnapshot,
         }),
         assetId: target.assetId,
@@ -761,7 +781,11 @@ export async function performCanonicalLogSubmission(
         recordedByLabel: actor.label,
         ...(actingContext ? partnerActingColumns(actingContext) : {}),
         templateSnapshotJson: snapshotToPrismaJson(
-          { ...legacyCompatibleTemplateFields(snapshot), ...(intent ? { submissionIntent: intent } : {}) },
+          {
+            ...legacyCompatibleTemplateFields(snapshot),
+            ...(equipmentRoom ? { equipmentRoomId: equipmentRoom.id } : {}),
+            ...(intent ? { submissionIntent: intent } : {}),
+          },
         ),
         values: {
           create: [

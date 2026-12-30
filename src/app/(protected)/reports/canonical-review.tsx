@@ -61,7 +61,7 @@ function EvidenceTable({
   return (
     <ReviewTable
       caption={caption}
-      columns={["Location", "Requirement", "Window", "Status", "Occurred at", "Details"]}
+      columns={["Location or equipment", "Requirement", "Window", "Status", "Occurred at", "Details"]}
     >
       {rows.map((row) => (
         <ReviewTableRow key={`${row.requirementKey}-${row.spaceId ?? "none"}`}>

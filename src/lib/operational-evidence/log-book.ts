@@ -4,7 +4,7 @@ import { isAnyStaffingOperationalFeatureEnabled, resolveStaffingOperationalDepar
 import { isCanonicalLogsEnabled, isContractedDepartmentAuthorityEnabled } from "@/lib/feature-flags";
 import { dayBefore } from "@/lib/operational-cycles/cycle-lifecycle";
 import { formatEvidenceFieldDisplay } from "@/lib/canonical-logs/evidence-field-display";
-import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
+import { readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import type { Prisma } from "@prisma/client";
 
 import type { FacilitySession } from "@/lib/auth";
@@ -76,7 +76,6 @@ export async function searchEvidenceRecords(
   if (filters.eventsOnly) where.AND = [eventPredicate()];
   if (filters.unitId) where.unitId = filters.unitId;
   if (filters.assetId) where.assetId = filters.assetId;
-  if (filters.spaceId) where.spaceId = filters.spaceId;
   if (filters.templateStableKey) where.templateStableKey = filters.templateStableKey;
   if (filters.purposeType) where.purposeType = filters.purposeType;
   if (filters.status) where.status = filters.status;
@@ -119,7 +118,10 @@ export async function searchEvidenceRecords(
     where.recordedByEmployeeId = filters.recordedByEmployeeId;
   }
 
-  const scopedWhere = withOperatorPeriod(where, await evidencePeriod(session, filters));
+  const scopedWhere = withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>(
+    filters.spaceId ? { AND: [where, savedRoomPredicate(filters.spaceId)] } : where,
+    await evidencePeriod(session, filters),
+  );
   const [total, records] = await Promise.all([
     prisma.operationalEvidenceRecord.count({ where: scopedWhere }),
     prisma.operationalEvidenceRecord.findMany({
@@ -306,12 +308,29 @@ export async function logBookChoices(session: FacilitySession, filters: LogBookF
     if (row.spaceId) rooms.set(row.spaceId, row.placeLabelSnapshot || "Room");
     forms.set(row.templateStableKey, row.templateName);
   }
-  if (assets.size) {
-    const names = await prisma.asset.findMany({
-      where: { id: { in: [...assets.keys()] }, unit: { facilityId }, departmentId },
-      select: { id: true, name: true, assetCode: true },
-    });
-    for (const row of names) assets.set(row.id, `${row.name} (${row.assetCode})`);
+  const equipment = await bookEquipment(facilityId, departmentId, [...assets.keys()]);
+  for (const [id, item] of equipment) assets.set(id, item.name);
+
+  if (matches.some(row => row.assetId && !row.spaceId && row.placeLabelSnapshot)) {
+    // Only offer rooms actually recorded in the authorized period. Page the
+    // projection so a long range never loads all snapshots into memory.
+    let after: string | undefined;
+    for (;;) {
+      const batch = await prisma.operationalEvidenceRecord.findMany({
+        where: { AND: [scope, {
+          assetId: { not: null }, spaceId: null, placeLabelSnapshot: { not: null },
+          ...(after ? { id: { gt: after } } : {}),
+        }] },
+        select: { id: true, placeLabelSnapshot: true, templateSnapshotJson: true },
+        orderBy: { id: "asc" }, take: 200,
+      });
+      for (const row of batch) {
+        const id = equipmentRoomId(row.templateSnapshotJson);
+        if (id && !rooms.has(id) && row.placeLabelSnapshot) rooms.set(id, row.placeLabelSnapshot);
+      }
+      if (batch.length < 200) break;
+      after = batch[batch.length - 1]!.id;
+    }
   }
   if (rooms.size) {
     const names = await prisma.unitSpace.findMany({
@@ -319,7 +338,7 @@ export async function logBookChoices(session: FacilitySession, filters: LogBookF
     });
     for (const room of names) if (rooms.get(room.id) === "Room") rooms.set(room.id, room.name);
   }
-  return { assets, rooms, forms };
+  return { assets, equipment, rooms, forms };
 }
 
 function csvCell(value: string) {
@@ -333,7 +352,7 @@ export function eventRegisterCsv(rows: readonly RegisterEntry[], departmentName:
     "Version", "Place at capture", "Unit ID", "Room ID", "Equipment ID", "Recorded by", "Status",
     "Out of standard", "Corrective action", "Corrections", "Original answers"].map(csvCell).join(",")];
   for (const row of rows) {
-    const catalog = parseLogSubmissionSnapshot(row.templateSnapshotJson)?.catalog;
+    const catalog = readDisplaySnapshot(row.templateSnapshotJson)?.catalog;
     const answers = row.values.map(value => {
       const group = value.groupKey ? catalog?.repeatingGroups?.find(g => g.groupKey === value.groupKey) : null;
       const field = value.groupKey
@@ -342,11 +361,11 @@ export function eventRegisterCsv(rows: readonly RegisterEntry[], departmentName:
       const prefix = value.groupKey ? `${group?.label || value.groupKey} [${value.rowKey}] · ` : "";
       const media = ["PHOTO", "FILE", "SIGNATURE"].includes(value.fieldType);
       const answer = media ? "See record" : formatEvidenceFieldDisplay({ ...value, unitLabel: field?.unitLabel });
-      return `${prefix}${value.label} = ${answer}${value.outOfStandard ? " (out of standard)" : ""}`;
+      return `${prefix}${field?.label ?? value.label} = ${answer}${value.outOfStandard ? " (out of standard)" : ""}`;
     });
     lines.push([row.id, departmentName, toServiceDateKey(row.operationalDate), row.occurredAt.toISOString(),
       row.recordedAt.toISOString(), row.templateName, String(row.templateVersion), row.placeLabelSnapshot ?? "",
-      row.unitId ?? "", row.spaceId ?? "", row.assetId ?? "", row.recordedByLabel ?? "", row.status,
+      row.unitId ?? "", row.spaceId ?? (row.assetId ? equipmentRoomId(row.templateSnapshotJson) : null) ?? "", row.assetId ?? "", row.recordedByLabel ?? "", row.status,
       row.outOfStandard ? "Yes" : "No", row.correctiveActionText ?? "", String(row._count.corrections),
       answers.join("\n")].map(csvCell).join(","));
   }
@@ -372,4 +391,54 @@ function resolveLogBookRange(input: {
     return { from, to: input.todayKey, range: "month" };
   }
   return { from: input.todayKey, to: input.todayKey, range: "today" };
+}
+
+/** The equipment's present placement must never change historical search results. */
+export function savedRoomPredicate(spaceId: string): Prisma.OperationalEvidenceRecordWhereInput {
+  return { OR: [
+    { spaceId },
+    { assetId: { not: null }, spaceId: null, placeLabelSnapshot: { not: null },
+      templateSnapshotJson: { path: ["equipmentRoomId"], equals: spaceId } },
+  ] };
+}
+
+function equipmentRoomId(snapshot: unknown): string | null {
+  if (!snapshot || typeof snapshot !== "object" || !("equipmentRoomId" in snapshot)) return null;
+  return typeof snapshot.equipmentRoomId === "string" ? snapshot.equipmentRoomId : null;
+}
+
+async function bookEquipment(facilityId: string, departmentId: string, ids: string[]) {
+  const result = new Map<string, { name: string; currentRoom: string | null }>();
+  if (!ids.length) return result;
+  const equipment = await prisma.asset.findMany({
+    where: { id: { in: ids }, unit: { facilityId }, departmentId },
+    select: {
+      id: true, name: true, assetCode: true, unitId: true,
+      space: { select: { name: true, unitId: true, facilityId: true } },
+    },
+  });
+  for (const item of equipment) {
+    const room = item.space;
+    result.set(item.id, {
+      name: `${item.name} (${item.assetCode})`,
+      currentRoom: room && room.facilityId === facilityId && room.unitId === item.unitId ? room.name : null,
+    });
+  }
+  return result;
+}
+
+export function equipmentRoomLabel(saved?: string | null, current?: string | null) {
+  if (saved?.trim()) return `Recorded in ${saved.trim()}`;
+  return current?.trim() ? `Current room · ${current.trim()}` : "Room not recorded";
+}
+
+/** Use only after the viewer's access to this record has been checked. */
+export async function savedLogTargetLabel(record: {
+  facilityId: string; departmentId: string; assetId: string | null; placeLabelSnapshot: string | null;
+}) {
+  if (!record.assetId) return record.placeLabelSnapshot;
+  const equipment = await bookEquipment(record.facilityId, record.departmentId, [record.assetId]);
+  const item = equipment.get(record.assetId);
+  return [item ? `${item.name} (current name)` : "Equipment",
+    equipmentRoomLabel(record.placeLabelSnapshot, item?.currentRoom)].join(" · ");
 }

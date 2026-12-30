@@ -68,6 +68,9 @@ function reviewOccurrence(slot: AuditRecordSlot): ReviewEvidenceOccurrence {
   const score = slot.inspection;
   const outcome = score?.outcome;
   return {
+    // Audit already distinguishes the current equipment name from the saved place.
+    equipmentLabel: slot.assetId ? slot.placeLabel?.trim() || "Equipment" : undefined,
+    formLabel: slot.definitionLabel,
     spaceId: slot.spaceId,
     parentUnitId: slot.unitId,
     departmentId: slot.departmentId,
@@ -151,6 +154,7 @@ export function composeOperationalReviewDay(
           seenRequirementKeys.add(key);
         }
         occurrences.push({
+          equipmentLabel: covering.targetKind === "ASSET" ? "Equipment" : undefined,
           spaceId: covering.spaceId,
           parentUnitId: covering.unitId,
           departmentId: covering.departmentId,
@@ -219,6 +223,7 @@ export function composeOperationalReviewDay(
         seenRequirementKeys.add(slot.requirementKey);
         const record = facts.evidenceRecords.find((row) => row.id === slot.recordId) ?? null;
         occurrences.push({
+          equipmentLabel: historical.targetKind === "ASSET" ? "Equipment" : undefined,
           spaceId,
           parentUnitId: historical.unitId,
           departmentId: historical.departmentId,

@@ -1,3 +1,4 @@
+import { formatLocalDateLabel } from "@/lib/canonical-logs/evidence-field-display";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
@@ -109,12 +110,12 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
         <p className="text-xs text-zinc-600">
           {view.departmentName}
           {view.timingContextLabel ? ` · ${view.timingContextLabel}` : ""}
-          {` · ${view.operationalDateKey}`}
+          {` · ${formatLocalDateLabel(view.operationalDateKey)}`}
         </p>
         <p className="text-xs text-zinc-500">
           {view.completedAtLabel}
           {view.completedByLabel ? ` · ${view.completedByLabel}` : ""}
-          {view.catalogVersion != null ? ` · Catalog version ${view.catalogVersion}` : ""}
+          {view.catalogVersion != null ? ` · Form version ${view.catalogVersion}` : ""}
         </p>
 
         <RecordFlagExplanation flag={flag} />

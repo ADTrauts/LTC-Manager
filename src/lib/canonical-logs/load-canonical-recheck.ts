@@ -10,7 +10,7 @@ import type { OperationalEvidenceFieldType, PrismaClient } from "@prisma/client"
 
 import { parseCatalogEvidenceRules, type CatalogEvidenceRule } from "./evidence-rules";
 import { formatEvidenceFieldDisplay } from "./evidence-field-display";
-import { parseLogSubmissionSnapshot } from "./snapshot";
+import { readDisplaySnapshot } from "./snapshot";
 import { resolveAttachmentTargetLabel } from "./target-labels";
 
 export type CanonicalRecheckForm = {
@@ -93,7 +93,7 @@ export async function loadCanonicalRecheckForm(input: {
   });
   if (!attachment || attachment.departmentId !== origin.departmentId) return null;
 
-  const snapshot = parseLogSubmissionSnapshot(origin.templateSnapshotJson);
+  const snapshot = readDisplaySnapshot(origin.templateSnapshotJson);
   if (!snapshot) return null;
 
   const target =
@@ -139,7 +139,7 @@ export async function loadCanonicalRecheckForm(input: {
     catalogVersion: snapshot.catalog.version,
     targetLabel: target,
     originalValueLabel: originalValue ? [
-      group ? `${group.label} · row ${originalValue.rowSequence}` : null, originalValue.label,
+      group ? `${group.label} · row ${originalValue.rowSequence}` : null, primary?.label ?? originalValue.label,
       formatEvidenceFieldDisplay({ ...originalValue, unitLabel: primary?.unitLabel }),
     ].filter(Boolean).join(" · ") : "Recorded",
     originalAtLabel: origin.occurredAt.toLocaleString(),

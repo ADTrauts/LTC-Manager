@@ -15,8 +15,8 @@ import { attachmentWhereOn } from "./effective-from";
 
 import { evidenceCanCreateIssue } from "./evidence-rules";
 import { scoreInspectionSnapshot, type InspectionScore } from "./inspection-score";
-import { formatEvidenceFieldDisplay } from "./evidence-field-display";
-import { parseLogSubmissionSnapshot, type LogSubmissionSnapshotV2 } from "./snapshot";
+import { formatEvidenceFieldDisplay, recordTimestampFormat } from "./evidence-field-display";
+import { readDisplaySnapshot, type LogSubmissionSnapshotV2 } from "./snapshot";
 import { productStatusFromEvidenceStatus } from "./run-presentation";
 import { formatLocalTime12h } from "./timing-display";
 import { resolveAttachmentTargetLabel } from "./target-labels";
@@ -93,7 +93,7 @@ export type RunLogRecordView = {
 };
 
 function parseSnapshot(raw: unknown): LogSubmissionSnapshotV2 | null {
-  return parseLogSubmissionSnapshot(raw);
+  return readDisplaySnapshot(raw);
 }
 
 type SavedValue = {
@@ -135,7 +135,7 @@ export function presentSavedRecordFields(values: readonly SavedValue[], rawSnaps
   return prepared.map(({ value, group, field }) => {
     const groupKey = value.groupKey || null;
     const rowKey = value.rowKey || null;
-    let label = value.label;
+    let label = groupKey ? value.label : field?.label ?? value.label;
     if (groupKey) {
       const seen = rowNumbers.get(groupKey) ?? new Map<string, number>();
       if (!seen.has(rowKey ?? "")) seen.set(rowKey ?? "", seen.size + 1);
@@ -330,6 +330,8 @@ async function composeRunLogRecordView(input: {
   }>;
 }): Promise<RunLogRecordView> {
   const stub = input.stub;
+  const timezone = await loadFacilityTimezone(input.client, input.facilityId);
+  const timestamp = recordTimestampFormat(timezone);
   const snapshot = parseSnapshot(stub.templateSnapshotJson);
   const catalogName = snapshot?.catalog.name ?? stub.templateName;
   const displayName =
@@ -412,7 +414,7 @@ async function composeRunLogRecordView(input: {
     return {
       id: row.id,
       displayValue: linkedReading(row.values, row.templateSnapshotJson),
-      atLabel: row.occurredAt.toLocaleString(),
+      atLabel: timestamp.format(row.occurredAt),
       statusLabel: row.outOfStandard ? status.label : "In standard",
     };
   });
@@ -424,7 +426,7 @@ async function composeRunLogRecordView(input: {
           facilityId: input.facilityId,
           departmentId: stub.departmentId,
           catalogDefinition: { status: "PUBLISHED" },
-          ...attachmentWhereOn(getFacilityServiceDate(await loadFacilityTimezone(input.client, input.facilityId))),
+          ...attachmentWhereOn(getFacilityServiceDate(timezone)),
         },
         select: { id: true },
       })
@@ -452,7 +454,7 @@ async function composeRunLogRecordView(input: {
         id: origin.id,
         label: originSnapshot?.catalog.name ?? origin.templateName,
         displayValue: linkedReading(origin.values, origin.templateSnapshotJson),
-        atLabel: origin.occurredAt.toLocaleString(),
+        atLabel: timestamp.format(origin.occurredAt),
       };
     }
   }
@@ -470,7 +472,7 @@ async function composeRunLogRecordView(input: {
     statusLabel: status.label,
     isException: status.exception,
     needsSupervisorReview: stub.status === "NEEDS_REVIEW",
-    completedAtLabel: stub.occurredAt.toLocaleString(),
+    completedAtLabel: timestamp.format(stub.occurredAt),
     completedByLabel: stub.recordedByLabel,
     operationalDateKey: toServiceDateKey(stub.operationalDate),
     catalogInstructions: snapshot?.catalog.instructions ?? null,
@@ -500,7 +502,7 @@ async function composeRunLogRecordView(input: {
     amendments: input.corrections.map((c) => ({
       id: c.id,
       reason: c.reason,
-      atLabel: c.createdAt.toLocaleString(),
+      atLabel: timestamp.format(c.createdAt),
       byLabel: c.correctedByLabel,
     })),
     attachments: attachmentRows.map((row) => ({
@@ -510,7 +512,7 @@ async function composeRunLogRecordView(input: {
       originalFilename: row.originalFilename,
       contentType: row.contentType,
       uploadedByLabel: row.uploadedByLabel,
-      createdAtLabel: row.createdAt.toLocaleString(),
+      createdAtLabel: timestamp.format(row.createdAt),
     })),
     fields,
   };

@@ -151,6 +151,7 @@ function world() {
   ];
 
   const client = {
+    facility: { findUnique: async () => ({ timezone: "America/New_York" }) },
     $queryRaw: async (sql: TemplateStringsArray, scope: string) => {
       assert.match(sql.join("?"), /pg_advisory_xact_lock/);
       assert.equal(JSON.parse(scope)[1], "scheduled");
@@ -272,6 +273,7 @@ test("partner submit follows role and active department", async () => {
       recordId: String(record.id),
     });
     assert.equal(viewed?.displayName, "Cooler log");
+    assert.match(viewed!.completedAtLabel, / E[SD]T$/);
   }
 });
 

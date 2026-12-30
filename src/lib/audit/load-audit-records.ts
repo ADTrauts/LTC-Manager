@@ -9,7 +9,7 @@ import type { OperationalEvidenceFieldValue, Prisma, PrismaClient } from "@prism
 import { serializeEvidenceFieldForCsv, formatEvidenceFieldDisplay } from "@/lib/canonical-logs/evidence-field-display";
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { loadPublishedCyclesForLogsDateRange } from "@/lib/canonical-logs/load-published-cycles-for-logs";
-import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
+import { parseLogSubmissionSnapshot, readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import { parseRepeatingGroups, evaluateCalculations, parseCalculations, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
 import { mapReviewAttachmentSegments } from "@/lib/operational-review/review-fact-maps";
 import {
@@ -176,7 +176,7 @@ function projectScalarRecordResponses(
   primary: OperationalEvidenceFieldValue | undefined;
   responses: NonNullable<AuditRecordFact["scalarResponses"]>;
 } {
-  const snapshot = parseLogSubmissionSnapshot(snapshotJson);
+  const snapshot = readDisplaySnapshot(snapshotJson);
   const fields = new Map(snapshot?.catalog.fields.map((field) => [field.fieldKey, field]));
   const scalars = values
     .filter((value) => !value.groupKey)
@@ -193,7 +193,7 @@ function projectScalarRecordResponses(
     primary,
     responses: scalars.map((value) => ({
       fieldKey: value.fieldKey,
-      column: value.label,
+      column: fields.get(value.fieldKey)?.label ?? value.label,
       value: serializeEvidenceFieldForCsv(value),
       unit: fields.get(value.fieldKey)?.unitLabel ?? "",
       outOfStandard: value.outOfStandard,

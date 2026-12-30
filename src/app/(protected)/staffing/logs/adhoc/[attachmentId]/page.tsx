@@ -1,3 +1,4 @@
+import { displayMeasurementFields } from "@/lib/canonical-logs/snapshot";
 import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
 import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
 import { departmentUsesCanonicalRecords } from "@/lib/canonical-logs/record-engine-store";
@@ -89,7 +90,7 @@ export default async function AdHocCanonicalLogPage({ params }: Props) {
         timingContextLabel="As needed"
         catalogInstructions={attachment.catalogDefinition.instructions}
         localInstructions={attachment.localInstructions}
-        fields={attachment.catalogDefinition.fields.map((f) => ({
+        fields={displayMeasurementFields(attachment.catalogStableKey, attachment.localDisplayLabel, attachment.catalogDefinition.fields).map((f) => ({
           fieldKey: f.fieldKey,
           label: f.label,
           fieldType: f.fieldType,

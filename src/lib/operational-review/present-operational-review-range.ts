@@ -22,6 +22,7 @@ import {
   incompletePreventiveChecks,
   preventiveMaintenanceSummary,
   presentOperationalReviewDay,
+  reviewRequirementLabel,
   workOrderActivityLabel,
   type LocationFilterOption,
   type OperationalReviewDayPresentation,
@@ -200,13 +201,14 @@ export function presentOperationalReviewRange(
         row.windowStartLocal ?? "",
         row.windowEndLocal ?? "",
       ].join("\u0000");
+      const requirement = reviewRequirementLabel(row);
+      const location = row.equipmentLabel ?? day.locations.find((loc) => loc.spaceId === row.spaceId)?.displayLabel;
       const current = missedByRequirement.get(key) ?? {
-        label: `${row.slotLabel || row.catalogStableKey}${row.spaceId ? "" : ""}`,
+        label: requirement,
         days: new Set<string>(),
         spaceId: row.spaceId,
       };
-      const location = day.locations.find((loc) => loc.spaceId === row.spaceId)?.displayLabel;
-      current.label = location ? `${row.slotLabel || row.catalogStableKey} — ${location}` : row.slotLabel || row.catalogStableKey;
+      current.label = location ? `${requirement} — ${location}` : requirement;
       current.days.add(day.serviceDate);
       missedByRequirement.set(key, current);
     }

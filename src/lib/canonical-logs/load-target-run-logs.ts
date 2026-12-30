@@ -4,6 +4,7 @@
  * A room does not inherit Asset Logs, and Location Function does not add rooms.
  */
 
+import { readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
 import {
   vendorPeriodIdOnDate, whereForOperationPeriod, withOperatorPeriod, type OperatorPeriodRow,
@@ -341,6 +342,7 @@ export async function loadTargetRunLogs(input: {
       operationalDate: true,
       catalogDefinitionId: true,
       templateVersion: true,
+      templateSnapshotJson: true,
       outOfStandard: true,
       values: {
         select: { valueNumber: true, fieldType: true, fieldKey: true },
@@ -371,8 +373,8 @@ export async function loadTargetRunLogs(input: {
   const clock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
   const submissions = evidence.map((row) => {
     const numeric = row.values.find((v) => v.valueNumber != null);
-    const owner = rows.find((r) => r.id === row.logAttachmentId);
-    const field = owner?.catalogDefinition.fields.find((f) => f.fieldKey === numeric?.fieldKey);
+    const captured = readDisplaySnapshot(row.templateSnapshotJson);
+    const field = captured?.catalog.fields?.find((f) => f.fieldKey === numeric?.fieldKey);
     return {
       id: row.id,
       logAttachmentId: row.logAttachmentId,

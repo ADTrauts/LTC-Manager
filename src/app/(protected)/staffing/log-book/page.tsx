@@ -1,5 +1,5 @@
 import { formatEvidenceFieldDisplay, formatLocalDateLabel, formatLocalClockLabel } from "@/lib/canonical-logs/evidence-field-display";
-import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
+import { readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import Link from "next/link";
 import { unstable_noStore as noStore } from "next/cache";
 import { cookies } from "next/headers";
@@ -10,7 +10,7 @@ import { hasAtLeastRole } from "@/lib/access";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
 import {
-  logBookChoices, logBookQuery, resolveLogBookDepartment,
+  equipmentRoomLabel, logBookChoices, logBookQuery, resolveLogBookDepartment,
 } from "@/lib/operational-evidence/log-book";
 import { formatInspectionLogBookLine, scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { repeatLogBookSummary } from "@/lib/canonical-logs/template-structure";
@@ -313,7 +313,8 @@ export default async function EvidenceLogBookPage({
       </form>
 
       <BookResults records={result.records} total={result.total} page={page} pageCount={pageCount}
-        query={query} timezone={timezone} eventsOnly={eventsOnly} unitNameById={unitNameById} assetNameById={assetNameById} />
+        query={query} timezone={timezone} eventsOnly={eventsOnly} unitNameById={unitNameById} assetNameById={assetNameById}
+        equipment={choices.equipment} />
     </section>
   );
 }
@@ -326,7 +327,7 @@ function bookPageUrl(query: URLSearchParams, page: number) {
 
 /** Only summarize saved answers. Keep each repeated answer attached to its row in the full record. */
 function answerSummary(row: BookRow) {
-  const catalog = parseLogSubmissionSnapshot(row.templateSnapshotJson)?.catalog;
+  const catalog = readDisplaySnapshot(row.templateSnapshotJson)?.catalog;
   const fields = new Map(catalog?.fields?.map((field) => [field.fieldKey, field]));
   const rows = new Set<string>();
   const exceptions = new Set<string>();
@@ -340,7 +341,7 @@ function answerSummary(row: BookRow) {
       const field = fields.get(value.fieldKey);
       const answer = formatEvidenceFieldDisplay({ ...value, unitLabel: field?.unitLabel });
       if (answer && answer !== "—") scalar.push({
-        text: `${value.label} · ${answer}`, sequence: field?.displaySequence ?? Number.MAX_SAFE_INTEGER,
+        text: `${field?.label ?? value.label} · ${answer}`, sequence: field?.displaySequence ?? Number.MAX_SAFE_INTEGER,
         flagged: value.outOfStandard,
       });
     }
@@ -352,7 +353,7 @@ function answerSummary(row: BookRow) {
 }
 
 function BookResults({
-  records, total, page, pageCount, query, timezone, eventsOnly, unitNameById, assetNameById,
+  records, total, page, pageCount, query, timezone, eventsOnly, unitNameById, assetNameById, equipment,
 }: {
   records: BookRow[];
   total: number;
@@ -363,6 +364,7 @@ function BookResults({
   eventsOnly?: boolean;
   unitNameById: ReadonlyMap<string, string>;
   assetNameById: ReadonlyMap<string, string>;
+  equipment: Awaited<ReturnType<typeof logBookChoices>>["equipment"];
 }) {
   const timestamp = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone, year: "numeric", month: "short", day: "numeric",
@@ -412,9 +414,11 @@ function BookResults({
                 </div>
                 <div className="space-y-1">
                   {asset ? <p className="font-medium">{asset}</p> : null}
-                  {row.placeLabelSnapshot ? <p>{row.placeLabelSnapshot}</p> :
-                    row.assetId ? <p className="records-muted">Room at entry unknown</p> :
-                      location ? <p>{location}</p> : null}
+                  {row.assetId ? (
+                    <p className="records-muted">{equipmentRoomLabel(
+                      row.placeLabelSnapshot, equipment.get(row.assetId)?.currentRoom,
+                    )}</p>
+                  ) : row.placeLabelSnapshot || location ? <p>{row.placeLabelSnapshot || location}</p> : null}
                   {answers.map((line, index) => <p key={index} className="line-clamp-2 text-[13px] text-slate-700">{line}</p>)}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 md:justify-end">
@@ -442,7 +446,9 @@ function BookResults({
                   <p>Occurred {instant(row.occurredAt)}</p>
                   <p>Recorded {instant(row.recordedAt)}</p>
                   {row.synchronizedAt ? <p>Synced {instant(row.synchronizedAt)}</p> : null}
-                  {asset ? <p>Equipment uses its current name. Room information comes from the saved entry.</p> : null}
+                  {asset ? <p>Equipment uses its current name. {row.placeLabelSnapshot
+                    ? "The room was saved with this entry."
+                    : "This entry has no saved room. Room filters use saved locations only."}</p> : null}
                 </div>
               </details>
             </li>

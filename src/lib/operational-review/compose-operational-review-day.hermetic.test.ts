@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { AuditRecordResult, AuditRecordSlot } from "@/lib/audit/audit-records";
+import { auditOperationalRecords, type AuditRecordResult, type AuditRecordSlot } from "@/lib/audit/audit-records";
 import { daypartWindowsForCadence } from "@/lib/logs-architecture/timing";
 import { resolveCycleWindowInstants } from "@/lib/operational-cycles/cycle-windows";
 import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types";
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
 
 import { composeOperationalReviewDay } from "./compose-operational-review-day";
+import { composeOperationalReviewRange } from "./compose-operational-review-range";
 import { presentOperationalReviewDay } from "./present-operational-review-day";
+import { presentOperationalReviewRange } from "./present-operational-review-range";
 import type {
   OperationalReviewDayFacts,
   ReviewAttachmentSegmentFact,
@@ -52,7 +54,6 @@ function coolerAttachment(
     spaceId: "space-1",
     unitId: "unit-1",
     targetDepartmentId: null,
-    operationalTypeKey: null,
     dailyWindows: windows("TWICE_DAILY"),
     cycleSelections: [],
     catalogDefinition: {
@@ -135,25 +136,6 @@ function facts(overrides?: Partial<OperationalReviewDayFacts>): OperationalRevie
         displayLabel: "Main Kitchen",
         parentUnitId: "unit-1",
         parentUnitLabel: "Central Kitchen",
-      },
-    ],
-    profiles: [
-      {
-        id: "p1",
-        departmentId: "d1",
-        version: 1,
-        status: "RETIRED",
-        activatedAt: new Date("2026-09-01T12:00:00.000Z"),
-        retiredAt: new Date("2026-09-05T12:00:00.000Z"),
-      },
-    ],
-    otBindings: [
-      {
-        profileId: "p1",
-        spaceId: "space-1",
-        operationalTypeKey: "servery",
-        operationalTypeName: "Servery",
-        archetypeIsActive: true,
       },
     ],
     attachmentSegments: [],
@@ -297,45 +279,44 @@ test("cycle version for Sept 1 uses v1 timing, not v2", () => {
 });
 
 test("a historical room label comes from Facility identity, not a profile", () => {
-  const model = composeOperationalReviewDay(
-    facts({
-      serviceDate: "2026-09-02",
-      profiles: [
-        {
-          id: "p1",
-          departmentId: "d1",
-          version: 1,
-          status: "RETIRED",
-          activatedAt: new Date("2026-09-01T12:00:00.000Z"),
-          retiredAt: new Date("2026-09-05T12:00:00.000Z"),
-        },
-        {
-          id: "p2",
-          departmentId: "d1",
-          version: 2,
-          status: "ACTIVE",
-          activatedAt: new Date("2026-09-05T12:00:00.000Z"),
-          retiredAt: null,
-        },
-      ],
-      otBindings: [
-        {
-          profileId: "p1",
-          spaceId: "space-1",
-          operationalTypeKey: "servery",
-          operationalTypeName: "Servery",
-          archetypeIsActive: true,
-        },
-        {
-          profileId: "p2",
-          spaceId: "space-1",
-          operationalTypeKey: "retail",
-          operationalTypeName: "Retail",
-          archetypeIsActive: true,
-        },
-      ],
-    }),
-  );
+  const historicalInput = {
+    ...facts({ serviceDate: "2026-09-02" }),
+    profiles: [
+      {
+        id: "p1",
+        departmentId: "d1",
+        version: 1,
+        status: "RETIRED",
+        activatedAt: new Date("2026-09-01T12:00:00.000Z"),
+        retiredAt: new Date("2026-09-05T12:00:00.000Z"),
+      },
+      {
+        id: "p2",
+        departmentId: "d1",
+        version: 2,
+        status: "ACTIVE",
+        activatedAt: new Date("2026-09-05T12:00:00.000Z"),
+        retiredAt: null,
+      },
+    ],
+    otBindings: [
+      {
+        profileId: "p1",
+        spaceId: "space-1",
+        operationalTypeKey: "servery",
+        operationalTypeName: "Servery",
+        archetypeIsActive: true,
+      },
+      {
+        profileId: "p2",
+        spaceId: "space-1",
+        operationalTypeKey: "retail",
+        operationalTypeName: "Retail",
+        archetypeIsActive: true,
+      },
+    ],
+  };
+  const model = composeOperationalReviewDay(historicalInput);
   assert.equal("operationalTypeKey" in (model.locations[0] ?? {}), false);
   assert.equal(model.locations[0]?.displayLabel, "Main Kitchen");
   assert.equal(model.locations[0]?.displayLabelIsHistorical, false);
@@ -830,6 +811,74 @@ test("the summary uses the supplied audit result instead of a later clock", () =
     slots: [sharedSlot("WAIVED")],
   });
   assert.deepEqual(waived.evidence.occurrences.map((row) => row.state), ["waived"]);
+});
+
+test("equipment misses keep their scoped audit name and form without inventing a room", () => {
+  const cooler = coolerAttachment({
+    targetKind: "ASSET",
+    assetId: "cedar",
+    spaceId: null,
+    unitId: null,
+    dailyWindows: [{ label: "Afternoon", startLocal: "14:00", endLocal: "18:00", displaySequence: 1 }],
+  });
+  const days = ["2026-09-02", "2026-09-03"].map((serviceDate) => {
+    const input = facts({ serviceDate });
+    const audit = auditOperationalRecords({
+      fromDateKey: serviceDate,
+      toDateKey: serviceDate,
+      now: input.now,
+      todayKey: input.todayKey,
+      departmentId: "d1",
+      facilityTimezone: input.timezone,
+      segments: [cooler],
+      spaces: [],
+      placeNames: [],
+      assetLabels: new Map([["cedar", "Cedar Reach-in Cooler · C1"]]),
+      records: [],
+      waivers: [],
+    });
+    return composeOperationalReviewDay(input, audit);
+  });
+  const day = days[0]!;
+  const { evidence, summaryItems } = presentOperationalReviewDay(day, { todayKey: "2026-09-15" });
+  assert.equal(evidence.attention.length, 1);
+  const miss = evidence.attention[0]!;
+  assert.equal(miss.locationLabel, "Cedar Reach-in Cooler · C1 (current name)");
+  assert.equal(miss.requirementLabel, "Cooler Temperature Log · Afternoon");
+  assert.equal(miss.spaceId, null);
+  assert.equal(miss.stateLabel, "Missed");
+  assert.equal(summaryItems.find((item) => item.id === "evidence-missed")?.count, 1);
+  const room = presentOperationalReviewDay(day, { spaceId: "space-1", todayKey: "2026-09-15" });
+  assert.equal(room.evidence.attention.length, 0);
+
+  const range = presentOperationalReviewRange(composeOperationalReviewRange({
+    days, startServiceDate: "2026-09-02", endServiceDate: "2026-09-03", todayKey: "2026-09-15",
+  }));
+  assert.equal(range.repeatedEvidence.length, 1);
+  assert.equal(range.repeatedEvidence[0]?.missedDays, 2);
+  assert.match(range.repeatedEvidence[0]!.label, /Cooler Temperature Log · Afternoon — Cedar Reach-in Cooler/);
+});
+
+test("an equipment record keeps the saved place even when the current equipment name is unavailable", () => {
+  const slot: AuditRecordSlot = {
+    ...sharedSlot("COMPLETE"),
+    spaceId: null,
+    assetId: "old-equipment",
+    placeLabel: "Equipment · Recorded at Old Servery",
+    placeLabelCertainty: "SNAPSHOT",
+    record: {
+      id: "saved", occurredAt: null, recordedAt: null, recordedByLabel: null,
+      valueNumber: 36, valueText: null, outOfStandard: false, correctiveActionText: null,
+      templateVersion: 1, status: "COMPLETED",
+    },
+  };
+  const model = composeOperationalReviewDay(facts({ serviceDate: slot.serviceDate }), {
+    fromDateKey: slot.serviceDate, toDateKey: slot.serviceDate, legacyDates: [], slots: [slot],
+  });
+  const { completed } = presentOperationalReviewDay(model, { todayKey: "2026-12-15" }).evidence;
+  assert.equal(completed[0]?.locationLabel, slot.placeLabel);
+  assert.equal(completed[0]?.requirementLabel, "Cooler");
+  assert.equal(completed[0]?.recordId, "saved");
 });
 
 function sharedSlot(slotState: AuditRecordSlot["slotState"]): AuditRecordSlot {

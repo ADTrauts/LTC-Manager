@@ -1,4 +1,5 @@
-import { canOpenDepartmentBook, eventPredicate, eventRegisterCsv, logBookQuery } from "./log-book";
+import { equipmentRoomAtSubmission } from "../canonical-logs/submit-canonical-log";
+import { canOpenDepartmentBook, equipmentRoomLabel, eventPredicate, eventRegisterCsv, logBookQuery, savedRoomPredicate } from "./log-book";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -257,4 +258,38 @@ test("the as-needed CSV retains zero, units, repeated choices and correction cou
   assert.equal(csv.split("\r\n").length, 2);
   assert.match(csv, /"'\=HYPERLINK\(""test""\)"/);
   assert.match(csv, /"1","Reading = 0 ppm\nProduct \[A\] · OK = No"/);
+});
+
+test("equipment room capture is facility and department scoped and ignores inconsistent placement", async () => {
+  const room = { id: "room-a", unitId: "unit", facilityId: "f", name: "Prep" };
+  const tx = { asset: { findFirst: async ({ where }: { where: unknown }) => {
+    assert.deepEqual(where, { id: "asset", departmentId: "d", unit: { facilityId: "f" } });
+    return { unitId: "unit", space: room };
+  } } } as unknown as Parameters<typeof equipmentRoomAtSubmission>[0];
+  const saved = await equipmentRoomAtSubmission(tx, "f", "d", "asset");
+  assert.deepEqual(saved, { id: "room-a", name: "Prep" });
+  room.name = "Receiving";
+  assert.equal(equipmentRoomLabel(saved?.name, room.name), "Recorded in Prep");
+  assert.equal(equipmentRoomLabel(null, room.name), "Current room · Receiving");
+  assert.equal(equipmentRoomLabel(null, null), "Room not recorded");
+  room.unitId = "different";
+  assert.equal(await equipmentRoomAtSubmission(tx, "f", "d", "asset"), null);
+  room.unitId = "unit";
+  room.facilityId = "other";
+  assert.equal(await equipmentRoomAtSubmission(tx, "f", "d", "asset"), null);
+});
+
+test("room filters and event exports use recorded equipment placement, never the live relation", () => {
+  assert.deepEqual(savedRoomPredicate("room-a"), { OR: [
+    { spaceId: "room-a" },
+    { assetId: { not: null }, spaceId: null, placeLabelSnapshot: { not: null },
+      templateSnapshotJson: { path: ["equipmentRoomId"], equals: "room-a" } },
+  ] });
+  const at = new Date("2026-12-29T15:00Z");
+  const row = {
+    id: "entry", operationalDate: at, recordedAt: at, occurredAt: at, templateVersion: 1,
+    templateName: "Reading", status: "COMPLETED", _count: { corrections: 0 },
+    placeLabelSnapshot: "Prep", assetId: "asset", templateSnapshotJson: { equipmentRoomId: "room-a" }, values: [],
+  } as unknown as Parameters<typeof eventRegisterCsv>[0][number];
+  assert.match(eventRegisterCsv([row], "Food"), /"Prep","","room-a","asset"/);
 });

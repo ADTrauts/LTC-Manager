@@ -71,7 +71,6 @@ function attachment(): LogAttachmentForResolve {
     spaceId: null,
     unitId: null,
     targetDepartmentId: null,
-    operationalTypeKey: null,
     dailyWindows: windows.map((window, index) => ({
       label: window.label,
       startLocal: window.startLocal,
@@ -160,8 +159,6 @@ test("Phase 3.1 — Morning 55°F plus a 38°F recheck leaves Afternoon open", (
     facilityTimezone: TZ,
     departmentId: "dept",
     segments: [attachment()],
-    profiles: [],
-    bindings: [],
     spaces: [],
     placeNames: [],
     records: [
@@ -294,7 +291,8 @@ test("Phase 3.1 — recheck route is usable for scheduled attachments and ad hoc
   assert.match(recheckPage, /Original reading/);
   assert.doesNotMatch(recheckPage, /timingMode/);
   assert.doesNotMatch(recheckLoader, /AD_HOC/);
-  assert.match(recheckLoader, /parseLogSubmissionSnapshot/);
+  assert.match(recheckLoader, /readDisplaySnapshot\(origin\.templateSnapshotJson\)/);
+  assert.match(source("src/lib/canonical-logs/snapshot.ts"), /const snapshot = parseLogSubmissionSnapshot\(raw\)/);
   assert.match(recheckLoader, /facilityId: input\.facilityId/);
 
   assert.match(recordPage, /\/staffing\/logs\/records\/\$\{view\.id\}\/recheck/);
