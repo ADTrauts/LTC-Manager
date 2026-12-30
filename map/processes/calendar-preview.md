@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-29
-revision: 451275c98e5f0243c0e38aa5f4c90e82a83ed90b
+verified_on: 2026-12-30
+revision: e5c6261f66df69ae6d3f3c584b537cdc7b574d99
 ---
 
 # Shorter Thursday hours after reload
@@ -23,5 +23,7 @@ revision: 451275c98e5f0243c0e38aa5f4c90e82a83ed90b
 **Why a staffing count can be missing.** The agenda shows the place once when a single displayed location matches the requirement by kind and ID. A Unit can cover more than the visible Space, so a separate Unit requirement keeps its label. If Coverage is unavailable, the manager’s service dialog keeps verified hours and any decision status. It withholds counts and explains why. A missing count does not mean zero staff are required. See [`projectManagerDay`](../../src/lib/calendar-preview/manager-calendar-model.ts), [the Calendar component](../../src/components/operational-calendar/operational-calendar.tsx) and [the focused service test](../../src/lib/calendar-preview/manager-calendar.hermetic.test.ts).
 
 **Why Thursday changes while Friday stays empty and the café keeps its hours.** Week and Month keep the selected day’s full agenda and Coverage. Neighboring eligible dates receive compact summaries from [`loadManagerRangeSummaries`](../../src/lib/calendar-preview/manager-calendar-range.ts). Thursday, January 7 is the saved decision date for the Retail counter, so that cell can show the 11 AM replacement and review. Friday has no published counter Cycle, so it stays empty. The café on the same Unit keeps Thursday’s ordinary 10 AM Retail window because the decision is scoped to the counter. A later operator date stays a generic unavailable cell. Check [the range service test](../../src/lib/calendar-preview/manager-calendar-range.hermetic.test.ts) and [the grid test](../../src/components/operational-calendar/manager-calendar-grid.hermetic.test.tsx).
+
+**Why a date says “+1 more”.** The [manager grid](../../src/components/operational-calendar/manager-calendar-grid.tsx) shows two named entries in Month and four in Week before counting the rest. At [Calendar widths up to 760 pixels](../../src/components/operational-calendar/calendar-css.ts), each distinct symbol appears once. Only additional entries sharing a symbol count as more. An observance, an approved retail lunch and an ordinary resident lunch have three different symbols. Two ordinary services with the same symbol share it and add one to the count. Empty and loading indicators do not change that count. Week counts additional start times separately. See the [compact and wide grid cases](../../src/components/operational-calendar/manager-calendar-grid.hermetic.test.tsx).
 
 **How a range stays within scope.** The [decision reader](../../src/lib/calendar-activation/governing.ts) finds the latest edition for each authorized date, including withdrawals, and reads only those pairs. If the latest edition cannot be verified, that date becomes unavailable. The [Rhythm reader](../../src/lib/calendar-preview/data.ts) checks which versions belong to the current operator before it reads their locations or times. If no version qualifies after a handover, no details are read. A failed batch ends the reads for that request. If only Coverage fails and the transaction completes, the selected day keeps verified hours and withholds staffing counts.
