@@ -4,11 +4,18 @@
  * docs/department-administration/14_RUN_SURFACE_REFERENCE_FREEZE.md
  */
 import { unstable_noStore as noStore } from "next/cache";
-import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
+import { redirect, notFound } from "next/navigation";
 
 import { ExceptionFirstLocationsBoard } from "@/components/exception-first-locations-board";
 import { RoundsScreen } from "@/components/locations/rounds-screen";
 import { getSession } from "@/lib/auth";
+import { ResetRoomDepartment } from "@/components/unit-workspace/room-department-picker";
+import { DEVICE_FACILITY_COOKIE, DEVICE_UNIT_COOKIE } from "@/lib/device-cookie";
+import { resolveDefaultHomePath } from "@/lib/nav-zones";
+import { roomDeviceAllows } from "@/lib/unit-workspace/space/room-department";
+import { ACTIVE_DEPARTMENT_COOKIE } from "@/lib/department-nav";
+import { loadRoomChoices } from "@/lib/unit-workspace/space/load-room-department";
 import { resolveDepartmentAccess } from "@/lib/department-authority/resolve";
 import { locationReasonScope } from "@/lib/locations/exception-first/explain-risk";
 import { prisma } from "@/lib/prisma";
@@ -49,6 +56,19 @@ export default async function UnitsPage({
     return <RoundsScreen />;
   }
 
+  const cookieJar = await cookies();
+  if (session.authKind === "employee" || session.authMethod === "QUICK_PIN") {
+    // PIN users work from their own assignment list, never the full supervisor board.
+    const lockedUnitId = cookieJar.get(DEVICE_UNIT_COOKIE)?.value?.trim() || undefined;
+    if (!roomDeviceAllows({
+      facilityId: session.facilityId,
+      deviceFacilityId: cookieJar.get(DEVICE_FACILITY_COOKIE)?.value,
+      deviceUnitId: lockedUnitId,
+      activeUnitId: session.activeUnitId,
+    })) notFound();
+    redirect(resolveDefaultHomePath({ ...session, authKind: "employee", lockedUnitId }));
+  }
+
   const canConfigureFacility = hasAtLeastRole(session.role, "MANAGER");
 
   const loaded = await loadLocationsView(session);
@@ -56,18 +76,43 @@ export default async function UnitsPage({
     loaded.view && !loaded.error
       ? collectActionableLandingSpaces(loaded.view)
       : { refs: [], ancestry: [] };
+  const saved = cookieJar.get(ACTIVE_DEPARTMENT_COOKIE)?.value?.trim();
+  const stale = saved && (loaded.view?.lensMode !== "DEPARTMENT" ||
+    loaded.view.departmentSnapshots[0]?.departmentId !== saved);
+  if (stale && !loaded.error) return <ResetRoomDepartment />;
+  const choices = loaded.view
+    ? await loadRoomChoices(session, loaded.view, collected.refs)
+    : new Map<string, never>();
+  // Runtime groups by physical room. Never give it two competing departments.
+  const refs = [...choices.values()].flatMap(({ ref, choice }) =>
+    choice.kind === "open" ? [ref] : []);
+  const prompts = [...choices.values()].flatMap(({ ref, choice }) => {
+    if (!ref.unitId || (choice.kind !== "choose" && choice.kind !== "setup")) return [];
+    return [{
+      spaceId: ref.spaceId,
+      name: ref.displayName || "Room",
+      place: [ref.floorName, ref.neighborhoodName].filter(Boolean).join(" · "),
+      label: choice.kind === "choose" ? "Choose a department" : "Room setup",
+      href: `/unit/${encodeURIComponent(ref.unitId)}?space=${encodeURIComponent(ref.spaceId)}`,
+    }];
+  });
+  const denied = collected.refs.length > 0 && !choices.size;
   const now = new Date();
   const [runtime, reasonScope] = await Promise.all([
-    collected.refs.length > 0
-      ? loadRuntimeLocationStates({ facilityId: session.facilityId, spaceRefs: collected.refs, now })
+    refs.length > 0
+      ? loadRuntimeLocationStates({ facilityId: session.facilityId, spaceRefs: refs, now })
       : { states: [] },
-    locationReasonScope(session, loaded.view, collected.refs, now, departmentId =>
+    locationReasonScope(session, loaded.view, refs, now, departmentId =>
       resolveDepartmentAccess(prisma, session, { facilityId: session.facilityId, departmentId, now })),
   ]);
   const board = presentExceptionFirstLocationBoard({
-    states: runtime.states,
+    states: runtime.states.filter(({ identity: { location } }) => {
+      const allowed = choices.get(location.spaceId);
+      return allowed?.choice.kind === "open" && location.facilityId === session.facilityId &&
+        location.departmentId === allowed.ref.departmentId && location.unitId === allowed.ref.unitId;
+    }),
     reasonScope,
-    spaceOrder: collected.refs.map((ref) => ref.spaceId),
+    spaceOrder: [...choices.keys()],
   });
 
   const view = loaded.view ?? {
@@ -93,11 +138,13 @@ export default async function UnitsPage({
   return (
     <ExceptionFirstLocationsBoard
       board={board}
+      prompts={prompts}
+      roomOrder={[...choices.keys()]}
       projectionError={loaded.error}
-      canConfigureFacility={canConfigureFacility}
-      lensSummary={lensSummaryLabel(view)}
+      canConfigureFacility={canConfigureFacility && !denied}
+      lensSummary={denied || loaded.error ? null : lensSummaryLabel(view)}
       departmentLabel={
-        view.departmentSnapshots.length === 1
+        !denied && !loaded.error && view.departmentSnapshots.length === 1
           ? view.departmentSnapshots[0]!.label
           : null
       }

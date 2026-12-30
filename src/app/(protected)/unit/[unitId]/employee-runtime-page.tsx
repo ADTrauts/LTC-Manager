@@ -38,6 +38,7 @@ function firstSearchValue(value: string | string[] | undefined): string | null {
 export async function tryRenderEmployeeRuntimeExperience(input: {
   session: FacilitySession;
   unitId: string;
+  roomDepartmentId?: string;
   spaceId?: string | null;
   query?: {
     evidence?: string | string[];
@@ -56,7 +57,8 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
     unitId: input.unitId,
     feature: "jobFlow",
   });
-  if (!department || !isDepartmentJobFlowEnabled(department.key)) {
+  if (!department || (input.roomDepartmentId && department.id !== input.roomDepartmentId) ||
+      !isDepartmentJobFlowEnabled(department.key)) {
     return null;
   }
 
@@ -148,6 +150,7 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
     loaded.completedAssignments.some(row => row.scopeKind === "SPACES"
       ? row.spaceIds.includes(spaceId)
       : row.unitId === input.unitId);
+  if (input.roomDepartmentId && !view.showExecution && !canReviewCompleted) return null;
   if (spaceId && (view.showExecution || canReviewCompleted)) {
     extras.push(<CanonicalSpacePanel
       key={view.showExecution ? "space-offline" : "space-offline-review"}
@@ -202,6 +205,7 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
         {await renderServeryActionChrome({
           session: input.session,
           unitId: input.unitId,
+          roomDepartmentId: input.roomDepartmentId,
           timezone: loaded.timezone,
           now: loaded.now,
         })}
