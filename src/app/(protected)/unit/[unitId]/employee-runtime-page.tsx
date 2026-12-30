@@ -122,9 +122,15 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
   const reportAsset = firstSearchValue(input.query?.reportAsset);
   const reportProblem = firstSearchValue(input.query?.reportProblem);
   const extras: ReactNode[] = [];
-  if (loaded.completedAssignments.length) extras.push(<section key="completed-assignments" className="rounded-xl border border-zinc-200 bg-white p-4" data-testid="employee-completed-assignments">
+  const spaceId = input.spaceId;
+  const completed = spaceId && input.roomDepartmentId
+    ? loaded.completedAssignments.filter(row => row.scopeKind === "SPACES"
+      ? row.spaceIds.includes(spaceId)
+      : row.unitId === input.unitId)
+    : loaded.completedAssignments;
+  if (completed.length) extras.push(<section key="completed-assignments" className="rounded-xl border border-zinc-200 bg-white p-4" data-testid="employee-completed-assignments">
     <h2 className="font-semibold">Completed today</h2>
-    <ul className="mt-2 space-y-3">{loaded.completedAssignments.map(row => <li key={row.id}>
+    <ul className="mt-2 space-y-3">{completed.map(row => <li key={row.id}>
       <p className="text-sm font-medium">{row.roleLabel} · {row.locationLabels?.join(", ") || row.unitName}</p>
       {row.notes ? <p className="whitespace-pre-wrap text-sm text-zinc-600">{row.notes}</p> : null}
     </li>)}</ul>
@@ -144,14 +150,14 @@ export async function tryRenderEmployeeRuntimeExperience(input: {
       </form>
     </section>);
   }
-  const spaceId = input.spaceId;
-  const canReviewCompleted = spaceId && deviceBoundUnitId === input.unitId &&
-    cookieJar.get(DEVICE_FACILITY_COOKIE)?.value === input.session.facilityId &&
-    loaded.completedAssignments.some(row => row.scopeKind === "SPACES"
-      ? row.spaceIds.includes(spaceId)
-      : row.unitId === input.unitId);
+  const onBoundDevice = deviceBoundUnitId === input.unitId &&
+    cookieJar.get(DEVICE_FACILITY_COOKIE)?.value === input.session.facilityId;
+  // Reviewing your own completed work with a password does not unlock offline device access.
+  const personalReview = input.session.authMethod === "PASSWORD" && input.session.authKind === "user" &&
+    (!deviceBoundUnitId || onBoundDevice);
+  const canReviewCompleted = spaceId && completed.length > 0 && (onBoundDevice || personalReview);
   if (input.roomDepartmentId && !view.showExecution && !canReviewCompleted) return null;
-  if (spaceId && (view.showExecution || canReviewCompleted)) {
+  if (spaceId && (view.showExecution || (canReviewCompleted && onBoundDevice))) {
     extras.push(<CanonicalSpacePanel
       key={view.showExecution ? "space-offline" : "space-offline-review"}
       scope={{ facilityId: input.session.facilityId, departmentId: department.id, unitId: input.unitId, spaceId }}

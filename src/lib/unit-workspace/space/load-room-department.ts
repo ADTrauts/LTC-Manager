@@ -16,6 +16,44 @@ import { chooseRoomDepartment, type RoomChoice } from "./room-department";
 
 type Room = { ref: RuntimeLocationSpaceRef; choice: RoomChoice };
 
+async function readRoomAccess(session: FacilitySession, spaceIds: string[], departmentIds: string[]) {
+  const { facilityId } = session;
+  const [selectable, access, spaces] = await Promise.all([
+    resolveSelectableDepartmentsForSession(session),
+    resolveDepartmentAccessMap(prisma, session, { facilityId, departmentIds }),
+    prisma.unitSpace.findMany({
+      where: {
+        facilityId, id: { in: spaceIds }, isActive: true,
+        unit: { facilityId, isActive: true },
+      },
+      select: {
+        id: true, unitId: true,
+        responsibilities: {
+          where: { department: { facilityId, isActive: true } },
+          select: { departmentId: true },
+        },
+      },
+    }),
+  ]);
+  return { access, spaces, names: new Map(selectable.map((row) => [row.id, row.name])) };
+}
+
+/** Job Flow checks the employee's exact assignment, which may be outside their usual units.
+ * Never use this check to grant access to the Locations board or supervisor workspace. */
+export async function employeeRoomDepartment(
+  session: FacilitySession, nav: ActiveDepartmentNavResolution, unitId: string, spaceId: string,
+) {
+  const id = nav.activeDepartmentId;
+  if (!id || !nav.activeOperationalDepartmentKey || nav.showAllDepartmentNav ||
+      !session.facilityId || session.scopeKind !== "facility" || session.accessKind != null) return null;
+  const { access, names, spaces } = await readRoomAccess(session, [spaceId], [id]);
+  const grant = access.get(id);
+  const space = spaces.find((row) => row.id === spaceId && row.unitId === unitId);
+  if (!names.has(id) || grant?.departmentId !== id || grant.mode !== "MANAGE" ||
+      !space?.responsibilities.some((row) => row.departmentId === id)) return null;
+  return id;
+}
+
 /** Both room entry points use the same assignment and access rules. Batch by physical room. */
 export async function loadRoomChoices(
   session: FacilitySession,
@@ -41,26 +79,9 @@ export async function loadRoomChoices(
   }
   if (!groups.size) return rooms;
 
-  const [selectable, access, spaces] = await Promise.all([
-    resolveSelectableDepartmentsForSession(session),
-    resolveDepartmentAccessMap(prisma, session, {
-      facilityId, departmentIds: [...new Set(refs.map((r) => r.departmentId))],
-    }),
-    prisma.unitSpace.findMany({
-      where: {
-        facilityId, id: { in: [...groups.keys()] }, isActive: true,
-        unit: { facilityId, isActive: true },
-      },
-      select: {
-        id: true, unitId: true,
-        responsibilities: {
-          where: { department: { facilityId, isActive: true } },
-          select: { departmentId: true },
-        },
-      },
-    }),
-  ]);
-  const names = new Map(selectable.map((row) => [row.id, row.name]));
+  const { names, access, spaces } = await readRoomAccess(
+    session, [...groups.keys()], [...new Set(refs.map((r) => r.departmentId))],
+  );
   const byId = new Map(spaces.map((space) => [space.id, space]));
   for (const [id, group] of groups) {
     const space = byId.get(id);

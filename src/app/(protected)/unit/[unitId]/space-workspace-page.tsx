@@ -15,11 +15,10 @@ import { getSession } from "@/lib/auth";
 import { hasDietaryDomainCapabilities } from "@/lib/department-admission";
 import { RoomDepartmentPicker, ResetRoomDepartment } from "@/components/unit-workspace/room-department-picker";
 import { roomDeviceAllows } from "@/lib/unit-workspace/space/room-department";
-import { resolveDefaultHomePath } from "@/lib/nav-zones";
 import { ACTIVE_DEPARTMENT_COOKIE } from "@/lib/department-nav";
 import { DEVICE_FACILITY_COOKIE, DEVICE_UNIT_COOKIE } from "@/lib/device-cookie";
 import { resolveRequesterReportAuthority } from "@/lib/operational-requests/authority";
-import { loadRoomDepartment } from "@/lib/unit-workspace/space/load-room-department";
+import { employeeRoomDepartment, loadRoomDepartment } from "@/lib/unit-workspace/space/load-room-department";
 import { resolveSelectedRoomForUnit } from "@/lib/operational-cycles";
 import { prisma } from "@/lib/prisma";
 import { resolveApplicableMenus } from "@/lib/menu-runtime-db";
@@ -83,12 +82,23 @@ export async function SpaceWorkspacePage({
     activeUnitId: session.activeUnitId,
     requestedUnitId: actualUnitId,
   })) notFound();
+  if (viewer.kind === "employee") {
+    if (!resolved.ok || actualUnitId !== unit.id) notFound();
+    const roomDepartmentId = await employeeRoomDepartment(session, deptNav, actualUnitId, spaceId);
+    if (!roomDepartmentId) notFound();
+    const employeeRuntime = await tryRenderEmployeeRuntimeExperience({
+      session, unitId: unit.id, spaceId, query, roomDepartmentId,
+    });
+    if (!employeeRuntime) notFound();
+    return employeeRuntime;
+  }
+
   const decision = await loadRoomDepartment(session, deptNav, actualUnitId, spaceId);
   if (decision.kind === "closed") notFound();
 
   // Never reveal the current parent of a room the viewer cannot open.
   if (!resolved.ok && resolved.reason === "wrong_unit") {
-    if (decision.kind === "unavailable" || viewer.kind === "employee") notFound();
+    if (decision.kind === "unavailable") notFound();
     const params = new URLSearchParams();
     params.set("space", spaceId);
     const unitTab = firstSearchValue(query?.unitTab);
@@ -118,23 +128,11 @@ export async function SpaceWorkspacePage({
         {decision.kind === "choose" ? (
           <RoomDepartmentPicker departments={decision.departments} />
         ) : null}
-        <Link className="inline-flex min-h-11 items-center underline"
-          href={viewer.kind === "employee" ? resolveDefaultHomePath(session) : "/units"}>
-          {viewer.kind === "employee" ? "Back to my work" : "Back to Locations"}
-        </Link>
+        <Link className="inline-flex min-h-11 items-center underline" href="/units">Back to Locations</Link>
       </section>
     );
   }
   const { department, readOnly } = decision;
-  if (viewer.kind === "employee") {
-    if (readOnly) notFound();
-    const employeeRuntime = await tryRenderEmployeeRuntimeExperience({
-      session, unitId: unit.id, spaceId, query, roomDepartmentId: department.id,
-    });
-    if (!employeeRuntime) notFound();
-    return employeeRuntime;
-  }
-
   const loaded = await loadRuntimeLocationState({
     facilityId: session.facilityId,
     spaceRef: {
