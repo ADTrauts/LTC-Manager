@@ -23,10 +23,18 @@ test("placement date edits preserve history and reject overlap with a closed seg
     waiverAllowed: false, localDisplayLabel: null, localInstructions: null,
   };
   let writes = 0;
+  let locked = false;
   const client = {
+    $queryRaw: async (sql: TemplateStringsArray, key: string) => {
+      assert.match(sql.join("?"), /pg_advisory_xact_lock/);
+      assert.deepEqual(JSON.parse(key), ["canonical-log", "assignment", "facility", "checklist"]);
+      locked = true;
+      return [{ locked: 1 }];
+    },
     logAttachment: {
       findFirst: async () => existing,
       findMany: async (query: { where: { id: { not: string } } }) => {
+        assert.ok(locked);
         assert.equal(query.where.id.not, existing.id);
         return [
           { effectiveFrom: new Date("2026-10-15"), effectiveTo: new Date("2026-10-15") },
@@ -54,17 +62,25 @@ test("closing a planned interval preserves schedule history and checks the obser
     else process.env.CANONICAL_LOGS_ENABLED = flag;
   });
   const original = {
-    id: "a", facilityId: "f", departmentId: "d", status: "ACTIVE",
+    id: "a", facilityId: "f", departmentId: "d", status: "ACTIVE", catalogStableKey: "checklist",
     effectiveFrom: new Date("2026-12-01"), effectiveTo: new Date("2027-01-12"),
     updatedAt: new Date("2026-12-01T15:00Z"), retiredAt: null, timingMode: "AD_HOC",
     allowAdHoc: true, calendarDaysOfWeek: [], dailyWindows: [], cycleSelections: [],
     localDisplayLabel: null, localInstructions: null,
   };
   let writes = 0;
+  let locked = false;
   const client = {
+    $queryRaw: async (sql: TemplateStringsArray, key: string) => {
+      assert.match(sql.join("?"), /pg_advisory_xact_lock/);
+      assert.deepEqual(JSON.parse(key), ["canonical-log", "assignment", "f", "checklist"]);
+      locked = true;
+      return [{ locked: 1 }];
+    },
     logAttachment: {
       findFirst: async () => original,
       update: async ({ where, data }: { where: Partial<typeof original>; data: Partial<typeof original> }) => {
+        assert.ok(locked);
         assert.equal(where.status, "ACTIVE");
         assert.deepEqual(where.effectiveTo, original.effectiveTo);
         assert.deepEqual(where.updatedAt, original.updatedAt);

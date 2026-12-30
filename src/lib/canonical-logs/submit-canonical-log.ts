@@ -1,3 +1,4 @@
+import { lockLogWrite } from "./log-write-lock";
 import { operationPeriodWhere, operatorPeriodIdForCreate, withOperatorPeriod } from "@/lib/department-authority/operator-period";
 import type { Prisma, PrismaClient, OperationalTemplatePurposeType } from "@prisma/client";
 import { createHash, randomBytes } from "node:crypto";
@@ -52,6 +53,12 @@ import { followUpRecordDecision, recordPurposeRejection } from "./record-engine"
 import { partnerActingColumns, type PartnerActingContext } from "@/lib/operational-evidence/acting-context";
 
 type Db = PrismaClient | Prisma.TransactionClient;
+
+class ScheduledLogTaken extends Error {
+  constructor() {
+    super("This Log has already been completed.");
+  }
+}
 
 function cuidLike() {
   return `c${randomBytes(12).toString("hex")}`;
@@ -561,9 +568,8 @@ export async function performCanonicalLogSubmission(
     throw new Error("requirementKey is required for scheduled Log submissions.");
   }
 
-  // Scheduled requirements may only be satisfied once (ad hoc generates unique keys).
-  if (!isAdHoc) {
-    const already = await client.operationalEvidenceRecord.findFirst({
+  const completedSlot = (db: Db) =>
+    db.operationalEvidenceRecord.findFirst({
       where: {
         facilityId: input.facilityId,
         OR: [{ logRequirementKey: requirementKey }, { requirementKey }],
@@ -573,11 +579,13 @@ export async function performCanonicalLogSubmission(
       },
       select: { id: true },
     });
-    if (already) {
+  // Fast rejection before preparing or storing any media.
+  if (!isAdHoc) {
+    if (await completedSlot(client)) {
       // Another copy may have committed between the command and slot reads.
       const concurrent = clientCommandId ? await findCommand(clientCommandId) : null;
       if (concurrent) return verifiedRetry(concurrent, intent);
-      throw new Error("This Log has already been completed.");
+      throw new ScheduledLogTaken();
     }
   }
 
@@ -696,6 +704,12 @@ export async function performCanonicalLogSubmission(
       );
     }
     const created = await persistCanonicalEvidenceRecord(client, async (tx) => {
+      if (!isAdHoc) {
+        await lockLogWrite(tx, "scheduled", input.facilityId, requirementKey);
+        // The other device may have committed after the early lookup. Throw
+        // to clean up this attempt's media and skip the notification outbox.
+        if (await completedSlot(tx)) throw new ScheduledLogTaken();
+      }
       const operatorPeriodId = await operatorPeriodIdForCreate(tx, accessScope);
       if (("operatorPeriodId" in period ? period.operatorPeriodId : null) !== operatorPeriodId) {
         throw new Error("The Department operator changed. Reload this check.");
@@ -796,7 +810,7 @@ export async function performCanonicalLogSubmission(
     if (mediaStore) {
       await Promise.all(storedKeys.map((storageKey) => mediaStore.remove(storageKey)));
     }
-    if (clientCommandId && isUniqueViolation(err)) {
+    if (clientCommandId && (err instanceof ScheduledLogTaken || isUniqueViolation(err))) {
       const again = await findCommand(clientCommandId);
       if (again) return verifiedRetry(again, intent);
     }

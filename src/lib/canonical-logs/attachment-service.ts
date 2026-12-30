@@ -1,3 +1,4 @@
+import { lockLogWrite } from "./log-write-lock";
 import type {
   LogAttachmentCalendarCadence,
   LogAttachmentStatus,
@@ -92,7 +93,12 @@ export async function loadLogAttachmentForFacility(
 
 export async function createLogAttachment(client: Db, input: CreateLogAttachmentInput) {
   requireFlag();
+  return "$transaction" in client
+    ? client.$transaction((tx) => createInTransaction(tx, input))
+    : createInTransaction(client, input);
+}
 
+async function createInTransaction(client: Prisma.TransactionClient, input: CreateLogAttachmentInput) {
   const ownerWhere = input.session
     ? await catalogFormsWhereForViewer(client, input.session, input.facilityId, input.departmentId)
     : PLATFORM_CATALOG_OWNER;
@@ -105,6 +111,7 @@ export async function createLogAttachment(client: Db, input: CreateLogAttachment
     throw new Error("Attachments may only reference a published Catalog version.");
   }
 
+  await lockLogWrite(client, "assignment", input.facilityId, catalog.stableKey);
   await ensureFacilityCatalogInstall(client, {
     facilityId: input.facilityId,
     catalogDefinitionId: catalog.id,
@@ -585,6 +592,7 @@ export async function updateLogAttachment(
   });
 
   const run = async (tx: Prisma.TransactionClient): Promise<UpdateLogAttachmentResult> => {
+    await lockLogWrite(tx, "assignment", input.facilityId, existing.catalogStableKey);
     if (existing.status !== "ACTIVE") {
       // Do not resume or retire a predecessor via an old editor URL.
       const siblings = await tx.logAttachment.findMany({

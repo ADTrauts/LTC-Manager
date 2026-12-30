@@ -151,6 +151,11 @@ function world() {
   ];
 
   const client = {
+    $queryRaw: async (sql: TemplateStringsArray, scope: string) => {
+      assert.match(sql.join("?"), /pg_advisory_xact_lock/);
+      assert.equal(JSON.parse(scope)[1], "scheduled");
+      return [{ locked: 1 }];
+    },
     logAttachment: {
       findFirst: async ({ where }: { where: Record<string, unknown> }) =>
         attachments.find((row) => matchesAttachment(row, where)) ?? null,
