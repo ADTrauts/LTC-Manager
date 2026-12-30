@@ -1,3 +1,4 @@
+import { presentRecordForm } from "./record-engine";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -10,6 +11,10 @@ import {
   repeatLogBookSummary,
   validateRepeatSubmission,
   validateRepeatingGroupsForPublish,
+  draftCalculations,
+  REPEAT_COLUMN_TYPES,
+  type RepeatCellInput,
+  type RepeatRowInput,
   type CalculationDefinition,
   type RepeatingGroupDefinition,
 } from "./template-structure";
@@ -246,4 +251,106 @@ test("inserting a reusable section copies structure and later component edits do
   component.fields.push({ fieldKey: "supervisor_title", label: "Title", fieldType: "SHORT_TEXT" });
   assert.equal(first.fields?.length, 3);
   assert.equal(first.sections?.[0]?.sourceComponentStableKey, "supervisor_verification");
+});
+
+test("acknowledgement is the answer type across timing modes and optional notes", () => {
+  for (const timingMode of ["AD_HOC", "DAILY_WINDOWS", "OPERATIONAL_CYCLE", "CALENDAR"] as const) {
+    assert.equal(presentRecordForm({ purposeType: "LOG", timingMode, fieldTypes: ["OPTIONAL_COMMENT", "ATTESTATION"] }), "ACKNOWLEDGEMENT");
+  }
+  assert.equal(presentRecordForm({ purposeType: "LOG", fieldTypes: ["ATTESTATION", "TEMPERATURE"] }), "READING");
+  assert.equal(presentRecordForm({ purposeType: "LOG", fieldTypes: ["OPTIONAL_COMMENT"] }), "READING");
+});
+
+test("a mixed row supports every published answer type and preserves false, zero and N/A", () => {
+  const examples: Record<string, Omit<RepeatCellInput, "columnKey">> = {
+    TEMPERATURE: { valueNumber: -2 }, NUMBER: { valueNumber: 0 }, YES_NO: { valueBoolean: false },
+    PASS_NEEDS_ATTENTION: { valueText: "PASS" }, COMPLIANCE: { valueText: "NOT_APPLICABLE" },
+    SHORT_TEXT: { valueText: " Cart 2 " }, LONG_TEXT: { valueText: "Inspected seals" },
+    OPTIONAL_COMMENT: {}, SINGLE_SELECT: { valueText: "Left" }, MULTI_SELECT: { valueSelections: ["Left", "Right"] },
+    DATE: { valueText: "2028-02-29" }, TIME: { valueText: "00:00" },
+  };
+  assert.deepEqual(new Set(Object.keys(examples)), REPEAT_COLUMN_TYPES);
+  const group = {
+    ...sanitizer, groupKey: "checks", label: "Checks",
+    columns: Object.keys(examples).map((key, index) => ({
+      columnKey: key, label: key, fieldType: key, displaySequence: index + 1,
+      isRequired: true, allowedSelections: ["Left", "Right"],
+    })),
+  };
+  const run = (replace = examples) => validateRepeatSubmission({
+    groups: [group],
+    rows: [{ groupKey: "checks", rowKey: "cart", rowSequence: 1,
+      cells: Object.entries({ ...examples, ...replace }).map(([columnKey, answer]) => ({ columnKey, ...answer })) }],
+  });
+  const result = run();
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.outOfStandard, false);
+  const byKey = new Map(result.rows[0]!.cells.map((cell) => [cell.columnKey, cell]));
+  assert.equal(byKey.get("NUMBER")?.valueNumber, 0);
+  assert.equal(byKey.get("YES_NO")?.valueBoolean, false);
+  assert.equal(byKey.get("SHORT_TEXT")?.valueText, "Cart 2");
+  assert.deepEqual(byKey.get("MULTI_SELECT")?.valueSelections, ["Left", "Right"]);
+  for (const [key, answer] of Object.entries({
+    DATE: { valueText: "2026-02-29" }, TIME: { valueText: "24:01" }, NUMBER: { valueNumber: Infinity },
+    TEMPERATURE: { valueText: "3" }, PASS_NEEDS_ATTENTION: { valueText: "NO" },
+    COMPLIANCE: { valueText: "NA" }, SHORT_TEXT: { valueText: "  " }, LONG_TEXT: { valueBoolean: true },
+    OPTIONAL_COMMENT: { valueNumber: 5 }, YES_NO: { valueBoolean: false, valueText: "Yes" },
+    MULTI_SELECT: { valueSelections: ["Left", "Left"] }, SINGLE_SELECT: { valueText: "Rear" },
+  })) {
+    const bad = run({ [key]: answer });
+    assert.deepEqual(bad.issues.map((issue) => [issue.rowKey, issue.columnKey]), [["cart", key]]);
+  }
+});
+
+test("repeated choices respect the action policy independently of row order", () => {
+  for (const [fieldType, answer] of [
+    ["YES_NO", { valueBoolean: false }], ["PASS_NEEDS_ATTENTION", { valueText: "NEEDS_ATTENTION" }],
+    ["COMPLIANCE", { valueText: "NON_COMPLIANT" }],
+  ] as const) {
+    for (const required of [false, true]) {
+      const group = { ...sanitizer, columns: [{
+        fieldType, columnKey: "result", label: "Result", displaySequence: 1,
+        correctiveActionTrigger: true, correctiveActionRequired: required,
+      }] };
+      const result = validateRepeatSubmission({
+        groups: [group], rows: [{ ...rows[0]!, rowKey: "asset", cells: [{ columnKey: "result", ...answer }] }],
+      });
+      assert.deepEqual(result.errors, []);
+      assert.equal(result.outOfStandard, true);
+      assert.equal(result.correctiveActionRequired, required);
+      assert.match(result.reasons[0]!, /row 1.*Result/);
+    }
+  }
+});
+
+test("row keys and positions are scoped to the group and ambiguous input is rejected", () => {
+  const first = rows[0]!;
+  const second = rows[1]!;
+  const other = { ...sanitizer, groupKey: "station" };
+  const good = validateRepeatSubmission({ groups: [sanitizer, other],
+    rows: [second, { ...first, groupKey: "station" }, first] });
+  assert.deepEqual(good.errors, []);
+  assert.equal(good.rows[0]?.rowKey, first.rowKey);
+  assert.equal(good.rows[2]?.groupKey, "station");
+  for (const invalid of [
+    { ...second, rowKey: first.rowKey }, { ...second, rowSequence: first.rowSequence },
+    { ...second, rowKey: " " }, { ...second, rowSequence: 1.5 }, { ...second, rowSequence: 0 },
+    { ...second, cells: [...second.cells, second.cells[0]] }, { ...second, cells: [null] },
+    { ...second, cells: null }, null,
+  ]) {
+    const result = validateRepeatSubmission({ groups: [sanitizer], rows: [first, invalid as RepeatRowInput] });
+    assert.ok(result.errors.length > 0);
+  }
+  const group = { ...sanitizer, columns: sanitizer.columns.map((c) => ({ ...c, isRequired: false })) };
+  const repeat = validateRepeatSubmission({ groups: [group], rows: [{ ...first, cells: [] }] });
+  assert.ok(repeat.errors.length);
+  assert.deepEqual(draftCalculations({ calculations, repeat, visibleKeys: new Set(), values: [] }), []);
+});
+
+test("invalid groups, columns, limits and choices cannot be published", () => {
+  for (const group of [
+    { ...sanitizer, minRows: 0.5 }, { ...sanitizer, maxRows: 0 }, { ...sanitizer, columns: [] },
+    { ...sanitizer, columns: [null] }, { ...sanitizer, columns: [{ ...sanitizer.columns[1], minNumber: 500 }] },
+    { ...sanitizer, columns: [{ ...sanitizer.columns[0], fieldType: "MULTI_SELECT", allowedSelections: ["A", "A"] }] },
+  ]) assert.ok(validateRepeatingGroupsForPublish([group as RepeatingGroupDefinition]).length);
 });

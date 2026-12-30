@@ -22,6 +22,7 @@ export type CatalogAssignTargetRow = {
   attachmentId: string | null;
   disabled: boolean;
   disabledReason: string | null;
+  proposedTiming?: string;
 };
 
 export type CatalogAssignCategory = {
@@ -88,4 +89,22 @@ export function computeCatalogAssignDiff(input: {
 }
 
 export const CATALOG_UNASSIGN_NOTICE =
-  "This Log will no longer be required on the unselected targets. Completed records stay in the Log Book.";
+  "After today’s service day, this Log will no longer be required on unselected targets. Future starts are cancelled. Completed records stay in the Log Book.";
+
+/** An optimistic comparison, never an authorization token or a set of write instructions. */
+export function catalogAssignmentReview(
+  view: CatalogAssignView,
+  diff: ReturnType<typeof computeCatalogAssignDiff>,
+): string {
+  const targets = new Map(view.categories.flatMap((c) => c.targets.map((r) => [r.key, r] as const)));
+  const context = (key: string) => {
+    const row = targets.get(key);
+    return [key, row?.departmentId, row?.departmentName, row?.groupLabel, row?.label, row?.proposedTiming];
+  };
+  return JSON.stringify([
+    view.catalogDefinitionId, view.effectiveFromKey,
+    diff.addKeys.slice().sort().map(context),
+    diff.remove.slice().sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      .map(({ key, attachmentId }) => [context(key), attachmentId]),
+  ]);
+}

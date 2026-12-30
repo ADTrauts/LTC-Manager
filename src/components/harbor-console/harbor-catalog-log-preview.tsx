@@ -1,9 +1,10 @@
 "use client";
 
+import { evaluateInspectionPreview, inspectionProgress } from "@/lib/canonical-logs/inspection-score";
 import { useState } from "react";
 
-import { CanonicalRepeatGroupControl } from "@/components/canonical-logs/canonical-repeat-group-control";
-import { evaluateCalculations, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
+import { CanonicalRepeatGroupControl, initialRepeatRows } from "@/components/canonical-logs/canonical-repeat-group-control";
+import { draftCalculations, validateRepeatSubmission, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
 import {
   CanonicalEvidenceFieldControl,
   expectedRangeLabel,
@@ -17,6 +18,10 @@ import type { TemplateFieldSnapshot } from "@/lib/operational-evidence/types";
 
 type PreviewField = {
   key: string;
+  scoreWeight?: number | null;
+  critical?: boolean;
+  sectionKey?: string | null;
+  creditValues?: string[];
   label: string;
   fieldType: string;
   isRequired: boolean;
@@ -32,6 +37,9 @@ type PreviewField = {
 export type HarborCatalogPreviewModel = {
   name: string;
   purposeLabel: string;
+  purposeType?: string;
+  passingScore?: number | null;
+  criticalFailureForcesFailure?: boolean;
   categoryLabel: string;
   cadenceLabel: string;
   instructions: string;
@@ -63,16 +71,29 @@ export function HarborCatalogLogPreview({ model }: { model: HarborCatalogPreview
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const labeledFields = model.fields.filter((field) => field.label.trim().length > 0);
   const snapshots = previewSnapshots(labeledFields);
+  const answers = formAnswersToValues(snapshots, values, selections);
   const evaluation = evaluateEvidenceRules({
     fields: snapshots,
     rules: model.rules ?? [],
-    values: formAnswersToValues(labeledFields.map((field) => ({ fieldKey: field.key, fieldType: field.fieldType })), values, selections),
+    values: answers,
   });
   const visible = new Set(evaluation.visibleFieldKeys);
   const required = new Set(evaluation.requiredFieldKeys);
-  const [repeatRows, setRepeatRows] = useState<RepeatRowInput[]>([]);
-  const calculated = evaluateCalculations({ calculations: model.calculations ?? [], rows: repeatRows });
-  const outOfStandard = evaluation.outOfStandardFieldKeys.length > 0;
+  const groups = model.repeatingGroups ?? [];
+  const [repeatRows, setRepeatRows] = useState<RepeatRowInput[]>(() => initialRepeatRows(groups));
+  const repeat = validateRepeatSubmission({ groups, rows: repeatRows });
+  const calculated = draftCalculations({ calculations: model.calculations ?? [], repeat, visibleKeys: visible, values: answers });
+  const outOfStandard = evaluation.outOfStandardFieldKeys.length > 0 || repeat.outOfStandard;
+  const correctiveRequired = evaluation.correctiveActionRequired || repeat.correctiveActionRequired;
+  const progress = inspectionProgress(evaluateInspectionPreview({
+    purposeType: model.purposeType ?? "LOG", passingScore: model.passingScore,
+    criticalFailureForcesFailure: model.criticalFailureForcesFailure,
+    fields: snapshots.map((field, i) => ({
+      ...field, scoreWeight: labeledFields[i]?.scoreWeight, critical: labeledFields[i]?.critical,
+      sectionKey: labeledFields[i]?.sectionKey, creditValues: labeledFields[i]?.creditValues,
+    })),
+    values: answers, visibleFieldKeys: evaluation.visibleFieldKeys, requiredFieldKeys: evaluation.requiredFieldKeys,
+  }));
 
   return (
     <div className="space-y-4" data-testid="harbor-catalog-log-preview">
@@ -89,7 +110,8 @@ export function HarborCatalogLogPreview({ model }: { model: HarborCatalogPreview
         <p className="text-sm text-zinc-700">{model.instructions.trim()}</p>
       ) : null}
 
-      <CanonicalRepeatGroupControl groups={model.repeatingGroups ?? []} rows={repeatRows} onChange={setRepeatRows} />
+      {progress ? <p role="status" className="text-sm">{progress}</p> : null}
+      <CanonicalRepeatGroupControl groups={groups} rows={repeatRows} onChange={setRepeatRows} validation={repeat} />
       {calculated.length > 0 ? (
         <ul className="text-sm text-zinc-700">
           {calculated.map((row) => (
@@ -149,7 +171,7 @@ export function HarborCatalogLogPreview({ model }: { model: HarborCatalogPreview
         </div>
       )}
 
-      {outOfStandard && evaluation.correctiveActionRequired ? (
+      {outOfStandard ? (
         <div className="space-y-1.5">
           {evaluation.triggeringFields.length > 0 ? (
             <ul className="space-y-1 text-sm text-amber-950">
@@ -158,14 +180,14 @@ export function HarborCatalogLogPreview({ model }: { model: HarborCatalogPreview
               ))}
             </ul>
           ) : null}
+          {repeat.reasons.map((reason, i) => <p key={i} className="text-sm text-amber-950">{reason}</p>)}
           <label htmlFor="preview-corrective-action" className="block text-sm font-medium text-zinc-900">
-            Corrective action required
-            <span className="text-zinc-500"> *</span>
+            {correctiveRequired ? "Corrective action required *" : "Corrective action (optional)"}
           </label>
           <textarea
             id="preview-corrective-action"
             rows={3}
-            placeholder="Example: moved food to another cooler and rechecked temperature."
+            placeholder="Describe what you did and any follow-up needed."
             className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm"
           />
         </div>

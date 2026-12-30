@@ -7,7 +7,7 @@ import { cookies } from "next/headers";
 import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { scopeAuditSlots } from "@/lib/audit/audit-records";
+import { canOpenDepartmentBook } from "@/lib/operational-evidence/log-book";
 import { loadOperationalTimingAudit } from "@/lib/audit/load-timing-audit";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
@@ -48,6 +48,7 @@ type ReportsPageProps = {
     unitId?: string;
     repairStatus?: string;
     definition?: string;
+    assetId?: string;
   }>;
 };
 
@@ -78,6 +79,9 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     redirect("/login");
   }
 
+  if (Object.values(params).some(Array.isArray)) {
+    return <p role="alert">Select each report filter once. <a href="/reports" className="underline">Reset filters</a></p>;
+  }
   const facilityId = session.facilityId;
   if (params.view === "legacy") {
     const next = new URLSearchParams();
@@ -94,6 +98,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const deptNav = await resolveActiveDepartmentForShell(session, await cookies());
   const spaceId = params.spaceId?.trim() || null;
   const definition = params.definition?.trim() || "";
+  const assetId = params.assetId?.trim() || null;
 
   if (rangeMode) {
     return runWithSharedEvidenceSnapshot(() => renderRangeReport({
@@ -102,6 +107,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       departmentId: deptNav.activeDepartmentId,
       spaceId,
       definition,
+      assetId,
       start: params.start,
       end: params.end,
       now,
@@ -114,6 +120,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     departmentId: deptNav.activeDepartmentId,
     spaceId,
     definition,
+    assetId,
     serviceDate: params.date || start || end || undefined,
     now,
   }));
@@ -180,6 +187,7 @@ async function renderRangeReport(input: {
   departmentId: string | null;
   spaceId: string | null;
   definition: string;
+  assetId: string | null;
   start: string | undefined;
   end: string | undefined;
   now: Date;
@@ -204,6 +212,7 @@ async function renderRangeReport(input: {
         end={input.end?.trim() || loaded.todayKey}
         todayKey={loaded.todayKey}
         definition={definition}
+        assetId={input.assetId}
         validationMessage={loaded.validation.message}
         showLegacyReport={false}
       />
@@ -253,15 +262,16 @@ async function renderRangeReport(input: {
             preventiveMaintenance, day.serviceDate, preventiveDepartments(day, spaceId),
           ),
         })),
-      }, { spaceId, definition })}
+      }, { spaceId, definition, assetId: input.assetId })}
       spaceId={spaceId}
       start={loaded.model.startServiceDate}
       end={loaded.model.endServiceDate}
       todayKey={loaded.model.todayKey}
       definition={definition}
-      auditSlots={definition && auditSlots
-        ? scopeAuditSlots(auditSlots.filter((row) => row.catalogStableKey === definition), spaceId)
-        : null}
+      assetId={input.assetId}
+      facilityZone={loaded.model.timezone}
+      canOpenBook={canOpenDepartmentBook(input.session)}
+      auditSlots={auditSlots}
       timingRows={timingRows}
       departmentId={departmentId}
       showLegacyReport={false}
@@ -275,6 +285,7 @@ async function renderDayReport(input: {
   departmentId: string | null;
   spaceId: string | null;
   definition: string;
+  assetId: string | null;
   serviceDate: string | undefined;
   now: Date;
 }) {
@@ -355,9 +366,10 @@ async function renderDayReport(input: {
   return (
     <CanonicalReview
       definition={definition}
-      auditSlots={definition && auditSlots
-        ? scopeAuditSlots(auditSlots.filter((row) => row.catalogStableKey === definition), spaceId)
-        : null}
+      assetId={input.assetId}
+      facilityZone={model.timezone}
+      canOpenBook={canOpenDepartmentBook(input.session)}
+      auditSlots={auditSlots}
       timingRows={timingRows}
       departmentId={requestedDepartmentId}
       liveLocationsUnavailable={liveLocationsUnavailable}

@@ -629,7 +629,7 @@ export async function loadOperationalReviewDayFacts(input: {
       operationalDate: serviceDate,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     },
-    select: { requirementKey: true, reason: true },
+    select: { departmentId: true, logAttachmentId: true, requirementKey: true, reason: true },
   });
 
   return {
@@ -676,6 +676,8 @@ export async function loadOperationalReviewDayFacts(input: {
     attachmentSegments,
     evidenceRecords,
     waivers: waiverRows.map((row) => ({
+      departmentId: row.departmentId,
+      logAttachmentId: row.logAttachmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: input.serviceDate,
       reason: row.reason,

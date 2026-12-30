@@ -19,6 +19,7 @@ export default async function PartnerLogRecordPage({ params }: Props) {
   const { recordId } = await params;
   const view = await loadPartnerRunLogRecord({ client: prisma, context, recordId });
   if (!view) notFound();
+  const editable = view.fields.flatMap((field) => field.editor ? [field.editor] : []);
 
   return (
     <section className="space-y-4" data-testid="partner-log-record">
@@ -48,13 +49,26 @@ export default async function PartnerLogRecordPage({ params }: Props) {
           </div>
         ) : null}
         {canPartner(context.effectiveRole, "logs.correct") ? (
-          <PartnerLogCorrectionForm recordId={view.id} fields={view.fields} />
+          <>
+            {editable.length < view.fields.length ? (
+              <p className="text-xs text-zinc-600">Repeated readings are read-only. A correction preserves them.</p>
+            ) : null}
+            {editable.length > 0 ? (
+              <PartnerLogCorrectionForm
+                key={view.amendments[0]?.id ?? view.id}
+                recordId={view.id}
+                fields={editable}
+                correctiveActionText={view.correctiveActionText}
+              />
+            ) : null}
+          </>
         ) : null}
         <ul className="divide-y divide-zinc-100 border-t border-zinc-100">
           {view.fields.map((field) => (
-            <li key={field.label} className="py-2">
+            <li key={field.presentationKey} className="py-2">
               <p className="font-medium">{field.label}</p>
               <p>{field.displayValue}</p>
+              {field.outOfStandard ? <p className="text-xs text-amber-800">Out of standard</p> : null}
             </li>
           ))}
         </ul>

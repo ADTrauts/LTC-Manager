@@ -29,6 +29,7 @@ export function renderComplianceCsv(report: ComplianceReport, mode: ComplianceCs
     "correctiveAction",
     "group",
     "row",
+    "fieldKey",
   ];
   const lines = [header.join(",")];
   const byRecord = new Map(report.records.map((row) => [row.recordId, row]));
@@ -50,12 +51,13 @@ export function renderComplianceCsv(report: ComplianceReport, mode: ComplianceCs
         response.earned ?? "",
         response.critical ? "true" : "false",
         csv(slot?.definitionLabel ?? report.metadata.templateName),
-        slot?.record?.templateVersion ?? slot?.catalogVersion ?? "",
+        response.templateVersion,
         slot?.inspection?.percentage ?? "",
         slot?.inspection?.outcome ?? "",
         csv(slot?.record?.correctiveActionText ?? ""),
         csv(response.group ?? ""),
         csv(response.row ?? ""),
+        csv(response.fieldKey ?? ""),
       ].join(","),
     );
   }
@@ -64,6 +66,6 @@ export function renderComplianceCsv(report: ComplianceReport, mode: ComplianceCs
 
 function csv(value: string | number): string {
   const text = String(value);
-  if (/[",\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+  if (/[",\r\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
   return text;
 }

@@ -149,3 +149,29 @@ test("trigger without required still flags outOfStandard but allows submit", () 
   assert.equal(result.outOfStandard, true);
   assert.equal(result.correctiveActionRequired, false);
 });
+
+test("an optional scalar cannot carry conflicting answers or the wrong data type", () => {
+  for (const value of [
+    { valueText: "PASS", valueBoolean: false }, { valueNumber: 12 }, { valueSelections: ["PASS"] },
+  ]) {
+    assert.equal(validateEvidenceSubmission({ fields: [{ ...resultField, isRequired: false }],
+      values: [{fieldKey: "result", ...value}] }).valid, false);
+  }
+});
+
+test("incomplete or malformed typed answers never become recorded scalar readings", () => {
+  const valid = (fieldType: TemplateFieldSnapshot["fieldType"], value: object) =>
+    validateEvidenceSubmission({ fields: [{ ...resultField, fieldType, isRequired: false }],
+      values: [{ fieldKey: "result", ...value }] }).valid;
+  assert.equal(valid("DATE", { valueText: "2026-02-29" }), false);
+  assert.equal(valid("DATE", { valueText: "2028-02-29" }), true);
+  assert.equal(valid("TIME", { valueText: "08:60" }), false);
+  assert.equal(valid("TIME", { valueText: "00:00" }), true);
+  assert.equal(valid("NUMBER", { valueNumber: Infinity }), false);
+  assert.equal(valid("NUMBER", { valueText: "broken" }), false);
+  assert.equal(valid("YES_NO", { valueBoolean: "no" }), false);
+  assert.equal(valid("PASS_NEEDS_ATTENTION", { valueText: "maybe" }), false);
+  assert.equal(valid("MULTI_SELECT", { valueSelections: ["PASS", "PASS"] }), false);
+  const value = { fieldKey: "result", valueText: "PASS" };
+  assert.equal(validateEvidenceSubmission({ fields: [resultField], values: [value, value] }).valid, false);
+});

@@ -355,7 +355,7 @@ test(
       assert.equal(failedPayload.recordId, failed.id);
       assert.equal(Object.values(failedPayload).includes(55), false);
 
-      const replay = await submitCanonicalLogSubmission(actor, {
+      const retryInput = {
         facilityId: facility.id,
         departmentId: dietary.id,
         logAttachmentId: dietaryAttachment.id,
@@ -363,12 +363,18 @@ test(
         operationalDateKey: "2026-09-13",
         windowStartLocal: afternoon.windowStartLocal,
         windowEndLocal: afternoon.windowEndLocal,
+        cycleLabel: afternoon.cycleLabel,
         occurredAt: new Date("2026-09-13T15:30:00.000Z"),
         correctiveActionText: "Moved product to a working cooler",
         values: [{ fieldKey: "cooler_temperature", valueNumber: 55 }],
         clientCommandId: `fail-${suffix}`,
         client: prisma,
-      });
+      };
+      await assert.rejects(
+        submitCanonicalLogSubmission(actor, { ...retryInput, cycleLabel: "Different round" }),
+        /submission ID was already used/,
+      );
+      const replay = await submitCanonicalLogSubmission(actor, retryInput);
       assert.equal(replay.id, failed.id);
       assert.equal(
         await prisma.notificationOutbox.count({

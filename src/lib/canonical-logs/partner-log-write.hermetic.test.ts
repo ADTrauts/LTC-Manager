@@ -1,3 +1,5 @@
+import { formAnswersToValues } from "@/lib/canonical-logs/evidence-rules";
+import { presentSavedRecordFields } from "@/lib/canonical-logs/load-run-log-record";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -444,4 +446,107 @@ test("partner sessions still cannot use the internal mutation entry", async () =
   assert.match(action, /requirePartnerOperationalContext/);
   assert.equal(action.includes("facilityId:"), false);
   assert.equal(action.includes("departmentId:"), false);
+});
+
+test("the same row key in two groups retains the right units, false, choices, zero and order", () => {
+  const cell = {
+    groupKey: "rinse", rowKey: "r", rowSequence: 1, fieldKey: "reading", label: "Measurement",
+    fieldType: "NUMBER", valueText: null, valueNumber: 0, valueBoolean: null, valueSelections: [],
+    outOfStandard: true,
+  };
+  const snapshot = {
+    snapshotSchemaVersion: 2, kind: "CANONICAL_LOG",
+    catalog: {
+      fields: [{ fieldKey: "reading", unitLabel: "psi" }],
+      repeatingGroups: [
+        { groupKey: "rinse", displaySequence: 2, label: "Rinse", columns: [
+          { columnKey: "reading", unitLabel: "ppm", displaySequence: 1 },
+          { columnKey: "choices", displaySequence: 2 }, { columnKey: "ready", displaySequence: 3 },
+        ] },
+        { groupKey: "wash", displaySequence: 1, label: "Wash", columns: [
+          { columnKey: "reading", unitLabel: "°F", displaySequence: 1 },
+        ] },
+      ],
+    },
+  };
+  const fields = presentSavedRecordFields([
+    { ...cell, rowKey: "r2", rowSequence: 2, valueNumber: 110 },
+    { ...cell, fieldKey: "ready", fieldType: "YES_NO", valueBoolean: false, valueNumber: null },
+    { ...cell, fieldKey: "choices", fieldType: "MULTI_SELECT", valueNumber: null, valueSelections: ["A", "B"] },
+    cell,
+    { ...cell, groupKey: "wash", valueNumber: 104 },
+    { ...cell, groupKey: "", rowKey: "", valueNumber: 7 },
+  ], snapshot);
+  assert.deepEqual(fields.map((field) => field.displayValue), ["7 psi", "104 °F", "0 ppm", "A, B", "No", "110 ppm"]);
+  assert.equal(new Set(fields.map((field) => field.presentationKey)).size, 6);
+  assert.equal(fields[0]?.groupKey, null);
+  assert.match(fields[1]!.label, /Wash · Row 1/);
+  assert.match(fields.at(-1)!.label, /Rinse · Row 2/);
+});
+
+test("a Partner correction keeps repeated findings and their history and only replaces scalar answers", async () => {
+  const { client, evidence, corrections, updates } = world();
+  const deleted: unknown[] = [];
+  Object.assign(client, {
+    operationalEvidenceFieldValue: { deleteMany: async ({ where }: { where: unknown }) => deleted.push(where) },
+  });
+  const row = {
+    groupKey: "products", rowKey: "line-7", rowSequence: 2, fieldKey: "ppm", label: "Concentration",
+    fieldType: "NUMBER", valueNumber: 0, valueBoolean: null, valueText: null, valueDateTime: null,
+    valueSelections: [], outOfStandard: true,
+  };
+  Object.assign(evidence[0]!, {
+    values: [row], outOfStandard: true, status: "COMPLETED_WITH_CORRECTIVE_ACTION", correctiveActionText: "Adjusted",
+  });
+  const input = {
+    client, context: context({ effectiveRole: "PARTNER_MANAGER" }), actorLabel: "Manager",
+    recordId: "food-rec", reason: "Fix note", values: [{ fieldKey: "note", valueText: "Verified" }],
+  };
+  await assert.rejects(correctPartnerCanonicalLog({ ...input, correctiveActionText: "" }), /Corrective action/);
+  await assert.rejects(correctPartnerCanonicalLog({ ...input, values: [row] }), /cannot replace/);
+  assert.deepEqual(deleted, []);
+  assert.equal(corrections.length, 0);
+  await correctPartnerCanonicalLog(input);
+  assert.deepEqual(deleted, [{ recordId: "food-rec", groupKey: "" }]);
+  assert.equal(updates[0]!.outOfStandard, true);
+  assert.equal(updates[0]!.status, "COMPLETED_WITH_CORRECTIVE_ACTION");
+  assert.equal("correctiveActionAt" in updates[0]!, false);
+  const prior = corrections[0]!.previousValuesJson as { values: unknown[] };
+  assert.deepEqual(prior.values, [row]);
+});
+
+test("Partner correction uses typed scalar answers and pinned choices, never formatted display text or rows", () => {
+  const value = {
+    groupKey: "", rowKey: "", rowSequence: 0, label: "Answer", valueNumber: null,
+    valueText: null, valueBoolean: null, valueSelections: [], outOfStandard: false,
+  };
+  const fields = presentSavedRecordFields([
+    { ...value, fieldKey: "reading", fieldType: "NUMBER", valueNumber: 0 },
+    { ...value, fieldKey: "date", fieldType: "DATE", valueText: "2026-11-12" },
+    { ...value, fieldKey: "ready", fieldType: "YES_NO", valueBoolean: false },
+    { ...value, fieldKey: "which", fieldType: "MULTI_SELECT", valueSelections: ["A, B", "C"] },
+    { ...value, fieldKey: "note", fieldType: "SHORT_TEXT", valueText: "123" },
+    { ...value, groupKey: "again", rowKey: "r", fieldKey: "reading", fieldType: "NUMBER", valueNumber: 4 },
+  ], {
+    snapshotSchemaVersion: 2, kind: "CANONICAL_LOG",
+    catalog: { fields: [
+      { fieldKey: "reading", unitLabel: "mg/L" }, { fieldKey: "which", allowedSelections: ["A, B", "C", "D"] },
+    ] },
+  });
+  const editors = fields.flatMap((field) => field.editor ? [field.editor] : []);
+  assert.equal(editors.length, 5);
+  assert.equal(editors.find((editor) => editor.fieldKey === "reading")?.unitLabel, "mg/L");
+  assert.deepEqual(editors.find((editor) => editor.fieldKey === "which")?.allowedSelections, ["A, B", "C", "D"]);
+  const answers = formAnswersToValues(
+    editors,
+    Object.fromEntries(editors.map((field) => [field.fieldKey, field.raw])),
+    Object.fromEntries(editors.map((field) => [field.fieldKey, field.selections])),
+  );
+  assert.deepEqual(answers, [
+    { fieldKey: "date", valueText: "2026-11-12" },
+    { fieldKey: "note", valueText: "123" },
+    { fieldKey: "reading", valueNumber: 0 },
+    { fieldKey: "ready", valueBoolean: false },
+    { fieldKey: "which", valueSelections: ["A, B", "C"] },
+  ]);
 });

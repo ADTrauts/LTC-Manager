@@ -149,17 +149,18 @@ function filterDayToSpace(
   };
 }
 
-function reviewDayHref(date: string, spaceId: string | null, definition: string | null): string {
+function reviewDayHref(date: string, spaceId: string | null, definition: string | null, assetId?: string | null): string {
   const params = new URLSearchParams();
   params.set("date", date);
   if (spaceId) params.set("spaceId", spaceId);
   if (definition) params.set("definition", definition);
+  if (assetId) params.set("assetId", assetId);
   return `/reports?${params.toString()}`;
 }
 
 export function presentOperationalReviewRange(
   model: OperationalReviewRangeViewModel,
-  options?: { spaceId?: string | null; definition?: string | null },
+  options?: { spaceId?: string | null; definition?: string | null; assetId?: string | null },
 ): OperationalReviewRangePresentation {
   const spaceId = options?.spaceId?.trim() || null;
   const definition = options?.definition?.trim() || null;
@@ -179,7 +180,7 @@ export function presentOperationalReviewRange(
   const dayRows: PresentedRangeDayRow[] = presentedDays.map((day) => ({
     serviceDate: day.serviceDate,
     serviceDateLabel: day.serviceDateLabel,
-    href: reviewDayHref(day.serviceDate, spaceId, definition),
+    href: reviewDayHref(day.serviceDate, spaceId, definition, options?.assetId),
     quiet: day.quiet,
     empty: day.empty,
     exceptionLabels: day.summaryItems.filter((item) => item.id !== "work-orders").map((item) => item.label),
@@ -217,7 +218,7 @@ export function presentOperationalReviewRange(
       id,
       label: `${row.label} missed on ${row.days.size} service days`,
       missedDays: row.days.size,
-      href: reviewDayHref([...row.days].sort()[0] ?? model.startServiceDate, spaceId, definition),
+      href: reviewDayHref([...row.days].sort()[0] ?? model.startServiceDate, spaceId, definition, options?.assetId),
     }));
 
   const summaryItems: ReviewSummaryItem[] = [];

@@ -1,3 +1,5 @@
+import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import { attachmentAppliesOn, attachmentWhereOn, isUpcomingAttachment } from "./effective-from";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -34,7 +36,6 @@ function snap(overrides?: Partial<AttachmentHistoricalSnapshot>): AttachmentHist
     spaceId: null,
     unitId: null,
     targetDepartmentId: null,
-    operationalTypeKey: null,
     ...overrides,
   };
 }
@@ -230,4 +231,54 @@ test("successor ranges do not overlap: old through today, new from tomorrow", ()
     ),
     true,
   );
+});
+
+for (const status of ["INACTIVE", "RETIRED"] as const) {
+  test(`${status} keeps the last service day open and ends on the next day`, () => {
+    const row = { status, effectiveFrom: new Date("2026-12-01"), effectiveTo: new Date("2026-12-30") };
+    assert.equal(attachmentAppliesOn(row, "2026-12-30"), true);
+    assert.equal(attachmentAppliesOn(row, "2026-12-31"), false);
+    assert.equal(attachmentAppliesOn({ ...row, effectiveTo: null }, "2026-12-30"), false);
+    assert.equal(isUpcomingAttachment(row, "2026-11-30"), false);
+  });
+
+  test(`${status} before first use creates no dates, and restoration respects the planned start`, () => {
+    const row = { status, effectiveFrom: new Date("2027-01-03"), effectiveTo: new Date("2027-01-02") };
+    assert.equal(isUpcomingAttachment(row, "2026-12-30"), false);
+    for (const day of ["2026-12-30", "2027-01-02", "2027-01-03"]) {
+      assert.equal(attachmentAppliesOn(row, day), false);
+    }
+    const decision = classifyAttachmentUpdate({
+      effectiveFromKey: "2027-01-03", todayKey: "2026-12-30",
+      existing: snap(), next: snap(), localDisplayLabelChanged: false, localInstructionsChanged: false,
+      existingStatus: status, nextStatus: "ACTIVE", existingEffectiveToKey: "2027-01-02",
+    });
+    assert.equal(decision.mode, "SUCCESSOR");
+    assert.equal(decision.successorFromKey, "2027-01-03");
+  });
+}
+
+test("a future active placement becomes eligible exactly on its first service day", () => {
+  const row = { status: "ACTIVE" as const, effectiveFrom: new Date("2027-01-01"), effectiveTo: null };
+  assert.equal(isUpcomingAttachment(row, "2026-12-31"), true);
+  assert.equal(attachmentAppliesOn(row, "2026-12-31"), false);
+  assert.equal(isUpcomingAttachment(row, "2027-01-01"), false);
+  assert.equal(attachmentAppliesOn(row, "2027-01-01"), true);
+  assert.deepEqual(attachmentWhereOn(row.effectiveFrom), {
+    effectiveFrom: { lte: row.effectiveFrom },
+    OR: [{ status: "ACTIVE", effectiveTo: null }, { effectiveTo: { gte: row.effectiveFrom } }],
+  });
+});
+
+test("a late shift follows the facility date through spring and fall clock changes", () => {
+  for (const [day, late, midnight] of [
+    ["2026-03-08", "2026-03-09T03:59:59Z", "2026-03-09T04:00:00Z"],
+    ["2026-11-01", "2026-11-02T04:59:59Z", "2026-11-02T05:00:00Z"],
+  ] as const) {
+    const row = { status: "RETIRED" as const, effectiveFrom: new Date("2025-12-01"), effectiveTo: new Date(day) };
+    const applies = (time: string) => attachmentAppliesOn(row,
+      toServiceDateKey(getFacilityServiceDate("America/New_York", new Date(time))));
+    assert.equal(applies(late), true);
+    assert.equal(applies(midnight), false);
+  }
 });

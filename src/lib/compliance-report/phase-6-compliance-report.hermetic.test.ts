@@ -28,7 +28,6 @@ function slot(partial: Partial<AuditRecordSlot> & Pick<AuditRecordSlot, "service
     recordForm: "Reading",
     requirementSegmentId: "seg",
     attachmentStableKey: "att",
-    locationFunctionKey: null,
     spaceId: null,
     assetId: "asset",
     unitId: null,
@@ -319,6 +318,104 @@ function record(
 
 async function readBook(bytes: Buffer) {
   const book = new ExcelJS.Workbook();
-  await book.xlsx.load(bytes);
+  await book.xlsx.load(Uint8Array.from(bytes).buffer);
   return book;
 }
+
+test("pending review, action and failed inspection use one exception set, independent of expected work", async () => {
+  const serviceDate = "2026-10-15";
+  const slots = [
+    slot({ serviceDate, slotState: "NEEDS_REVIEW", record: { ...record("review", 50, true, 1), unit: "ppm", status: "NEEDS_REVIEW" } }),
+    slot({ serviceDate, slotState: "COMPLETE_WITH_CORRECTIVE_ACTION", record: record("action", 51, true, 1, "Moved"),
+      followUps: [{ id: "later", occurredAt: null, recordedAt: null, recordedByLabel: null, valueNumber: 0, unit: "ppm", outOfStandard: false }] }),
+    slot({ serviceDate, slotState: "COMPLETE", record: record("failed", null, false, 1), catalogStableKey: "inspection",
+      inspection: { percentage: 50, outcome: "FAIL", criticalFailureCount: 1, questions: [] } }),
+    slot({ serviceDate, slotState: "WAIVED",
+      inspection: { percentage: 0, outcome: "FAIL", criticalFailureCount: 1, questions: [] } }),
+    slot({ serviceDate, slotState: "UNAVAILABLE", record: record("history", 52, true, 1, "Stored action") }),
+    slot({ serviceDate, slotState: "DUE" }),
+    slot({ serviceDate, slotState: "UPCOMING" }),
+  ];
+  const report = composeComplianceReport({ metadata, slots });
+  assert.deepEqual(report.exceptions.map((row) => row.recordId), ["review", "action", "failed"]);
+  assert.equal(report.summary.exceptions, report.exceptions.length);
+  assert.equal(report.templateLines.find((row) => row.templateKey === "cooler")?.exceptions, 2);
+  assert.equal(report.templateLines.find((row) => row.templateKey === "inspection")?.exceptions, 1);
+  assert.equal(report.summary.needsReview, 1);
+  assert.equal(report.summary.corrective, 1);
+  assert.equal(report.summary.unavailable, 1);
+  assert.equal(report.summary.expected, 6);
+  assert.equal(report.summary.completed, 3);
+  assert.equal(report.summary.waived, 1);
+  assert.equal(report.summary.due, 1);
+  assert.equal(report.summary.upcoming, 1);
+  assert.equal(report.summary.failedInspections, 1);
+  assert.equal(report.summary.averageInspectionScore, 50);
+  assert.equal(report.responses.some((answer) => answer.recordId === "history"), true);
+  const pdf = decodePdfText(await renderCompliancePdf(report));
+  assert.match(pdf, /Exceptions 3/);
+  assert.match(pdf, /Needs review 1/);
+  assert.match(pdf, /With corrective action 1/);
+  assert.match(pdf, /Stored action/);
+  assert.match(pdf, /50 ppm/);
+  assert.match(pdf, /Recheck: 0 ppm/);
+  assert.equal(report.responses.find((answer) => answer.recordId === "review")?.unit, "ppm");
+  assert.match(pdf, /Due now 1/);
+  assert.match(pdf, /Upcoming 1/);
+  const workbook = await readBook(await renderComplianceWorkbook(report));
+  assert.equal(workbook.getWorksheet("Summary")?.getCell("B17").value, 3);
+  assert.equal(workbook.getWorksheet("Exceptions")?.rowCount, 4);
+  assert.equal(workbook.getWorksheet("Exceptions")?.getCell("I2").value, "Needs review");
+  assert.equal(workbook.getWorksheet("Exceptions")?.getCell("J2").value, "ppm");
+  assert.equal(workbook.getWorksheet("Records")?.getCell("W2").value, "ppm");
+  assert.equal(workbook.getWorksheet("Records")?.getCell("O3").value, "0 ppm");
+  assert.equal(workbook.getWorksheet("Exceptions")?.getCell("F3").value, "0 ppm");
+  assert.equal(workbook.getWorksheet("Records")?.getCell("Q5").value, null);
+});
+
+test("inspection and repeated cells retain their own identities, units and source version across all renderers", async () => {
+  const report = composeComplianceReport({
+    metadata, slots: [slot({
+      serviceDate: "2026-10-15", slotState: "COMPLETE", record: record("mixed", 0, false, 2), catalogVersion: 3,
+      inspection: { percentage: null, outcome: null, criticalFailureCount: 0, questions: [
+        { fieldKey: "condition", field: "Condition", response: "N/A", notApplicable: true, outOfStandard: false },
+        { fieldKey: "pressure", field: "Gauge", response: "0 psi", notApplicable: false, outOfStandard: false, unit: "psi" },
+      ] },
+      scalarResponses: [
+        { fieldKey: "condition", column: "Condition", value: "N/A", unit: "", outOfStandard: false },
+        { fieldKey: "pressure", column: "Gauge", value: "0", unit: "psi", outOfStandard: false },
+        { fieldKey: "code", column: "Gauge", value: "004", unit: "", outOfStandard: false },
+      ],
+      repeatResponses: [
+        { group: "Readings", row: "A", column: "Gauge", value: "7", unit: "psi", outOfStandard: false },
+        { group: "Readings", row: "B", column: "Gauge", value: "6", unit: "psi", outOfStandard: false },
+      ],
+    })],
+  });
+  assert.deepEqual(report.responses.map((r) => r.response), ["N/A", "0", "004", "7", "6"]);
+  assert.equal(report.summary.completed, 1);
+  assert.equal(report.summary.averageInspectionScore, null);
+  assert.equal(renderComplianceCsv(report, "slots").trim().split("\n").length, 2);
+  const csv = renderComplianceCsv(report, "responses");
+  assert.equal(csv.trim().split("\n").length, 6);
+  assert.match(csv, /Gauge,0,psi,.*Cooler Temperature Log,2,.*pressure/);
+  assert.match(csv, /Gauge,7,psi,.*Readings,A/);
+  const pdf = decodePdfText(await renderCompliancePdf(report));
+  assert.match(pdf, /Condition: N\/A/);
+  assert.match(pdf, /Gauge: 0 psi/);
+  assert.match(pdf, /Gauge: 004/);
+  assert.match(pdf, /Gauge: 7 psi/);
+  assert.match(pdf, /Gauge: 6 psi/);
+  assert.doesNotMatch(pdf, /psi psi|Score 0%|In standard/);
+  const book = await readBook(await renderComplianceWorkbook(report));
+  assert.equal(book.getWorksheet("Records")?.getCell("U2").value, "mixed");
+  const answers = book.getWorksheet("Responses");
+  assert.equal(answers?.rowCount, 6);
+  assert.equal(answers?.getCell("H2").value, true);
+  assert.equal(answers?.getCell("F3").value, 0);
+  assert.equal(answers?.getCell("G3").value, "psi");
+  assert.equal(answers?.getCell("F4").value, "004");
+  assert.equal(answers?.getCell("N5").value, "A");
+  assert.equal(answers?.getCell("N6").value, "B");
+  assert.equal(answers?.getCell("O6").value, 2);
+});

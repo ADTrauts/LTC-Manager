@@ -16,67 +16,74 @@ import type {
   ComplianceAttachmentRef,
   ComplianceReport,
   ComplianceReportMetadata,
+  ComplianceReportRecord,
   ComplianceResponseRow,
 } from "./types";
 
 function responseRows(slot: AuditRecordSlot): ComplianceResponseRow[] {
   const location = slot.placeLabel ?? "";
-  const recordId = slot.record?.id ?? "";
-  const questions = slot.inspection?.questions ?? [];
-  if (questions.length > 0) {
-    return questions.map((question) => ({
-      recordId,
-      serviceDate: slot.serviceDate,
-      location,
+  if (!slot.record) return [];
+  const common = {
+    recordId: slot.record.id,
+    templateVersion: slot.record.templateVersion ?? slot.catalogVersion,
+    serviceDate: slot.serviceDate,
+    location,
+  };
+  // An inspection projects the same scalar values with scoring metadata. Match
+  // by the saved key, never by a translated or repeated label. Group rows are independent.
+  const scalars = slot.scalarResponses ?? [];
+  const byKey = new Map(scalars.filter((a) => a.fieldKey).map((a) => [a.fieldKey, a]));
+  const represented = new Set<string>();
+  const answers: ComplianceResponseRow[] = [];
+  for (const question of slot.inspection?.questions ?? []) {
+    const scalar = question.fieldKey ? byKey.get(question.fieldKey) : undefined;
+    if (question.fieldKey) represented.add(question.fieldKey);
+    answers.push({
+      ...common,
+      fieldKey: question.fieldKey,
       section: question.section ?? "",
       field: question.field,
-      response: question.response,
-      unit: "",
+      response: scalar?.value || question.response,
+      unit: scalar?.unit || question.unit || "",
       notApplicable: question.notApplicable,
-      outOfStandard: question.outOfStandard,
+      outOfStandard: question.outOfStandard || scalar?.outOfStandard === true,
       scoreWeight: question.scoreWeight ?? null,
       earned: question.earned ?? null,
       critical: question.critical === true,
-    }));
+    });
   }
-  const answers = [
-    ...(slot.scalarResponses ?? []).map((answer) => ({ ...answer, group: "", row: "" })),
-    ...(slot.repeatResponses ?? []),
-  ].map((row) => ({
-    recordId,
-    serviceDate: slot.serviceDate,
-    location,
-    section: "",
-    field: row.column,
-    response: row.value,
-    unit: row.unit,
-    notApplicable: false,
-    outOfStandard: row.outOfStandard,
-    scoreWeight: null,
-    earned: null,
-    critical: false,
-    group: row.group,
-    row: row.row,
-  }));
+  const unscored = {
+    ...common, section: "", notApplicable: false, scoreWeight: null, earned: null, critical: false,
+  };
+  for (const answer of scalars) {
+    if (answer.fieldKey && represented.has(answer.fieldKey)) continue;
+    answers.push({
+      ...unscored, fieldKey: answer.fieldKey, field: answer.column, response: answer.value,
+      unit: answer.unit, outOfStandard: answer.outOfStandard, group: "", row: "",
+    });
+  }
+  for (const answer of slot.repeatResponses ?? []) {
+    answers.push({
+      ...unscored, fieldKey: answer.fieldKey, field: answer.column, response: answer.value, unit: answer.unit,
+      outOfStandard: answer.outOfStandard, group: answer.group, row: answer.row,
+    });
+  }
   if (answers.length > 0) return answers;
-  if (!slot.record) return [];
-  const numeric = slot.record.valueNumber;
-  return [
-    {
-      recordId,
-      serviceDate: slot.serviceDate,
-      location,
-      section: "",
-      field: slot.definitionLabel,
-      response: numeric != null ? String(numeric) : (slot.record.valueText ?? ""),
-      unit: "",
-      notApplicable: false,
-      outOfStandard: slot.record.outOfStandard,
-      scoreWeight: null,
-      earned: null,
-      critical: false,
-    },
-  ];
+  return [{
+    ...unscored, field: slot.definitionLabel,
+    response: String(slot.record.valueNumber ?? slot.record.valueText ?? ""),
+    unit: slot.record.unit ?? "", outOfStandard: slot.record.outOfStandard,
+  }];
+}
+
+/** One completed check per exception, even if it has several failed answers and rechecks. */
+export function isException(row: ComplianceReportRecord): boolean {
+  const { slot } = row;
+  return row.countedAsCompleted && Boolean(slot.record) && (
+    slot.slotState === "COMPLETE_WITH_CORRECTIVE_ACTION" || slot.slotState === "NEEDS_REVIEW" ||
+    slot.record?.outOfStandard === true || slot.inspection?.outcome === "FAIL" ||
+    row.responses.some((answer) => answer.outOfStandard)
+  );
 }
 
 function countedOccurrenceState(state: AuditSlotState): OperationalOccurrenceState | null {
@@ -98,6 +105,30 @@ function recordContributesInspectionScore(state: AuditSlotState): boolean {
   return state !== "UNAVAILABLE" && occurrenceContributesInspectionScore(state);
 }
 
+export function complianceRows(
+  slots: readonly AuditRecordSlot[],
+  issues: ReadonlyMap<string, string> = new Map(),
+): ComplianceReportRecord[] {
+  return slots.map((source) => {
+    // Missing and waived checks cannot have scores or answers. Keep any saved
+    // evidence when schedule reconstruction is unavailable.
+    const slot = source.record ? source : { ...source, inspection: null, scalarResponses: [], repeatResponses: [] };
+    const counted = countedOccurrenceState(slot.slotState);
+    const one = summarizeOperationalOccurrences(counted ? [counted] : []);
+    return {
+      slot,
+      recordId: slot.record?.id ?? null,
+      responses: responseRows(slot),
+      statusLabel: recordStatusLabel(slot.slotState),
+      countedAsScheduled: one.expected === 1,
+      countedAsCompleted: one.completed === 1,
+      countedAsMissed: one.missed === 1,
+      corrected: slot.corrections.length > 0,
+      issueLabel: slot.record ? (issues.get(slot.record.id) ?? null) : null,
+    };
+  });
+}
+
 export function composeComplianceReport(input: {
   metadata: ComplianceReportMetadata;
   slots: readonly AuditRecordSlot[];
@@ -108,20 +139,7 @@ export function composeComplianceReport(input: {
     input.issuesByRecordId instanceof Map
       ? input.issuesByRecordId
       : new Map(Object.entries(input.issuesByRecordId ?? {}));
-  const records = input.slots.map((slot) => {
-    const counted = countedOccurrenceState(slot.slotState);
-    const one = summarizeOperationalOccurrences(counted ? [counted] : []);
-    return {
-      slot,
-      recordId: slot.record?.id ?? null,
-      statusLabel: recordStatusLabel(slot.slotState),
-      countedAsScheduled: one.expected === 1,
-      countedAsCompleted: one.completed === 1,
-      countedAsMissed: one.missed === 1,
-      corrected: slot.corrections.length > 0,
-      issueLabel: slot.record ? (issues.get(slot.record.id) ?? null) : null,
-    };
-  });
+  const records = complianceRows(input.slots, issues);
   const occurrenceSummary = summarizeOperationalOccurrences(countedOccurrenceStates(records.map((row) => row.slot.slotState)));
   const scored = records.filter(
     (row) =>
@@ -136,7 +154,7 @@ export function composeComplianceReport(input: {
   const versions = new Map<number, number>();
   for (const row of records) {
     if (!row.slot.record) continue;
-    const version = row.slot.record.templateVersion || row.slot.catalogVersion;
+    const version = row.slot.record.templateVersion ?? row.slot.catalogVersion;
     versions.set(version, (versions.get(version) ?? 0) + 1);
   }
   const byTemplate = new Map<string, { label: string; states: typeof records }>();
@@ -148,9 +166,7 @@ export function composeComplianceReport(input: {
     current.states.push(row);
     byTemplate.set(row.slot.catalogStableKey, current);
   }
-  const exceptions = records.filter(
-    (row) => row.slot.record?.outOfStandard || row.slot.followUps.length > 0 || row.slot.inspection?.outcome === "FAIL",
-  );
+  const exceptions = records.filter(isException);
   return {
     metadata: input.metadata,
     versions: [...versions.entries()]
@@ -163,10 +179,13 @@ export function composeComplianceReport(input: {
       overdue: occurrenceSummary.overdue,
       waived: occurrenceSummary.waived,
       upcoming: occurrenceSummary.upcoming,
-      notYetDue: occurrenceSummary.upcoming + occurrenceSummary.due,
+      due: occurrenceSummary.due,
+      notYetDue: occurrenceSummary.upcoming,
+      unavailable: records.filter((row) => row.slot.slotState === "UNAVAILABLE").length,
+      corrective: occurrenceSummary.exceptions,
       needsSetup: occurrenceSummary.needsSetup,
       needsReview: occurrenceSummary.needsReview,
-      exceptions: occurrenceSummary.exceptions,
+      exceptions: exceptions.length,
       averageInspectionScore,
       failedInspections: records.filter(
         (row) =>
@@ -196,7 +215,7 @@ export function composeComplianceReport(input: {
           missed: summary.missed,
           overdue: summary.overdue,
           waived: summary.waived,
-          exceptions: summary.exceptions,
+          exceptions: group.states.filter(isException).length,
           averageInspectionScore:
             scoredRows.length === 0
               ? null
@@ -220,10 +239,10 @@ export function composeComplianceReport(input: {
       })
       .sort((a, b) => a.label.localeCompare(b.label)),
     records,
-    responses: input.slots.flatMap(responseRows),
+    responses: records.flatMap((row) => row.responses),
     exceptions,
     attachments: [...(input.attachments ?? [])],
-    slots: [...input.slots],
+    slots: records.map((row) => row.slot),
   };
 }
 
@@ -232,4 +251,11 @@ export function complianceReportDayCount(fromDateKey: string, toDateKey: string)
   const end = Date.parse(`${toDateKey}T00:00:00Z`);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
   return Math.floor((end - start) / 86_400_000) + 1;
+}
+
+/** A recheck uses its own submission snapshot, even after a form revision. */
+export function followUpReading(follow: AuditRecordSlot["followUps"][number]): string {
+  if (follow.answerSummary) return follow.answerSummary;
+  if (follow.valueNumber == null) return "Recorded";
+  return follow.unit ? `${follow.valueNumber} ${follow.unit}` : String(follow.valueNumber);
 }

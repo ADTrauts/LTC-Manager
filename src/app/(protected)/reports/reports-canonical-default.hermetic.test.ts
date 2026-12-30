@@ -124,6 +124,80 @@ test("Reports keeps verified history when a timing source or the live room repla
     return renderToStaticMarkup(element).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   }
 
+  await t.test("record detail reconciles drill-down totals, preserves export targets and distinguishes events", () => {
+    const { RecordReviewDetail } = load("./audit-records-panel.tsx") as typeof import("./audit-records-panel");
+    const { ReviewDateForm } = load("./review-date-form.tsx") as typeof import("./review-date-form");
+    type Slot = import("@/lib/audit/audit-records").AuditRecordSlot;
+    const slot: Slot = {
+      recordForm: "Reading", requirementSegmentId: "first", attachmentStableKey: "washer", unitId: null,
+      cycleStableKey: null, placeLabelCertainty: "SNAPSHOT", waiver: null, waiverAllowed: false, source: "CANONICAL_RECORD",
+      requirementKey: "k1", serviceDate: prior, departmentId: "d", catalogStableKey: "sanitizer",
+      catalogVersion: 2, definitionLabel: "Chemical check", assetId: "a", spaceId: null,
+      assetLabel: "Washer A", placeLabel: "Washer A · Recorded at Front Park",
+      slotState: "NEEDS_REVIEW", windowStartLocal: "11:00", windowEndLocal: "12:00",
+      record: {
+        id: "original", templateVersion: 1, valueNumber: 0, unit: "ppm", outOfStandard: true, valueText: null,
+        recordedAt: null, occurredAt: null, recordedByLabel: null, correctiveActionText: null, status: "NEEDS_REVIEW",
+      },
+      followUps: [{
+        id: "linked", valueNumber: 5, unit: "ppm", occurredAt: null, recordedAt: null,
+        recordedByLabel: null, outOfStandard: false,
+      }], corrections: [],
+    };
+    const second = {
+      ...slot, requirementKey: "k2", slotState: "COMPLETE_WITH_CORRECTIVE_ACTION" as const, followUps: [],
+      record: { ...slot.record!, id: "second", status: "COMPLETED_WITH_CORRECTIVE_ACTION", correctiveActionText: "Adjusted" },
+    };
+    const slots = [slot, second, { ...slot, assetId: "b", assetLabel: "Washer B", placeLabel: "Other washer" }];
+    const props = {
+      slots, assetId: "a", spaceId: null, definition: "sanitizer", departmentId: "d",
+      from: prior, to: today, canOpenBook: true,
+    };
+    const form = renderToStaticMarkup(React.createElement(ReviewDateForm, {
+      start: prior, end: today, todayKey: today, spaceId: null, locationOptions: [],
+      testId: "test-record-form", definition: props.definition, assetId: "a", auditSlots: slots,
+    }));
+    assert.match(form, /Scheduled form/);
+    assert.match(form, /Chemical check/);
+    assert.match(form, /Washer A/);
+    assert.match(form, /Washer B/);
+    assert.doesNotMatch(form, /cooler_temperature/);
+    const detail = (overrides: Partial<React.ComponentProps<typeof RecordReviewDetail>> = {}) =>
+      renderToStaticMarkup(React.createElement(RecordReviewDetail, { ...props, ...overrides })).replaceAll("&amp;", "&");
+    const markup = detail();
+    assert.ok(markup.includes("0 ppm") && markup.includes("5 ppm"));
+    assert.doesNotMatch(markup, /Other washer/);
+    assert.match(markup, /\/staffing\/log-book\/original/);
+    assert.match(markup, /\/staffing\/log-book\/linked/);
+    const groups = [...markup.matchAll(/<details\b[^>]*>(.*?)<\/details>/g)].map((match) => match[1]!);
+    for (const [label, count] of [["Expected", 2], ["Completed", 2], ["Exceptions", 2],
+      ["Needs review", 1], ["Corrective action", 1]] as const) {
+      const group = groups.find((text) => text.includes(label + " <strong>"));
+      assert.ok(group, label);
+      assert.ok(group.includes(`<strong>${count}</strong>`));
+      const anchors = [...group.matchAll(/href="#([^"]+)"/g)];
+      assert.equal(anchors.length, count);
+      for (const match of anchors) assert.ok(markup.includes(`id="${match[1]}"`));
+    }
+    const links = [...markup.matchAll(/href="(\/[^"]*)"/g)].map((match) => new URL(match[1]!, "https://example.test"));
+    const exports = links.filter((u) => u.pathname === "/reports/export");
+    const event = links.find((u) => u.searchParams.get("kind") === "events")!;
+    assert.equal(exports.length, 4);
+    assert.equal(event.searchParams.has("template"), false);
+    assert.equal(event.searchParams.get("department"), "d");
+    for (const link of [...exports, event]) {
+      assert.equal(link.searchParams.get("assetId"), "a");
+      assert.equal(link.searchParams.get("from"), prior);
+      assert.equal(link.searchParams.get("to"), today);
+    }
+    assert.doesNotMatch(detail({ canOpenBook: false }), /\/staffing\/log-book/);
+    assert.doesNotMatch(detail({ spaceId: "2C" }), /\/reports\/export/);
+    assert.match(detail({ spaceId: "2C" }), /Recorded in this room/);
+    assert.match(detail({ slots: null }), /details are unavailable/);
+    assert.match(detail({ slots: [] }), /No scheduled checks match/);
+    assert.doesNotMatch(detail({ slots: [{ ...slot, slotState: "UNAVAILABLE" }] }), /mode=responses|Expected <strong>/);
+  });
+
   await t.test("a healthy current day keeps live locations and both clocks", async () => {
     fail = "";
     const text = await render({ date: today, spaceId: "2C" });

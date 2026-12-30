@@ -1,3 +1,6 @@
+import { operationPeriodWhere, withOperatorPeriod } from "@/lib/department-authority/operator-period";
+import { scoreInspectionSnapshotJson, inspectionFailureMarksOutOfStandard } from "@/lib/canonical-logs/inspection-score";
+import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
 import type { OperationalEvidenceRecordStatus, Prisma, PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
 
@@ -40,6 +43,9 @@ function previousValuesPayload(record: {
   correctiveActionText: string | null;
   outOfStandard: boolean;
   values: Array<{
+    groupKey: string;
+    rowKey: string;
+    rowSequence: number;
     fieldKey: string;
     label: string;
     fieldType: string;
@@ -56,6 +62,9 @@ function previousValuesPayload(record: {
     correctiveActionText: record.correctiveActionText,
     outOfStandard: record.outOfStandard,
     values: record.values.map((v) => ({
+      groupKey: v.groupKey,
+      rowKey: v.rowKey,
+      rowSequence: v.rowSequence,
       fieldKey: v.fieldKey,
       label: v.label,
       fieldType: v.fieldType,
@@ -161,6 +170,24 @@ export async function performCanonicalEvidenceCorrection(
   actingContext?: PartnerActingContext,
 ) {
   const client = input.client ?? prisma;
+  // Keep the amendment and its scalar replacement atomic. Reuse a transaction already provided by the caller.
+  if ("$transaction" in client) {
+    return client.$transaction((tx) =>
+      applyCorrection(actor, { ...input, client: tx }, actingContext),
+    );
+  }
+  return applyCorrection(actor, { ...input, client }, actingContext);
+}
+
+async function applyCorrection(
+  actor: { userId: string | null; label: string | null; employeeId: string | null },
+  input: CorrectEvidenceInput & { client: Prisma.TransactionClient; now?: Date },
+  actingContext?: PartnerActingContext,
+) {
+  const client = input.client;
+  if ("repeatRows" in input || input.values.some((v) => "groupKey" in v || "rowKey" in v)) {
+    throw new Error("Corrections cannot replace repeated readings.");
+  }
 
   const reason = input.reason?.trim();
   if (!reason) {
@@ -168,17 +195,23 @@ export async function performCanonicalEvidenceCorrection(
   }
 
   const existing = await client.operationalEvidenceRecord.findFirst({
-    where: {
+    where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
       id: input.recordId,
       facilityId: input.facilityId,
       departmentId: input.departmentId,
-    },
+    }, await operationPeriodWhere(client, {
+      facilityId: input.facilityId, departmentId: input.departmentId, at: input.now,
+    })),
     include: { values: true },
   });
   if (!existing) throw new Error("Evidence record not found.");
 
   const snapshot = existing.templateSnapshotJson as unknown as TemplateSnapshotJson;
   const fields = snapshotFields(snapshot);
+  const repeated = existing.values.filter((value) => value.groupKey);
+  if (repeated.length && !fields.length) {
+    throw new Error("This record contains only repeated readings. They cannot be replaced by a correction.");
+  }
   if (fields.length === 0) {
     throw new Error("Template snapshot fields are missing; cannot correct.");
   }
@@ -198,11 +231,27 @@ export async function performCanonicalEvidenceCorrection(
     throw new Error(validation.errors.map((e) => e.message).join(" "));
   }
 
+  // The correction form owns scalar answers only. Preserve each saved row, its exception
+  // finding and the action required by its original column, even after a Catalog change.
+  const repeatExceptions = repeated.filter((value) => value.outOfStandard);
+  const pinned = parseLogSubmissionSnapshot(existing.templateSnapshotJson);
+  if (!correctiveActionText && repeatExceptions.some((value) => {
+    const group = pinned?.catalog.repeatingGroups?.find((g) => g.groupKey === value.groupKey);
+    const column = group?.columns.find((c) => c.columnKey === value.fieldKey);
+    return column?.correctiveActionRequired || (!column && Boolean(existing.correctiveActionText));
+  })) throw new Error("Corrective action is required for a saved repeated reading.");
+  const visibleFields = fields.filter((field) => validation.visibleFieldKeys.includes(field.fieldKey));
+  const visibleValues = validation.normalizedValues.filter((value) => validation.visibleFieldKeys.includes(value.fieldKey));
+  const score = scoreInspectionSnapshotJson({
+    templateSnapshotJson: existing.templateSnapshotJson, values: visibleValues,
+  });
+  const outOfStandard = validation.outOfStandard || repeatExceptions.length > 0 ||
+    inspectionFailureMarksOutOfStandard(score?.outcome);
   const now = input.now ?? new Date();
   const correctedByUserId = actor.userId;
   const previous = previousValuesPayload(existing);
   const status = resolveRecordStatus({
-    outOfStandard: validation.outOfStandard,
+    outOfStandard,
     correctiveActionText,
   });
 
@@ -223,22 +272,22 @@ export async function performCanonicalEvidenceCorrection(
   });
 
   await client.operationalEvidenceFieldValue.deleteMany({
-    where: { recordId: existing.id },
+    where: { recordId: existing.id, groupKey: "" },
   });
 
   const updated = await client.operationalEvidenceRecord.update({
-    where: { id: existing.id },
+    where: { id: existing.id, updatedAt: existing.updatedAt },
     data: {
       status,
-      outOfStandard: validation.outOfStandard,
+      outOfStandard,
       correctiveActionText,
-      correctiveActionAt: correctiveActionText ? now : null,
-      correctiveActionByUserId: correctiveActionText ? correctedByUserId : null,
-      correctiveActionByEmployeeId: correctiveActionText
-        ? (actor.employeeId ?? existing.correctiveActionByEmployeeId)
-        : null,
+      ...(correctiveActionText === existing.correctiveActionText ? {} : {
+        correctiveActionAt: correctiveActionText ? now : null,
+        correctiveActionByUserId: correctiveActionText ? correctedByUserId : null,
+        correctiveActionByEmployeeId: correctiveActionText ? actor.employeeId : null,
+      }),
       values: {
-        create: buildValueRows(fields, validation.normalizedValues, validation.fieldOutOfStandard),
+        create: buildValueRows(visibleFields, visibleValues, validation.fieldOutOfStandard),
       },
     },
     include: {

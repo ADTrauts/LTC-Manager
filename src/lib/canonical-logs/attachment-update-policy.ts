@@ -7,6 +7,7 @@
  * Operational instructions on an already-effective segment close and succeed.
  */
 
+import { resumeDateKey } from "./effective-from";
 import { dayBefore, nextOperationalDayKey } from "@/lib/operational-cycles/cycle-lifecycle";
 import { toServiceDateKey } from "@/lib/operational-time";
 
@@ -204,7 +205,7 @@ export function classifyAttachmentUpdate(input: {
               effectiveFromKey: input.effectiveFromKey,
               todayKey: input.todayKey,
             }),
-        successorFromKey: successorEffectiveFromKey(input.todayKey),
+        successorFromKey: resumeDateKey(input.effectiveFromKey, input.todayKey),
         reason: "Reactivation opens a successor segment; the closed row is not reopened.",
       };
     }

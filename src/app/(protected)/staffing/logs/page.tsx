@@ -93,7 +93,7 @@ export default async function CanonicalRunLogsPage() {
   const isManager = hasAtLeastRole(session.role, "MANAGER");
 
   return (
-    <section className="mx-auto max-w-3xl space-y-4" data-testid="canonical-run-logs-page">
+    <section className="records-ui mx-auto w-full max-w-6xl space-y-5" data-testid="canonical-run-logs-page">
       <PageHeader
         title="Logs"
         subtitle={`${department?.name ?? (facilityWide ? "All Departments" : "Department")} · ${bundle.operationalDateKey}`}
@@ -101,12 +101,12 @@ export default async function CanonicalRunLogsPage() {
         actions={
           <div className="flex flex-wrap gap-3 text-sm">
             {hasAtLeastRole(session.role, "SUPERVISOR") && session.authMethod !== "QUICK_PIN" ? (
-              <Link href="/staffing/log-book" className="underline-offset-2 hover:underline">
+              <Link href="/staffing/log-book" className="records-secondary">
                 Log Book
               </Link>
             ) : null}
             {hasAtLeastRole(session.role, "MANAGER") ? (
-              <Link href="/build/logs" className="underline-offset-2 hover:underline">
+              <Link href="/build/logs" className="records-secondary">
                 Catalog
               </Link>
             ) : null}

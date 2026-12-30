@@ -32,7 +32,6 @@ function segment(overrides?: Partial<ReviewAttachmentSegmentFact>): ReviewAttach
     spaceId: null,
     unitId: null,
     targetDepartmentId: null,
-    operationalTypeKey: null,
     dailyWindows: daypartWindowsForCadence("TWICE_DAILY").map((w, i) => ({
       label: w.label,
       startLocal: w.startLocal,
@@ -121,4 +120,21 @@ test("retired catalog definition is still usable for historical resolution", () 
   );
   assert.equal(retired.catalogDefinition.status, "PUBLISHED");
   assert.equal(retired.catalogDefinition.id, "cat-1");
+});
+
+test("a gap, a cancelled start or another department cannot certify an uncertain prior schedule", () => {
+  const prior = segment({
+    effectiveTo: new Date("2026-09-10"), status: "INACTIVE", updatedAt: new Date("2026-09-09T16:00Z"),
+  });
+  for (const other of [
+    segment({ id: "after-prior-edit", effectiveFrom: new Date("2026-09-11") }),
+    segment({ id: "later", effectiveFrom: new Date("2026-09-14") }),
+    segment({ id: "empty", effectiveFrom: new Date("2026-09-11"), effectiveTo: new Date("2026-09-10") }),
+    segment({ id: "other", departmentId: "d2", effectiveFrom: new Date("2026-09-11") }),
+  ]) {
+    const result = attachmentHistoryReliability({
+      segments: [prior], lineageSegments: [prior, other], serviceDateKey: "2026-09-05", timezone: TZ,
+    });
+    assert.equal(result.status, "unavailable");
+  }
 });

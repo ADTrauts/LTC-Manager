@@ -4,6 +4,12 @@
  * A room does not inherit Asset Logs, and Location Function does not add rooms.
  */
 
+import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
+import {
+  vendorPeriodIdOnDate, whereForOperationPeriod, withOperatorPeriod, type OperatorPeriodRow,
+} from "@/lib/department-authority/operator-period";
+import { attachmentHistoryReliability, catalogDefinitionForHistory } from "@/lib/operational-review/historical-attachment";
+import type { ReviewAttachmentSegmentFact } from "@/lib/operational-review/types";
 import type { LogAttachmentTargetKind, PrismaClient } from "@prisma/client";
 
 import { hasAtLeastRole } from "@/lib/access";
@@ -12,6 +18,7 @@ import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { parseInspectionSections } from "@/lib/canonical-logs/inspection-score";
 import { dayBefore } from "@/lib/operational-cycles/cycle-lifecycle";
 import {
+  facilityLocalDateToServiceDate,
   getFacilityServiceDate,
   loadFacilityTimezone,
   toServiceDateKey,
@@ -20,7 +27,6 @@ import {
 import {
   enumerateServiceDateKeys,
   projectLogExpectationHistory,
-  type LogHistorySubmission,
 } from "./expectation-history";
 import { presentHistoryTable, type TargetRunLogHistoryTable } from "./history-presentation";
 import { loadPublishedCyclesForLogsDateRange } from "./load-published-cycles-for-logs";
@@ -38,7 +44,7 @@ import {
   type UpcomingRunLogView,
 } from "./run-presentation";
 import { resolveAttachmentTargetLabel } from "./target-labels";
-import { describeAttachmentStart } from "./effective-from";
+import { attachmentAppliesOn, describeAttachmentStart, isUpcomingAttachment } from "./effective-from";
 
 const attachmentInclude = {
   dailyWindows: { orderBy: { displaySequence: "asc" as const } },
@@ -204,6 +210,27 @@ async function targetExists(
   }
 }
 
+/** Waivers have no operator stamp. Scope both their dates and the evidence stamp. */
+export function targetHistoryPeriod(
+  dates: readonly string[],
+  today: string,
+  facilityOrganizationId: string | null,
+  periods: readonly OperatorPeriodRow[],
+) {
+  if (!facilityOrganizationId) return { dates, period: {} };
+  const vendorOn = (day: string) => vendorPeriodIdOnDate({
+    facilityOrganizationId, periods, serviceDate: facilityLocalDateToServiceDate(day),
+  });
+  const vendorPeriodId = vendorOn(today);
+  return {
+    dates: dates.filter((day) => vendorOn(day) === vendorPeriodId),
+    period: whereForOperationPeriod({
+      vendorPeriodId,
+      facilityPeriodIds: periods.filter((p) => p.organizationId === facilityOrganizationId).map((p) => p.id),
+    }),
+  };
+}
+
 export async function loadTargetRunLogs(input: {
   client: PrismaClient;
   session: FacilitySession;
@@ -213,7 +240,9 @@ export async function loadTargetRunLogs(input: {
   now?: Date;
 }): Promise<TargetRunLogsView | null> {
   if (!isCanonicalLogsEnabled()) return null;
-  if (!hasAtLeastRole(input.session.role, "STAFF")) return null;
+  if (input.session.facilityId !== input.facilityId || !hasAtLeastRole(input.session.role, "STAFF")) return null;
+  const visibility = await loadDepartmentVisibility(input.client, input.session, input.facilityId);
+  if (visibility && input.target.kind === "DEPARTMENT" && !visibility.pageDepartmentIds.has(input.target.id)) return null;
   if (!(await targetExists(input.client, input.facilityId, input.target))) return null;
 
   const now = input.now ?? new Date();
@@ -248,24 +277,18 @@ export async function loadTargetRunLogs(input: {
   });
 
   const rows = await input.client.logAttachment.findMany({
-    where: targetRunAttachmentWhere(input.facilityId, input.target),
+    where: {
+      ...targetRunAttachmentWhere(input.facilityId, input.target),
+      ...(visibility ? { departmentId: { in: [...visibility.pageDepartmentIds] } } : {}),
+    },
     include: attachmentInclude,
   });
   if (rows.length === 0) return emptyView();
 
   const isManager = hasAtLeastRole(input.session.role, "MANAGER");
-  const todayDate = new Date(`${todayKey}T00:00:00.000Z`);
-  const coveringToday = rows.filter((row) => {
-    if (row.status === "RETIRED") return false;
-    const from = toServiceDateKey(row.effectiveFrom);
-    const to = row.effectiveTo ? toServiceDateKey(row.effectiveTo) : null;
-    return from <= todayKey && (!to || todayKey <= to);
-  });
+  const coveringToday = rows.filter((row) => attachmentAppliesOn(row, todayKey));
   const upcoming: UpcomingRunLogView[] = rows
-    .filter((row) => {
-      if (row.status === "RETIRED") return false;
-      return toServiceDateKey(row.effectiveFrom) > todayKey;
-    })
+    .filter((row) => isUpcomingAttachment(row, todayKey))
     .map((row) => {
       const fromKey = toServiceDateKey(row.effectiveFrom);
       const start = describeAttachmentStart({ effectiveFromKey: fromKey, todayKey });
@@ -276,19 +299,40 @@ export async function loadTargetRunLogs(input: {
       };
     });
 
-  const attachmentIds = rows.map((r) => r.id);
+  const dateKeys = enumerateServiceDateKeys(fromKey, todayKey);
+  const departmentIds = [...new Set(rows.map((row) => row.departmentId))];
+  const operator = visibility ? await input.client.facility.findUnique({
+    where: { id: input.facilityId }, select: { organizationId: true },
+  }) : null;
+  if (visibility && !operator?.organizationId) return null;
+  const periods = visibility ? await input.client.departmentOperatorRelationship.findMany({
+    where: { departmentId: { in: departmentIds }, department: { facilityId: input.facilityId } },
+    select: { id: true, departmentId: true, organizationId: true, effectiveFrom: true, effectiveTo: true },
+  }) : [];
+  const scopes = departmentIds.map((departmentId) => {
+    const assignments = rows.filter((r) => r.departmentId === departmentId);
+    const { dates, period } = targetHistoryPeriod(
+      dateKeys, todayKey, operator?.organizationId ?? null, periods.filter((p) => p.departmentId === departmentId),
+    );
+    return { departmentId, assignments, dates, period, ids: assignments.map((row) => row.id) };
+  });
+
   const evidence = await input.client.operationalEvidenceRecord.findMany({
     where: {
       facilityId: input.facilityId,
-      logAttachmentId: { in: attachmentIds },
-      operationalDate: {
-        gte: new Date(`${fromKey}T00:00:00.000Z`),
-        lte: todayDate,
-      },
+      OR: scopes.map(({ departmentId, dates, period, ids }) => withOperatorPeriod({
+        departmentId,
+        logAttachmentId: { in: ids },
+        operationalDate: { in: dates.map((day) => facilityLocalDateToServiceDate(day)) },
+      }, period)),
     },
+    orderBy: [{ occurredAt: "desc" }, { recordedAt: "desc" }, { id: "desc" }],
     select: {
       id: true,
       logAttachmentId: true,
+      followsRecordId: true,
+      scheduleKind: true,
+      occurredAt: true,
       requirementKey: true,
       logRequirementKey: true,
       status: true,
@@ -303,12 +347,36 @@ export async function loadTargetRunLogs(input: {
     },
   });
 
-  const submissions: LogHistorySubmission[] = evidence.map((row) => {
+  // Only closed service dates can be waived. Never expose a reason, actor or waiver identifier on staff pages.
+  const closed = scopes.filter((scope) => scope.dates.some((day) => day < todayKey));
+  const waivers = closed.length ? await input.client.operationalRecordWaiver.findMany({
+    where: {
+      facilityId: input.facilityId,
+      OR: closed.map(({ departmentId, dates, assignments, ids }) => ({
+        departmentId,
+        operationalDate: { in: dates.filter((day) => day < todayKey).map((day) => facilityLocalDateToServiceDate(day)) },
+        OR: [
+          { logAttachmentId: { in: ids } },
+          // Old key-only rows still must match the exact dated requirement in the projector.
+          { logAttachmentId: null, OR: assignments.map((row) => ({
+            requirementKey: { startsWith: `${row.stableKey}|` },
+          })) },
+        ],
+      })),
+    },
+    select: { departmentId: true, logAttachmentId: true, requirementKey: true, operationalDate: true },
+  }).catch(() => null) : [];
+  const clock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" });
+  const submissions = evidence.map((row) => {
     const numeric = row.values.find((v) => v.valueNumber != null);
     const owner = rows.find((r) => r.id === row.logAttachmentId);
     const field = owner?.catalogDefinition.fields.find((f) => f.fieldKey === numeric?.fieldKey);
     return {
       id: row.id,
+      logAttachmentId: row.logAttachmentId,
+      followsRecordId: row.followsRecordId,
+      scheduleKind: row.scheduleKind,
+      timeLabel: row.occurredAt ? clock.format(row.occurredAt) : undefined,
       requirementKey: row.requirementKey,
       logRequirementKey: row.logRequirementKey,
       status: row.status,
@@ -320,7 +388,6 @@ export async function loadTargetRunLogs(input: {
     };
   });
 
-  const departmentIds = [...new Set(rows.map((row) => row.departmentId))];
   const cyclesByDepartment = new Map<string, Record<string, PublishedCycleForLogs[]>>();
   for (const departmentId of departmentIds) {
     cyclesByDepartment.set(
@@ -353,7 +420,8 @@ export async function loadTargetRunLogs(input: {
 
   for (const attachment of coveringToday) {
     const catalogName = attachment.catalogDefinition.name;
-    if (attachment.timingMode === "AD_HOC") {
+    if ((attachment.timingMode === "AD_HOC" || attachment.allowAdHoc) &&
+        attachment.catalogDefinition.status === "PUBLISHED") {
       adHocAttachments.push({
         attachmentId: attachment.id,
         departmentId: attachment.departmentId,
@@ -362,8 +430,8 @@ export async function loadTargetRunLogs(input: {
         targetLabel,
         startHref: `/staffing/logs/adhoc/${attachment.id}`,
       });
-      continue;
     }
+    if (attachment.timingMode === "AD_HOC") continue;
 
     const todayCycles = cyclesByDepartment.get(attachment.departmentId)?.[todayKey] ?? [];
     const resolved = resolveLogRequirementsForAttachment({
@@ -406,49 +474,42 @@ export async function loadTargetRunLogs(input: {
     );
   }
 
-  const dateKeys = enumerateServiceDateKeys(fromKey, todayKey);
-  const groups = groupLogicalLogAttachments(rows);
   const history: TargetRunLogHistoryTable[] = [];
-
-  for (const group of groups) {
-    const segments = rows.filter(
-      (row) => row.id === group.current.id || group.prior.some((p) => p.id === row.id),
-    );
-    const resolveSegments: LogAttachmentForResolve[] = segments.map((attachment) => ({
-      ...attachment,
-      catalogDefinition: catalogForResolve(attachment.catalogDefinition),
+  for (const scope of scopes) {
+    const departmentWaivers = waivers?.filter((row) => row.departmentId === scope.departmentId).map((row) => ({
+      ...row, operationalDateKey: toServiceDateKey(row.operationalDate),
     }));
-
-    const currentRow = rows.find((r) => r.id === group.current.id)!;
-    const publishedCyclesByDate: Record<string, PublishedCycleForLogs[]> = {};
-    const deptCycles = cyclesByDepartment.get(currentRow.departmentId) ?? {};
-    for (const dateKey of dateKeys) {
-      publishedCyclesByDate[dateKey] = deptCycles[dateKey] ?? [];
+    for (const group of groupLogicalLogAttachments(scope.assignments)) {
+      const ids = new Set([group.current.id, ...group.prior.map((row) => row.id)]);
+      const current = scope.assignments.find((row) => row.id === group.current.id)!;
+      const segments: ReviewAttachmentSegmentFact[] = scope.assignments.filter((row) => ids.has(row.id)).map((row) => ({
+        ...row, catalogDefinition: catalogForResolve(row.catalogDefinition),
+      }));
+      // Use the same schedule proof as Audit. Keep actuals visible independently on uncertain days.
+      const uncertainDates = new Set<string>();
+      const submissionsHere = submissions.filter((record) => record.logAttachmentId && ids.has(record.logAttachmentId));
+      const days = scope.dates.flatMap((day) => {
+        const proof = attachmentHistoryReliability({
+          segments, lineageSegments: segments, serviceDateKey: day, timezone,
+        });
+        if (proof.status === "unavailable") uncertainDates.add(day);
+        return projectLogExpectationHistory({
+          segments: proof.status === "reliable" ? [catalogDefinitionForHistory(proof.covering)] : [],
+          fromDateKey: day, toDateKey: day, todayKey, now, facilityTimezone: timezone,
+          publishedCycles: cyclesByDepartment.get(scope.departmentId)?.[day] ?? [],
+          submissions: submissionsHere,
+          waivers: departmentWaivers,
+        });
+      });
+      history.push(presentHistoryTable(
+        current.localDisplayLabel?.trim() || current.catalogDefinition.name, current.timingMode, days,
+        {
+          lineageKey: JSON.stringify([scope.departmentId, group.lineageKey]),
+          waiversUnavailable: waivers == null,
+          uncertainDates,
+        },
+      ));
     }
-
-    const days = projectLogExpectationHistory({
-      segments: resolveSegments,
-      fromDateKey: fromKey,
-      toDateKey: todayKey,
-      todayKey,
-      now,
-      facilityTimezone: timezone,
-      publishedCyclesByDate,
-      submissions: submissions.filter((s) =>
-        segments.some((seg) => {
-          const rec = evidence.find((e) => e.id === s.id);
-          return rec?.logAttachmentId === seg.id;
-        }),
-      ),
-    });
-
-    history.push(
-      presentHistoryTable(
-        currentRow.localDisplayLabel?.trim() || currentRow.catalogDefinition.name,
-        currentRow.timingMode,
-        days,
-      ),
-    );
   }
 
   return {

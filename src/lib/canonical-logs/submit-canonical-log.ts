@@ -1,5 +1,6 @@
+import { operationPeriodWhere, operatorPeriodIdForCreate, withOperatorPeriod } from "@/lib/department-authority/operator-period";
 import type { Prisma, PrismaClient, OperationalTemplatePurposeType } from "@prisma/client";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import type { FacilitySession } from "@/lib/auth";
 import { sessionUserIdForFk } from "@/lib/auth";
@@ -11,11 +12,13 @@ import {
 import { validateEvidenceSubmission } from "@/lib/operational-evidence/validate-evidence-submission";
 import type { EvidenceFieldValueInput, TemplateFieldSnapshot } from "@/lib/operational-evidence/types";
 import { processNotificationOutboxRow } from "@/lib/notifications/processing";
-import { facilityLocalDateToServiceDate, toServiceDateKey } from "@/lib/operational-time";
+import { attachmentAppliesOn } from "./effective-from";
+import { facilityLocalDateToServiceDate } from "@/lib/operational-time";
 
 import { loadLogAttachmentForFacility } from "./attachment-service";
 import {
   dropHiddenFieldValues,
+  validRecordDate,
   parseCatalogEvidenceRules,
   recordStatusFromException,
 } from "./evidence-rules";
@@ -43,7 +46,7 @@ import {
   inspectionFailureMarksOutOfStandard,
   parseInspectionSections,
 } from "./inspection-score";
-import { parseRepeatingGroups, validateRepeatSubmission } from "./template-structure";
+import { parseRepeatingGroups, parseCalculations, validateRepeatSubmission } from "./template-structure";
 import { enqueueEvidenceFailed } from "./evidence-failed-attention";
 import { followUpRecordDecision, recordPurposeRejection } from "./record-engine";
 import { partnerActingColumns, type PartnerActingContext } from "@/lib/operational-evidence/acting-context";
@@ -242,6 +245,12 @@ export async function submitCanonicalLogSubmission(
     input.departmentId,
   );
   requireEvidenceSubmit(authority);
+  // Own-only users can only link an original they may read. Use authenticated identity.
+  const originOwner = authority.canViewLogBook ? {} : session.authKind === "employee"
+    ? { recordedByEmployeeId: session.uid }
+    : sessionUserIdForFk(session)
+      ? { recordedByUserId: session.uid }
+      : { id: { in: [] } };
 
   return performCanonicalLogSubmission(
     {
@@ -250,7 +259,51 @@ export async function submitCanonicalLogSubmission(
       employeeId: input.recordedByEmployeeId ?? null,
     },
     input,
+    undefined,
+    originOwner,
   );
+}
+
+/**
+ * Bind a retry to the original intent. Record corrections do not rewrite this stamp.
+ * An online Server Action assigns a fresh arrival time on each attempt. A captured
+ * offline time belongs to the original command. Never keep upload bytes in the stamp.
+ */
+export function submissionIntent(
+  actor: CanonicalLogActor,
+  input: SubmitCanonicalLogInput,
+  acting?: PartnerActingContext,
+): string {
+  const answer = (value: Omit<EvidenceFieldValueInput, "fieldKey">) => [
+    value.valueNumber, value.valueBoolean, value.valueText, value.valueDateTime, value.valueSelections ?? [],
+  ];
+  const body = [
+    "record-v1", input.facilityId, input.departmentId, input.logAttachmentId, input.operationalDateKey,
+    actor.userId, actor.employeeId, acting?.partnerOrganizationId, acting?.facilityPartnerOrganizationId,
+    acting?.effectivePartnerRole, input.deviceBoundUnitId, input.boundSpaceId, input.placeLabelSnapshot,
+    input.requirementKey?.trim() || null, input.followsRecordId?.trim() || null, input.adHoc === true,
+    input.cycleStableKey, input.cycleLabel, input.windowStartLocal, input.windowEndLocal, input.windowOrdinal,
+    input.recordedOnline === false ? toDate(input.occurredAt).toISOString() : null,
+    input.correctiveActionText?.trim() || null,
+    input.values.map((value) => [value.fieldKey, ...answer(value)]),
+    (input.repeatRows ?? []).map((row) => [
+      row.groupKey, row.rowKey, row.rowSequence, row.cells.map((cell) => [cell.columnKey, ...answer(cell)]),
+    ]),
+    (input.media ?? []).map((item) => [
+      item.fieldKey, item.kind, item.filename, item.contentType,
+      createHash("sha256").update(item.dataBase64 ?? "").digest("hex"),
+    ]),
+  ];
+  return createHash("sha256").update(JSON.stringify(body)).digest("hex");
+}
+
+function verifiedRetry<T extends { templateSnapshotJson: unknown }>(saved: T, intent: string | null): T {
+  const snapshot = saved.templateSnapshotJson;
+  if (!intent || !snapshot || typeof snapshot !== "object" || !("submissionIntent" in snapshot) ||
+      snapshot.submissionIntent !== intent) {
+    throw new Error("This submission ID was already used. Check the saved entry before submitting different answers.");
+  }
+  return saved;
 }
 
 /**
@@ -263,6 +316,7 @@ export async function performCanonicalLogSubmission(
     now?: Date;
   },
   actingContext?: PartnerActingContext,
+  originOwner: Prisma.OperationalEvidenceRecordWhereInput = {},
 ) {
   if (!isCanonicalLogsEnabled()) {
     throw new Error("Canonical Logs are not enabled (CANONICAL_LOGS_ENABLED).");
@@ -281,17 +335,30 @@ export async function performCanonicalLogSubmission(
 
   const client = input.client ?? (await import("@/lib/prisma")).prisma;
 
+  if (!validRecordDate(input.operationalDateKey)) throw new Error("Choose a valid service date.");
+  if (!Array.isArray(input.values) || input.values.some((value) => !value || typeof value.fieldKey !== "string") ||
+      (input.repeatRows != null && (!Array.isArray(input.repeatRows) ||
+        input.repeatRows.some((row) => !row || !Array.isArray(row.cells) ||
+          row.cells.some((cell) => !cell || typeof cell.columnKey !== "string"))))) {
+    throw new Error("Check the submitted answers and rows.");
+  }
   const clientCommandId = input.clientCommandId?.trim() || null;
-  if (clientCommandId) {
-    const existing = await client.operationalEvidenceRecord.findFirst({
-      where: {
+  const intent = clientCommandId ? submissionIntent(actor, input, actingContext) : null;
+  const now = input.now ?? new Date();
+  const accessScope = { facilityId: input.facilityId, departmentId: input.departmentId, at: now };
+  const period = await operationPeriodWhere(client, accessScope);
+  const findCommand = (clientCommandId: string) =>
+    client.operationalEvidenceRecord.findFirst({
+      where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         clientCommandId,
-      },
+      }, period),
       include: { values: true, corrections: true },
     });
-    if (existing) return existing;
+  if (clientCommandId) {
+    const existing = await findCommand(clientCommandId);
+    if (existing) return verifiedRetry(existing, intent);
   }
 
   const attachment = await loadLogAttachmentForFacility(
@@ -303,9 +370,7 @@ export async function performCanonicalLogSubmission(
   if (attachment.departmentId !== input.departmentId) {
     throw new Error("Attachment department does not match submission department.");
   }
-  const fromKey = toServiceDateKey(attachment.effectiveFrom);
-  const toKey = attachment.effectiveTo ? toServiceDateKey(attachment.effectiveTo) : null;
-  if (input.operationalDateKey < fromKey || (toKey && input.operationalDateKey > toKey)) {
+  if (!attachmentAppliesOn(attachment, input.operationalDateKey)) {
     throw new Error("This Log is not required on the selected service date.");
   }
 
@@ -344,7 +409,10 @@ export async function performCanonicalLogSubmission(
   };
   if (followsRecordId) {
     const origin = await client.operationalEvidenceRecord.findFirst({
-      where: { id: followsRecordId, facilityId: input.facilityId },
+      where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
+        id: followsRecordId, facilityId: input.facilityId, departmentId: input.departmentId,
+        ...originOwner,
+      }, period),
       select: {
         id: true,
         departmentId: true,
@@ -428,15 +496,19 @@ export async function performCanonicalLogSubmission(
   if (!validation.valid) {
     throw new Error(validation.errors.map((e) => e.message).join(" "));
   }
+  const groups = parseRepeatingGroups(governing.repeatingGroups);
+  if (input.recordedOnline === false && (groups.length || parseCalculations(governing.calculations).length)) {
+    throw new Error("This form uses repeated readings or calculations. Open it online to submit.");
+  }
   const repeat = validateRepeatSubmission({
-    groups: parseRepeatingGroups(governing.repeatingGroups),
+    groups,
     rows: input.repeatRows ?? [],
   });
   if (repeat.errors.length > 0) throw new Error(repeat.errors.join(" "));
   if (repeat.correctiveActionRequired && !input.correctiveActionText?.trim()) {
     throw new Error(repeat.reasons[0] ? `Corrective action is required: ${repeat.reasons[0]}` : "Corrective action is required.");
   }
-  const visibleValues = dropHiddenFieldValues(input.values, validation.visibleFieldKeys);
+  const visibleValues = dropHiddenFieldValues(validation.normalizedValues, validation.visibleFieldKeys);
   const inspectionScore = evaluateInspectionScore({
     purposeType: governing.purposeType,
     passingScore: governing.passingScore,
@@ -469,9 +541,15 @@ export async function performCanonicalLogSubmission(
   });
   const boundSpaceId = null;
 
-  const scheduleKind = mapTimingModeToScheduleKind(attachment.timingMode);
   const isFollowUp = Boolean(followsRecordId);
+  if (input.adHoc && !isFollowUp && attachment.timingMode !== "AD_HOC" && !attachment.allowAdHoc) {
+    throw new Error("This assignment does not accept as-needed entries.");
+  }
   const isAdHoc = input.adHoc === true || attachment.timingMode === "AD_HOC" || isFollowUp;
+  const scheduleKind = mapTimingModeToScheduleKind(isAdHoc && !isFollowUp ? "AD_HOC" : attachment.timingMode);
+  if (isAdHoc && !isFollowUp && input.requirementKey?.trim()) {
+    throw new Error("An as-needed entry cannot fill a scheduled check.");
+  }
   const requirementKey =
     isFollowUp
       ? `followup|${followsRecordId}|${cuidLike().slice(0, 8)}`
@@ -496,6 +574,9 @@ export async function performCanonicalLogSubmission(
       select: { id: true },
     });
     if (already) {
+      // Another copy may have committed between the command and slot reads.
+      const concurrent = clientCommandId ? await findCommand(clientCommandId) : null;
+      if (concurrent) return verifiedRetry(concurrent, intent);
       throw new Error("This Log has already been completed.");
     }
   }
@@ -574,7 +655,6 @@ export async function performCanonicalLogSubmission(
     },
   });
 
-  const now = input.now ?? new Date();
   const occurredAt = toDate(input.occurredAt);
   const recordedOnline = input.recordedOnline !== false;
   const correctiveActionText = input.correctiveActionText?.trim() || null;
@@ -615,10 +695,15 @@ export async function performCanonicalLogSubmission(
         })),
       );
     }
-    const created = await persistCanonicalEvidenceRecord(client, async (tx) =>
-      tx.operationalEvidenceRecord.create({
+    const created = await persistCanonicalEvidenceRecord(client, async (tx) => {
+      const operatorPeriodId = await operatorPeriodIdForCreate(tx, accessScope);
+      if (("operatorPeriodId" in period ? period.operatorPeriodId : null) !== operatorPeriodId) {
+        throw new Error("The Department operator changed. Reload this check.");
+      }
+      return tx.operationalEvidenceRecord.create({
       data: {
         id: recordId,
+        operatorPeriodId,
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         logAttachmentId: attachment.id,
@@ -662,9 +747,7 @@ export async function performCanonicalLogSubmission(
         recordedByLabel: actor.label,
         ...(actingContext ? partnerActingColumns(actingContext) : {}),
         templateSnapshotJson: snapshotToPrismaJson(
-          legacyCompatibleTemplateFields(snapshot) as unknown as ReturnType<
-            typeof buildCanonicalLogSubmissionSnapshot
-          >,
+          { ...legacyCompatibleTemplateFields(snapshot), ...(intent ? { submissionIntent: intent } : {}) },
         ),
         values: {
           create: [
@@ -705,7 +788,8 @@ export async function performCanonicalLogSubmission(
         },
       },
       include: { values: true, corrections: true },
-    }),
+      });
+    },
   );
     return created;
   } catch (err) {
@@ -713,15 +797,8 @@ export async function performCanonicalLogSubmission(
       await Promise.all(storedKeys.map((storageKey) => mediaStore.remove(storageKey)));
     }
     if (clientCommandId && isUniqueViolation(err)) {
-      const again = await client.operationalEvidenceRecord.findFirst({
-        where: {
-          facilityId: input.facilityId,
-          departmentId: input.departmentId,
-          clientCommandId,
-        },
-        include: { values: true, corrections: true },
-      });
-      if (again) return again;
+      const again = await findCommand(clientCommandId);
+      if (again) return verifiedRetry(again, intent);
     }
     throw err;
   }

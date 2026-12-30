@@ -205,8 +205,10 @@ export function composeOperationalReviewDay(
         publishedCycles,
         submissions,
         waivers: (facts.waivers ?? [])
-          .filter((waiver) => waiver.operationalDateKey === facts.serviceDate)
+          .filter((waiver) => waiver.operationalDateKey === facts.serviceDate &&
+            (waiver.departmentId == null || waiver.departmentId === historical.departmentId))
           .map((waiver) => ({
+            logAttachmentId: waiver.logAttachmentId,
             requirementKey: waiver.requirementKey,
             operationalDateKey: waiver.operationalDateKey,
           })),

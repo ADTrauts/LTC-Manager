@@ -1,3 +1,4 @@
+import { catalogAssignmentReview, type CatalogAssignView } from "./catalog-assign-model";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -76,4 +77,30 @@ test("floors and buildings are grouping only unless already assigned", () => {
     }),
     true,
   );
+});
+
+test("manager review binds the same adds and removals across tabs, assignments, dates and scopes", () => {
+  const view: CatalogAssignView = {
+    catalogStableKey: "x", catalogName: "Room cleaning", catalogDefinitionId: "x1",
+    recommendedCadenceLabel: "Daily", timingSummary: "Daily", usingRecommendedSchedule: true,
+    catalogNeedsSetup: false, catalogNeedsSetupReason: null, effectiveFromKey: "2026-12-31",
+    effectiveLabel: "Tomorrow", categories: [{ kind: "SPACE", label: "Rooms", targets: [{
+      kind: "SPACE", id: "b", key: "SPACE:b", label: "Room B", groupLabel: "North",
+      departmentId: "d", departmentName: "EVS", proposedTiming: "Morning", assigned: false,
+      suggested: false, disabled: false, disabledReason: null, attachmentId: null,
+    }] }],
+  };
+  const reviewed = { addKeys: ["SPACE:b"], remove: [{ key: "SPACE:a", attachmentId: "old" }] };
+  const stamp = catalogAssignmentReview(view, reviewed);
+  assert.equal(stamp, catalogAssignmentReview(structuredClone(view), reviewed));
+  assert.notEqual(stamp, catalogAssignmentReview(view, { ...reviewed, remove: [] }));
+  assert.notEqual(stamp, catalogAssignmentReview(view, { ...reviewed, remove: [...reviewed.remove, {key:"ASSET:z", attachmentId:"third"}] }));
+  assert.notEqual(stamp, catalogAssignmentReview(view, { ...reviewed, remove: [{key:"SPACE:a", attachmentId:"replacement"}] }));
+  assert.notEqual(stamp, catalogAssignmentReview({ ...view, effectiveFromKey: "2027-01-01" }, reviewed));
+  assert.notEqual(stamp, catalogAssignmentReview({ ...view, catalogDefinitionId: "x2" }, reviewed));
+  for (const change of [{departmentId:"other"}, {proposedTiming:"Evening"}, {groupLabel:"South"}]) {
+    const altered = structuredClone(view);
+    Object.assign(altered.categories[0]!.targets[0]!, change);
+    assert.notEqual(stamp, catalogAssignmentReview(altered, reviewed));
+  }
 });

@@ -58,15 +58,15 @@ export function presentRecordForm(input: {
   fieldTypes?: readonly string[];
 }): RecordForm | null {
   if (input.purposeType === "PROCEDURE") return null;
-  if (input.timingMode === "AD_HOC") return "ON_DEMAND";
   if (
     input.purposeType === "LOG" &&
     input.fieldTypes &&
-    input.fieldTypes.length > 0 &&
-    input.fieldTypes.every((fieldType) => fieldType === "ATTESTATION")
+    input.fieldTypes.includes("ATTESTATION") &&
+    input.fieldTypes.every((type) => type === "ATTESTATION" || type === "OPTIONAL_COMMENT")
   ) {
     return "ACKNOWLEDGEMENT";
   }
+  if (input.timingMode === "AD_HOC") return "ON_DEMAND";
   if (input.purposeType === "CHECKLIST") return "CHECKLIST";
   if (input.purposeType === "INSPECTION") return "INSPECTION";
   return "READING";

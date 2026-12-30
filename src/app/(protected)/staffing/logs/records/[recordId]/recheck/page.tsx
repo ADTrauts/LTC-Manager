@@ -1,3 +1,7 @@
+import { loadEvidenceRecordDetail } from "@/lib/operational-evidence/log-book";
+import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
+import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
+import { departmentUsesCanonicalRecords } from "@/lib/canonical-logs/record-engine-store";
 import { notFound, redirect } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
 
@@ -26,19 +30,39 @@ export default async function CanonicalLogRecheckPage({ params }: Props) {
   if (!hasAtLeastRole(session.role, "STAFF")) redirect("/workspace");
 
   const { recordId } = await params;
+  const serviceDate = getFacilityServiceDate(await loadFacilityTimezone(prisma, session.facilityId));
+  const operationalDateKey = toServiceDateKey(serviceDate);
+  const visibility = await loadDepartmentVisibility(prisma, session, session.facilityId);
+  const origin = await prisma.operationalEvidenceRecord.findFirst({
+    where: {
+      id: recordId, facilityId: session.facilityId,
+      ...(visibility ? { departmentId: { in: [...visibility.pageDepartmentIds] } } : {}),
+    },
+    select: { departmentId: true },
+  });
+  if (!origin) notFound();
+  if (!(await departmentUsesCanonicalRecords({
+    facilityId: session.facilityId, departmentId: origin.departmentId, serviceDate: operationalDateKey,
+  }))) notFound();
+  const authority = await resolveEvidenceAuthority(session, session.facilityId, origin.departmentId);
+  if (!authority.canSubmit) notFound();
+  // The original may be outside this operator's period or another employee's private entry.
+  const detail = await loadEvidenceRecordDetail({
+    session, facilityId: session.facilityId, departmentId: origin.departmentId, recordId,
+  }).catch(() => null);
+  if (!detail) notFound();
+
   const form = await loadCanonicalRecheckForm({
+    serviceDate,
     client: prisma,
     facilityId: session.facilityId,
     recordId,
   });
-  if (!form) notFound();
-
-  const timezone = await loadFacilityTimezone(prisma, session.facilityId);
-  const operationalDateKey = toServiceDateKey(getFacilityServiceDate(timezone));
+  if (!form || form.departmentId !== origin.departmentId || form.attachmentId !== detail.record.logAttachmentId) notFound();
 
   return (
-    <section className="mx-auto max-w-xl space-y-4 px-3 py-4" data-testid="canonical-recheck-form">
-      <div className="rounded-md border border-zinc-200 bg-white p-4 text-sm text-zinc-800">
+    <section className="mx-auto w-full max-w-4xl space-y-4 px-3 py-4 sm:px-5" data-testid="canonical-recheck-form">
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 [overflow-wrap:anywhere]">
         <p className="font-medium text-zinc-900">Recheck {form.displayName}</p>
         <p className="mt-1">{form.targetLabel}</p>
         <p className="mt-1 text-xs text-zinc-600">
@@ -57,10 +81,17 @@ export default async function CanonicalLogRecheckPage({ params }: Props) {
         displayName={form.displayName}
         catalogDefinitionName={form.catalogDefinitionName}
         targetLabel={form.targetLabel}
+        actorLabel={session.name}
         timingContextLabel="Recheck"
         catalogInstructions={form.catalogInstructions}
         localInstructions={form.localInstructions}
         fields={form.fields}
+        purposeType={form.purposeType}
+        sections={form.sections}
+        passingScore={form.passingScore}
+        criticalFailureForcesFailure={form.criticalFailureForcesFailure}
+        repeatingGroups={form.repeatingGroups}
+        calculations={form.calculations}
         requirementKey={null}
         cycleStableKey={null}
         cycleLabel={null}

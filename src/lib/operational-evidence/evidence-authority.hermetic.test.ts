@@ -1,3 +1,4 @@
+import { canOpenDepartmentBook, eventPredicate, eventRegisterCsv, logBookQuery } from "./log-book";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -201,4 +202,59 @@ test("department missing denies", () => {
   });
   assert.equal(d.canSubmit, false);
   assert.match(d.reason ?? "", /Department not found/i);
+});
+
+test("department event exports require a password supervisor and separate rechecks from as-needed events", () => {
+  assert.equal(canOpenDepartmentBook({ role: "SUPERVISOR", authMethod: "PASSWORD" }), true);
+  assert.equal(canOpenDepartmentBook({ role: "SUPERVISOR", authMethod: "QUICK_PIN" }), false);
+  assert.equal(canOpenDepartmentBook({ role: "STAFF", authMethod: "PASSWORD" }), false);
+  assert.deepEqual(eventPredicate(), {
+    followsRecordId: null,
+    NOT: { requirementKey: { startsWith: "followup|" } },
+    OR: [
+      { scheduleKind: "AD_HOC" },
+      { attachmentStableKey: { not: null }, logRequirementKey: null },
+    ],
+  });
+});
+
+test("event paging pins dates, room, equipment, form and department without copying page into CSV", () => {
+  const scope = { facilityId: "f", departmentId: "d", todayKey: "2026-12-30" };
+  const result = logBookQuery(new URLSearchParams({
+    kind: "events", department: "d", page: "2", range: "week", assetId: "a", spaceId: "r",
+    template: "milk", purpose: "INSPECTION", status: "NEEDS_REVIEW", corrective: "1",
+  }), scope);
+  assert.ok(result);
+  assert.equal(result.page, 2);
+  assert.equal(result.filters.eventsOnly, true);
+  assert.equal(result.filters.pageSize, 50);
+  assert.equal(result.query.has("page"), false);
+  assert.equal(result.query.get("from"), "2026-12-24");
+  assert.equal(result.query.get("to"), "2026-12-30");
+  const nextDay = logBookQuery(result.query, { ...scope, todayKey: "2026-12-31" });
+  assert.deepEqual(nextDay?.filters, { ...result.filters, page: 1 });
+  for (const invalid of ["page=0", "page=999999999", "department=other", "kind=events&kind=other",
+    "purpose=bogus", "from=2026-02-29", "from=2026-12-30&to=2026-12-29"]) {
+    assert.equal(logBookQuery(new URLSearchParams(invalid), scope), null, invalid);
+  }
+});
+
+test("the as-needed CSV retains zero, units, repeated choices and correction count on one row per event", () => {
+  const at = new Date("2026-12-29T15:00Z");
+  const row = {
+    id: "one", operationalDate: at, recordedAt: at, occurredAt: at, templateVersion: 2,
+    templateName: '=HYPERLINK("test")', status: "COMPLETED", _count: { corrections: 1 },
+    templateSnapshotJson: { kind: "CANONICAL_LOG", snapshotSchemaVersion: 2, catalog: {
+      fields: [{ fieldKey: "number", unitLabel: "ppm" }],
+      repeatingGroups: [{ groupKey: "rows", label: "Product", columns: [{ columnKey: "condition" }] }],
+    } },
+    values: [
+      { fieldKey: "number", fieldType: "NUMBER", label: "Reading", valueNumber: 0 },
+      { fieldKey: "condition", groupKey: "rows", rowKey: "A", label: "OK", fieldType: "YES_NO", valueBoolean: false },
+    ],
+  } as unknown as Parameters<typeof eventRegisterCsv>[0][number];
+  const csv = eventRegisterCsv([row], "Receiving");
+  assert.equal(csv.split("\r\n").length, 2);
+  assert.match(csv, /"'\=HYPERLINK\(""test""\)"/);
+  assert.match(csv, /"1","Reading = 0 ppm\nProduct \[A\] · OK = No"/);
 });

@@ -280,7 +280,7 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
 
         <ul id="recorded-values" tabIndex={-1} className="scroll-mt-24 divide-y divide-zinc-100 rounded-md border border-zinc-100">
           {view.fields.map((field) => (
-            <li key={field.label} className="px-3 py-2">
+            <li key={field.presentationKey} className="px-3 py-2">
               <p className="text-sm font-medium text-zinc-900">{field.label}</p>
               <p className="text-sm text-zinc-800">{field.displayValue}</p>
               {field.rangeLabel ? (

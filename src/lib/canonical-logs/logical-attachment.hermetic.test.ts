@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   groupLogicalLogAttachments,
   logicalAttachmentsForBuildList,
+  managementAssignments,
 } from "./logical-attachment";
 
 function seg(overrides: Partial<Parameters<typeof groupLogicalLogAttachments>[0][number]> & { id: string }) {
@@ -68,4 +69,18 @@ test("update available when a newer published Catalog version exists", () => {
     new Map([["cooler_temperature_log", 4]]),
   );
   assert.equal(groups[0]!.updateAvailable, true);
+});
+
+test("management can find a pause or removal without selecting it as a live placement", () => {
+  const rows = [
+    seg({ id: "paused", departmentId: "d" }),
+    seg({ id: "removed", departmentId: "other", status: "RETIRED" }),
+  ];
+  const ids = (status: "INACTIVE" | "RETIRED") => managementAssignments(rows, status).map(g => g.current.id);
+  assert.deepEqual(ids("INACTIVE"), ["paused"]);
+  assert.deepEqual(ids("RETIRED"), ["removed"]);
+  assert.equal(logicalAttachmentsForBuildList(groupLogicalLogAttachments(rows)).length, 0);
+  rows.push(seg({ id: "live", departmentId: "d", status: "ACTIVE", effectiveTo: null }));
+  assert.deepEqual(ids("INACTIVE"), []);
+  assert.deepEqual(ids("RETIRED"), ["removed"]);
 });

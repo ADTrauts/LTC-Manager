@@ -1,3 +1,5 @@
+import { resumeDateKey } from "@/lib/canonical-logs/effective-from";
+import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
 import { catalogFormsWhereForViewer } from "@/lib/department-authority/catalog-forms";
 import { notFound, redirect } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
@@ -30,7 +32,9 @@ export default async function AttachmentEditPage({ params }: Props) {
     where: { id: attachmentId, facilityId: session.facilityId },
     select: { departmentId: true },
   });
-  if (!placement) notFound();
+  if (!placement || session.authMethod === "QUICK_PIN") notFound();
+  const visibility = await loadDepartmentVisibility(prisma, session, session.facilityId);
+  if (visibility && !visibility.manageDepartmentIds.has(placement.departmentId)) notFound();
   const ownerWhere = await catalogFormsWhereForViewer(prisma, session, session.facilityId, placement.departmentId);
   const row = await loadLogAttachmentForFacility(prisma, session.facilityId, attachmentId, ownerWhere);
   if (!row) notFound();
@@ -85,6 +89,9 @@ export default async function AttachmentEditPage({ params }: Props) {
 
   return (
     <AttachmentEditForm
+      key={`${row.id}-${row.status}`}
+      resumeKey={resumeDateKey(effectiveFromKey, todayKey)}
+      endKey={row.effectiveTo ? toServiceDateKey(row.effectiveTo) : null}
       attachmentId={row.id}
       catalogName={row.catalogDefinition.name}
       catalogVersion={row.catalogVersion}

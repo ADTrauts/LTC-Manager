@@ -12,10 +12,17 @@ import {
   isExceptionEvidenceFieldType,
   isNumericEvidenceFieldType,
   isSelectEvidenceFieldType,
+  resolveCatalogFieldKeys,
   slugCatalogToken,
   type CatalogRecommendedFixedWindow,
 } from "@/lib/canonical-logs/catalog-authoring";
-import { materializeReusableStructure } from "@/lib/canonical-logs/template-structure";
+import {
+  MAX_REPEAT_ROWS,
+  REPEAT_COLUMN_TYPES,
+  materializeReusableStructure,
+  type CalculationDefinition,
+  type RepeatingGroupDefinition,
+} from "@/lib/canonical-logs/template-structure";
 import {
   EVIDENCE_RULE_OPERATORS,
   operatorsForFieldType,
@@ -227,16 +234,140 @@ function parseChoices(raw: string): string[] {
     .filter(Boolean);
 }
 
+const repeatTypes = FIELD_TYPES.filter(({ value }) => REPEAT_COLUMN_TYPES.has(value));
+type EditorColumn = {
+  columnKey: string;
+  label: string;
+  fieldType: string;
+  helpText: string;
+  unitLabel: string;
+  minNumber: string;
+  maxNumber: string;
+  isRequired: boolean;
+  choices: string;
+  correctiveActionTrigger: boolean;
+  correctiveActionRequired?: boolean;
+};
+
+type EditorGroup = {
+  groupKey: string;
+  label: string;
+  helpText: string;
+  sectionKey?: string | null;
+  minRows: string;
+  maxRows: string;
+  columns: EditorColumn[];
+};
+
+type AggregateDraft = {
+  kind: "aggregate";
+  sectionKey?: string | null;
+  decimalPrecision?: number | null;
+  calculationKey: string;
+  label: string;
+  op: "AVERAGE" | "MIN" | "MAX" | "SUM" | "COUNT";
+  groupKey: string;
+  columnKey: string;
+  unitLabel: string;
+};
+
+type EditorCalculation = AggregateDraft | { kind: "formula"; definition: CalculationDefinition };
+
+function editCalculation(definition: CalculationDefinition): EditorCalculation {
+  const { expression, calculationKey, label, sectionKey, decimalPrecision, unitLabel } = definition;
+  const { op } = expression;
+  if (op !== "AVERAGE" && op !== "MIN" && op !== "MAX" && op !== "SUM" && op !== "COUNT") {
+    return { kind: "formula", definition };
+  }
+  return {
+    kind: "aggregate", calculationKey, label, sectionKey, decimalPrecision, unitLabel: unitLabel ?? "",
+    op, groupKey: expression.groupKey, columnKey: expression.columnKey,
+  };
+}
+
+function newColumn(fieldType = "SHORT_TEXT"): EditorColumn {
+  return {
+    columnKey: "", label: "", helpText: "", fieldType, choices: "", unitLabel: "",
+    minNumber: "", maxNumber: "", isRequired: fieldType === "TIME", correctiveActionTrigger: false,
+  };
+}
+
+function columnAction(column: EditorColumn) {
+  const numeric = isNumericEvidenceFieldType(column.fieldType);
+  const bounded = numeric && (column.minNumber.trim() !== "" || column.maxNumber.trim() !== "");
+  const supported = isExceptionEvidenceFieldType(column.fieldType) && (!numeric || bounded);
+  // New numeric limits require action by default. Preserve an explicit choice on an existing draft.
+  const required = supported && (column.correctiveActionRequired ?? bounded);
+  const automatic = bounded || column.fieldType === "COMPLIANCE";
+  const trigger = supported && (automatic || required || column.correctiveActionTrigger);
+  return { supported, required, automatic, trigger };
+}
+
+// Use one representation for preview, Save draft and Publish, including zero-valued limits.
+function repeatDefinitions(groups: EditorGroup[]): RepeatingGroupDefinition[] {
+  return groups.map((group, index) => ({
+    groupKey: group.groupKey.trim(),
+    label: group.label.trim() || group.groupKey.trim(),
+    helpText: group.helpText.trim() || null,
+    sectionKey: group.sectionKey ?? null,
+    minRows: group.minRows.trim() ? Number(group.minRows) : 0,
+    maxRows: group.maxRows.trim() ? Number(group.maxRows) : MAX_REPEAT_ROWS,
+    displaySequence: index + 1,
+    columns: group.columns.map((column, columnIndex) => {
+      const numeric = isNumericEvidenceFieldType(column.fieldType);
+      const action = columnAction(column);
+      return {
+        columnKey: column.columnKey.trim(),
+        label: column.label.trim() || column.columnKey.trim(),
+        fieldType: column.fieldType,
+        isRequired: column.fieldType !== "OPTIONAL_COMMENT" && column.isRequired,
+        displaySequence: columnIndex + 1,
+        helpText: column.helpText.trim() || null,
+        unitLabel: numeric ? column.unitLabel.trim() || null : null,
+        minNumber: numeric && column.minNumber.trim() ? Number(column.minNumber) : null,
+        maxNumber: numeric && column.maxNumber.trim() ? Number(column.maxNumber) : null,
+        allowedSelections: isSelectEvidenceFieldType(column.fieldType)
+          ? column.choices.split(/\r?\n/).map((choice) => choice.trim()).filter(Boolean)
+          : [],
+        correctiveActionTrigger: action.trigger,
+        correctiveActionRequired: action.required,
+      };
+    }),
+  }));
+}
+
+function calculationDefinitions(calculations: EditorCalculation[]): CalculationDefinition[] {
+  return calculations.flatMap<CalculationDefinition>((row) => {
+    if (row.kind === "formula") return [row.definition];
+    if (!row.calculationKey.trim() || !row.groupKey.trim() || !row.columnKey.trim()) return [];
+    return [{
+      calculationKey: row.calculationKey.trim(),
+      label: row.label.trim() || row.calculationKey.trim(),
+      unitLabel: row.unitLabel.trim() || null,
+      sectionKey: row.sectionKey ?? null,
+      decimalPrecision: row.decimalPrecision === undefined ? (row.op === "COUNT" ? 0 : 1) : row.decimalPrecision,
+      expression: { op: row.op, groupKey: row.groupKey.trim(), columnKey: row.columnKey.trim() },
+    }];
+  });
+}
+
 function previewModelFromForm(
   form: HTMLFormElement,
   fields: EditorField[],
   rules: EditorRule[],
-  groups: Array<{ groupKey: string; label: string; minRows: string; maxRows: string; columns: Array<{ columnKey: string; label: string; fieldType: string; unitLabel: string; minNumber: string; maxNumber: string; isRequired: boolean }> }> = [],
-  calculations: Array<{ calculationKey: string; label: string; op: "AVERAGE" | "MIN" | "MAX" | "SUM" | "COUNT"; groupKey: string; columnKey: string; unitLabel: string }> = [],
+  groups: EditorGroup[],
+  calculations: EditorCalculation[],
+  passingScore: string,
+  criticalFailureForcesFailure: boolean,
 ): HarborCatalogPreviewModel {
   const data = new FormData(form);
+  const definitions = fieldDefinitions(fields);
+  const keys = resolveCatalogFieldKeys(definitions);
   return {
     name: String(data.get("name") ?? ""),
+    purposeType: String(data.get("purposeType") ?? "LOG"),
+    passingScore: passingScore.trim() === "" ? null : Number(passingScore),
+    criticalFailureForcesFailure,
     purposeLabel: labelFor(
       [
         { value: "LOG", label: "Log" },
@@ -249,88 +380,55 @@ function previewModelFromForm(
     categoryLabel: labelFor(CATEGORIES, String(data.get("category") ?? "OTHER")),
     cadenceLabel: labelFor(CADENCES, String(data.get("recommendedCadence") ?? "AD_HOC")),
     instructions: String(data.get("instructions") ?? ""),
-    fields: fields.map((field) => ({
-      key: field.fieldKey || field.key,
-      label: field.label,
-      fieldType: field.fieldType,
-      isRequired: field.fieldType === "OPTIONAL_COMMENT" ? false : field.isRequired,
-      helpText: field.helpText,
-      unitLabel: field.unitLabel,
-      minNumber: field.minNumber,
-      maxNumber: field.maxNumber,
-      allowedSelections: parseChoices(field.allowedSelections),
-      correctiveActionTrigger: field.correctiveActionTrigger,
-      correctiveActionRequired: field.correctiveActionRequired,
+    fields: definitions.map((field, index) => ({
+      ...field,
+      key: keys[index]!,
+      helpText: field.helpText ?? "",
+      unitLabel: field.unitLabel ?? "",
+      minNumber: field.minNumber == null ? "" : String(field.minNumber),
+      maxNumber: field.maxNumber == null ? "" : String(field.maxNumber),
     })),
     rules: serializeRules(rules),
-    repeatingGroups: groups
-      .filter((group) => group.groupKey.trim())
-      .map((group, index) => ({
-        groupKey: group.groupKey.trim(),
-        label: group.label.trim() || group.groupKey.trim(),
-        minRows: Number(group.minRows) || 0,
-        maxRows: Number(group.maxRows) || 40,
-        displaySequence: index + 1,
-        columns: group.columns.map((column, columnIndex) => ({
-          columnKey: column.columnKey,
-          label: column.label || column.columnKey,
-          fieldType: column.fieldType,
-          isRequired: column.isRequired,
-          displaySequence: columnIndex + 1,
-          unitLabel: column.unitLabel || null,
-          minNumber: column.minNumber === "" ? null : Number(column.minNumber),
-          maxNumber: column.maxNumber === "" ? null : Number(column.maxNumber),
-        })),
-      })),
-    calculations: calculations
-      .filter((row) => row.calculationKey.trim())
-      .map((row) => ({
-        calculationKey: row.calculationKey.trim(),
-        label: row.label.trim() || row.calculationKey,
-        unitLabel: row.unitLabel || null,
-        decimalPrecision: row.op === "COUNT" ? 0 : 1,
-        expression: { op: row.op, groupKey: row.groupKey, columnKey: row.columnKey },
-      })),
+    repeatingGroups: repeatDefinitions(groups),
+    calculations: calculationDefinitions(calculations),
   };
 }
 
-function serializeFields(fields: EditorField[]) {
-  return JSON.stringify(
-    fields
-      .filter((field) => field.label.trim().length > 0)
-      .map((field) => ({
-        fieldKey: field.fieldKey || undefined,
-        label: field.label.trim(),
-        fieldType: field.fieldType,
-        isRequired: field.fieldType === "OPTIONAL_COMMENT" ? false : field.isRequired,
-        helpText: field.helpText.trim() || null,
-        unitLabel: isNumericEvidenceFieldType(field.fieldType) ? field.unitLabel.trim() || null : null,
-        minNumber:
-          isNumericEvidenceFieldType(field.fieldType) && field.minNumber !== ""
-            ? Number(field.minNumber)
-            : null,
-        maxNumber:
-          isNumericEvidenceFieldType(field.fieldType) && field.maxNumber !== ""
-            ? Number(field.maxNumber)
-            : null,
-        allowedSelections: isSelectEvidenceFieldType(field.fieldType)
-          ? parseChoices(field.allowedSelections)
-          : [],
-        correctiveActionTrigger: isExceptionEvidenceFieldType(field.fieldType)
-          ? field.correctiveActionTrigger
-          : false,
-        correctiveActionRequired: isExceptionEvidenceFieldType(field.fieldType)
-          ? field.correctiveActionRequired
-          : false,
-        sectionKey: field.sectionKey.trim() || null,
-        scoreWeight: field.scoreWeight.trim() === "" ? null : Number(field.scoreWeight),
-        critical: field.critical,
-        creditValues: field.creditValues
-          .split(",")
-          .map((value) => value.trim())
-          .filter(Boolean),
-      })),
-  );
+function fieldDefinitions(fields: EditorField[]) {
+  return fields
+    .filter((field) => field.label.trim().length > 0)
+    .map((field) => ({
+      fieldKey: field.fieldKey || undefined,
+      label: field.label.trim(),
+      fieldType: field.fieldType,
+      isRequired: field.fieldType === "OPTIONAL_COMMENT" ? false : field.isRequired,
+      helpText: field.helpText.trim() || null,
+      unitLabel: isNumericEvidenceFieldType(field.fieldType) ? field.unitLabel.trim() || null : null,
+      minNumber:
+        isNumericEvidenceFieldType(field.fieldType) && field.minNumber !== ""
+          ? Number(field.minNumber)
+          : null,
+      maxNumber:
+        isNumericEvidenceFieldType(field.fieldType) && field.maxNumber !== ""
+          ? Number(field.maxNumber)
+          : null,
+      allowedSelections: isSelectEvidenceFieldType(field.fieldType)
+        ? parseChoices(field.allowedSelections)
+        : [],
+      correctiveActionTrigger: isExceptionEvidenceFieldType(field.fieldType)
+        ? field.correctiveActionTrigger
+        : false,
+      correctiveActionRequired: isExceptionEvidenceFieldType(field.fieldType)
+        ? field.correctiveActionRequired
+        : false,
+      sectionKey: field.sectionKey.trim() || null,
+      scoreWeight: field.scoreWeight.trim() === "" ? null : Number(field.scoreWeight),
+      critical: field.critical,
+      creditValues: field.creditValues
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+    }));
 }
 
 const inputClass =
@@ -378,27 +476,8 @@ export function HarborCatalogEditor({
   initialPassingScore?: number | null;
   initialCriticalFailureForcesFailure?: boolean;
   initialSections?: Array<{ sectionKey: string; label: string; description?: string | null; displaySequence: number }>;
-  initialGroups?: Array<{
-    groupKey: string;
-    label: string;
-    minRows?: number;
-    maxRows?: number;
-    columns: Array<{
-      columnKey: string;
-      label: string;
-      fieldType: string;
-      isRequired?: boolean;
-      unitLabel?: string | null;
-      minNumber?: number | null;
-      maxNumber?: number | null;
-    }>;
-  }>;
-  initialCalculations?: Array<{
-    calculationKey: string;
-    label: string;
-    unitLabel?: string | null;
-    expression: { op: string; groupKey?: string; columnKey?: string };
-  }>;
+  initialGroups?: RepeatingGroupDefinition[];
+  initialCalculations?: CalculationDefinition[];
   primaryAction: (formData: FormData) => Promise<CatalogActionResult | void>;
   secondaryAction?: (formData: FormData) => Promise<CatalogActionResult | void>;
 }) {
@@ -435,24 +514,24 @@ export function HarborCatalogEditor({
         }))
       : [],
   );
-  const [groups, setGroups] = useState<
-    Array<{
-      groupKey: string;
-      label: string;
-      minRows: string;
-      maxRows: string;
-      columns: Array<{ columnKey: string; label: string; fieldType: string; unitLabel: string; minNumber: string; maxNumber: string; isRequired: boolean }>;
-    }>
-  >(
+  const [groups, setGroups] = useState<EditorGroup[]>(
     (initialGroups ?? []).map((group) => ({
       groupKey: group.groupKey,
       label: group.label,
-      minRows: String(group.minRows ?? 1),
-      maxRows: String(group.maxRows ?? 40),
+      helpText: group.helpText ?? "",
+      sectionKey: group.sectionKey,
+      minRows: String(group.minRows ?? 0),
+      maxRows: String(group.maxRows ?? MAX_REPEAT_ROWS),
       columns: group.columns.map((column) => ({
         columnKey: column.columnKey,
         label: column.label,
         fieldType: column.fieldType,
+        helpText: column.helpText ?? "",
+        choices: (column.allowedSelections ?? []).join("\n"),
+        correctiveActionTrigger: column.correctiveActionTrigger === true,
+        correctiveActionRequired:
+          isNumericEvidenceFieldType(column.fieldType) && column.minNumber == null && column.maxNumber == null
+            ? undefined : column.correctiveActionRequired,
         unitLabel: column.unitLabel ?? "",
         minNumber: column.minNumber == null ? "" : String(column.minNumber),
         maxNumber: column.maxNumber == null ? "" : String(column.maxNumber),
@@ -460,22 +539,19 @@ export function HarborCatalogEditor({
       })),
     })),
   );
-  const [calculations, setCalculations] = useState<
-    Array<{ calculationKey: string; label: string; op: "AVERAGE" | "MIN" | "MAX" | "SUM" | "COUNT"; groupKey: string; columnKey: string; unitLabel: string }>
-  >(
-    (initialCalculations ?? []).flatMap((row) => {
-      const op = row.expression.op;
-      if (op !== "AVERAGE" && op !== "MIN" && op !== "MAX" && op !== "SUM" && op !== "COUNT") return [];
-      return [{
-        calculationKey: row.calculationKey,
-        label: row.label,
-        op,
-        groupKey: row.expression.groupKey ?? "",
-        columnKey: row.expression.columnKey ?? "",
-        unitLabel: row.unitLabel ?? "",
-      }];
-    }),
+  const [calculations, setCalculations] = useState<EditorCalculation[]>(
+    () => (initialCalculations ?? []).map(editCalculation),
   );
+
+  function updateCalculation(index: number, patch: Partial<AggregateDraft>) {
+    setCalculations((current) => current.map((row, i) =>
+      i === index && row.kind === "aggregate" ? { ...row, ...patch } : row,
+    ));
+  }
+
+  function updateGroup(index: number, patch: Partial<EditorGroup>) {
+    setGroups((current) => current.map((group, i) => i === index ? { ...group, ...patch } : group));
+  }
 
   function updateField(index: number, patch: Partial<EditorField>) {
     setFields((current) =>
@@ -501,7 +577,7 @@ export function HarborCatalogEditor({
   ) {
     setPending(which);
     setError(null);
-    formData.set("fieldsJson", serializeFields(fields));
+    formData.set("fieldsJson", JSON.stringify(fieldDefinitions(fields)));
     formData.set("rulesJson", JSON.stringify(serializeRules(rules)));
     formData.set("passingScore", passingScore);
     formData.set("criticalFailureForcesFailure", criticalFailureForcesFailure ? "true" : "false");
@@ -518,48 +594,8 @@ export function HarborCatalogEditor({
           })),
       ),
     );
-    formData.set(
-      "groupsJson",
-      JSON.stringify(
-        groups
-          .filter((group) => group.groupKey.trim() && group.label.trim())
-          .map((group, index) => ({
-            groupKey: group.groupKey.trim(),
-            label: group.label.trim(),
-            minRows: Number(group.minRows) || 0,
-            maxRows: Number(group.maxRows) || 40,
-            displaySequence: index + 1,
-            columns: group.columns
-              .filter((column) => column.columnKey.trim())
-              .map((column, columnIndex) => ({
-                columnKey: column.columnKey.trim(),
-                label: column.label.trim() || column.columnKey.trim(),
-                fieldType: column.fieldType,
-                isRequired: column.isRequired,
-                displaySequence: columnIndex + 1,
-                unitLabel: column.unitLabel.trim() || null,
-                minNumber: column.minNumber === "" ? null : Number(column.minNumber),
-                maxNumber: column.maxNumber === "" ? null : Number(column.maxNumber),
-                correctiveActionTrigger: column.minNumber !== "" || column.maxNumber !== "",
-                correctiveActionRequired: column.minNumber !== "" || column.maxNumber !== "",
-              })),
-          })),
-      ),
-    );
-    formData.set(
-      "calculationsJson",
-      JSON.stringify(
-        calculations
-          .filter((row) => row.calculationKey.trim() && row.groupKey.trim() && row.columnKey.trim())
-          .map((row) => ({
-            calculationKey: row.calculationKey.trim(),
-            label: row.label.trim() || row.calculationKey.trim(),
-            unitLabel: row.unitLabel.trim() || null,
-            decimalPrecision: row.op === "COUNT" ? 0 : 1,
-            expression: { op: row.op, groupKey: row.groupKey.trim(), columnKey: row.columnKey.trim() },
-          })),
-      ),
-    );
+    formData.set("groupsJson", JSON.stringify(repeatDefinitions(groups)));
+    formData.set("calculationsJson", JSON.stringify(calculationDefinitions(calculations)));
     formData.set("recommendedFixedWindowsJson", JSON.stringify(windows));
     const result = await action(formData);
     setPending(null);
@@ -571,7 +607,9 @@ export function HarborCatalogEditor({
   function openPreview() {
     const form = formRef.current;
     if (!form) return;
-    setPreview(previewModelFromForm(form, fields, rules, groups, calculations));
+    setPreview(previewModelFromForm(
+      form, fields, rules, groups, calculations, passingScore, criticalFailureForcesFailure,
+    ));
     setPreviewKey((current) => current + 1);
     setPreviewOpen(true);
   }
@@ -579,13 +617,26 @@ export function HarborCatalogEditor({
   return (
     <form
       ref={formRef}
-      className="space-y-5"
+      className="records-ui space-y-4 [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11"
       action={async (formData) => run(primaryAction, formData, "primary")}
     >
       {definitionId ? <input type="hidden" name="definitionId" value={definitionId} /> : null}
       {stableKey ? <input type="hidden" name="stableKey" value={stableKey} /> : null}
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <header className="records-panel space-y-3 p-4">
+        <p className="records-kicker">Reusable form</p>
+        <h2 className="records-title">Design the staff check</h2>
+        <p className="records-muted text-sm">Preview the form before publishing. Managers assign it to individual targets and choose local times separately.</p>
+        <nav aria-label="Form sections" className="flex flex-wrap gap-2 text-sm">
+          {[
+            ["form-basics", "Basics"], ["form-schedule", "Schedule"],
+            ["form-repeats", "Repeating rows"], ["form-fields", "Fields"], ["form-logic", "Rules"],
+          ].map(([id, label]) => (
+            <a key={id} className="records-secondary" href={`#${id}`}>{label}</a>
+          ))}
+        </nav>
+      </header>
+      <div id="form-basics" className="records-panel grid scroll-mt-24 gap-4 p-4 sm:grid-cols-2">
         <label className="block space-y-1 sm:col-span-2">
           <span className="text-sm font-medium">Name</span>
           <input name="name" required defaultValue={initialName} className={inputClass} />
@@ -624,7 +675,7 @@ export function HarborCatalogEditor({
         </label>
       </div>
 
-      <section className="space-y-3 rounded-md border border-[var(--border)] bg-white p-4">
+      <section id="form-schedule" className="records-panel scroll-mt-24 space-y-3 p-4">
         <div>
           <h2 className="text-sm font-semibold">Recommended schedule</h2>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
@@ -869,9 +920,12 @@ export function HarborCatalogEditor({
         </section>
       ) : null}
 
-      <section className="space-y-3">
+      <section id="form-repeats" className="records-panel scroll-mt-24 space-y-3 p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Repeating groups</h2>
+          <div>
+            <h2 className="text-base font-semibold">Repeating groups</h2>
+            <p className="records-muted mt-1 text-sm">Use one row per item or reading. Give each quantity its own column and unit.</p>
+          </div>
           <button
             type="button"
             className="text-xs underline"
@@ -881,11 +935,10 @@ export function HarborCatalogEditor({
                 {
                   groupKey: "",
                   label: "",
+                  helpText: "",
                   minRows: "1",
-                  maxRows: "40",
-                  columns: [
-                    { columnKey: "", label: "", fieldType: "TIME", unitLabel: "", minNumber: "", maxNumber: "", isRequired: true },
-                  ],
+                  maxRows: String(MAX_REPEAT_ROWS),
+                  columns: [newColumn("TIME")],
                 },
               ])
             }
@@ -894,51 +947,235 @@ export function HarborCatalogEditor({
           </button>
         </div>
         {groups.map((group, index) => (
-          <div key={`group-${index}`} className="space-y-2 rounded border border-zinc-200 p-3">
-            <div className="grid gap-2 sm:grid-cols-4">
-              <input className={inputClass} placeholder="sanitizer_readings" value={group.groupKey} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, groupKey: event.target.value } : row))} />
-              <input className={inputClass} placeholder="Sanitizer Readings" value={group.label} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, label: event.target.value } : row))} />
-              <input className={inputClass} placeholder="Min rows" value={group.minRows} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, minRows: event.target.value } : row))} />
-              <input className={inputClass} placeholder="Max rows" value={group.maxRows} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, maxRows: event.target.value } : row))} />
+          <fieldset key={index} className="min-w-0 space-y-3 rounded border border-[var(--border-strong)] p-3 text-sm">
+            <legend className="px-1 font-medium">Group {index + 1}</legend>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label>
+                Group key
+                <input className={inputClass} value={group.groupKey} required
+                  onChange={(event) => updateGroup(index, { groupKey: event.target.value })} />
+              </label>
+              <label>
+                Group label
+                <input className={inputClass} value={group.label}
+                  onChange={(event) => updateGroup(index, { label: event.target.value })} />
+              </label>
+              <label>
+                Minimum rows
+                <input className={inputClass} type="number" min={0} max={MAX_REPEAT_ROWS} value={group.minRows}
+                  onChange={(event) => updateGroup(index, { minRows: event.target.value })} />
+              </label>
+              <label>
+                Maximum rows
+                <input className={inputClass} type="number" min={1} max={MAX_REPEAT_ROWS} value={group.maxRows}
+                  onChange={(event) => updateGroup(index, { maxRows: event.target.value })} />
+              </label>
             </div>
-            {group.columns.map((column, columnIndex) => (
-              <div key={`${index}-${columnIndex}`} className="grid gap-2 sm:grid-cols-4">
-                <input className={inputClass} placeholder="column key" value={column.columnKey} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: row.columns.map((item, itemIndex) => itemIndex === columnIndex ? { ...item, columnKey: event.target.value } : item) } : row))} />
-                <input className={inputClass} placeholder="Label" value={column.label} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: row.columns.map((item, itemIndex) => itemIndex === columnIndex ? { ...item, label: event.target.value } : item) } : row))} />
-                <input className={inputClass} placeholder="NUMBER" value={column.fieldType} onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: row.columns.map((item, itemIndex) => itemIndex === columnIndex ? { ...item, fieldType: event.target.value } : item) } : row))} />
-                <input className={inputClass} placeholder="min-max unit" value={`${column.minNumber}|${column.maxNumber}|${column.unitLabel}`} onChange={(event) => {
-                  const [minNumber = "", maxNumber = "", unitLabel = ""] = event.target.value.split("|");
-                  setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: row.columns.map((item, itemIndex) => itemIndex === columnIndex ? { ...item, minNumber, maxNumber, unitLabel } : item) } : row));
-                }} />
-                <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={column.isRequired}
-                    onChange={(event) => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: row.columns.map((item, itemIndex) => itemIndex === columnIndex ? { ...item, isRequired: event.target.checked } : item) } : row))}
-                  />
-                  Required
-                </label>
-              </div>
-            ))}
-            <button type="button" className="text-xs underline" onClick={() => setGroups((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, columns: [...row.columns, { columnKey: "", label: "", fieldType: "SHORT_TEXT", unitLabel: "", minNumber: "", maxNumber: "", isRequired: false }] } : row))}>Add column</button>
-          </div>
+            <label className="block">
+              Group instructions
+              <input className={inputClass} value={group.helpText}
+                onChange={(event) => updateGroup(index, { helpText: event.target.value })} />
+            </label>
+            {group.columns.map((column, columnIndex) => {
+              function change(patch: Partial<EditorColumn>) {
+                updateGroup(index, {
+                  columns: group.columns.map((item, i) => i === columnIndex ? { ...item, ...patch } : item),
+                });
+              }
+              const action = columnAction(column);
+              return (
+                <fieldset key={columnIndex} className="min-w-0 space-y-3 rounded border border-[var(--border)] p-3">
+                  <legend className="px-1 font-medium">Column {columnIndex + 1}</legend>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label>
+                      Column key
+                      <input className={inputClass} value={column.columnKey} required
+                        onChange={(event) => change({ columnKey: event.target.value })} />
+                    </label>
+                    <label>
+                      Column label
+                      <input className={inputClass} value={column.label}
+                        onChange={(event) => change({ label: event.target.value })} />
+                    </label>
+                    <label>
+                      Answer type
+                      <select
+                        className={inputClass}
+                        value={column.fieldType}
+                        onChange={(event) => change({
+                          fieldType: event.target.value,
+                          correctiveActionRequired: undefined,
+                          correctiveActionTrigger: false,
+                        })}
+                      >
+                        {!REPEAT_COLUMN_TYPES.has(column.fieldType) ? (
+                          <option disabled value={column.fieldType}>Unsupported ({column.fieldType})</option>
+                        ) : null}
+                        {repeatTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block">
+                    Help text
+                    <input className={inputClass} value={column.helpText}
+                      onChange={(event) => change({ helpText: event.target.value })} />
+                  </label>
+                  {isNumericEvidenceFieldType(column.fieldType) ? (
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <label>
+                        Minimum
+                        <input className={inputClass} type="number" step="any" value={column.minNumber}
+                          onChange={(event) => change({ minNumber: event.target.value })} />
+                      </label>
+                      <label>
+                        Maximum
+                        <input className={inputClass} type="number" step="any" value={column.maxNumber}
+                          onChange={(event) => change({ maxNumber: event.target.value })} />
+                      </label>
+                      <label>
+                        Unit
+                        <input className={inputClass} value={column.unitLabel}
+                          onChange={(event) => change({ unitLabel: event.target.value })} />
+                      </label>
+                    </div>
+                  ) : null}
+                  {isSelectEvidenceFieldType(column.fieldType) ? (
+                    <label className="block">
+                      Choices (one per line)
+                      <textarea className={inputClass} rows={3} value={column.choices} required
+                        onChange={(event) => change({ choices: event.target.value })} />
+                    </label>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {column.fieldType !== "OPTIONAL_COMMENT" ? (
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={column.isRequired}
+                          onChange={(event) => change({ isRequired: event.target.checked })} />
+                        Required
+                      </label>
+                    ) : null}
+                    {action.supported ? (
+                      <>
+                        {action.automatic ? (
+                          <span className="text-[var(--text-secondary)]">
+                            {column.fieldType === "COMPLIANCE" ? "Flags non-compliance" : "Flags values outside limits"}
+                          </span>
+                        ) : (
+                          <label className="flex items-center gap-2">
+                            <input type="checkbox" checked={action.trigger}
+                              onChange={(event) => change({
+                                correctiveActionTrigger: event.target.checked,
+                                correctiveActionRequired: event.target.checked && action.required,
+                              })} />
+                            {column.fieldType === "YES_NO" ? "Flag No" : "Flag Needs attention"}
+                          </label>
+                        )}
+                        <label className="flex items-center gap-2">
+                          <input type="checkbox" checked={action.required}
+                            onChange={(event) => change({
+                              correctiveActionTrigger: event.target.checked || action.trigger,
+                              correctiveActionRequired: event.target.checked,
+                            })} />
+                          Require corrective action when flagged
+                        </label>
+                      </>
+                    ) : null}
+                    {group.columns.length > 1 ? (
+                      <button type="button" className="ml-auto text-xs underline"
+                        onClick={() => updateGroup(index, { columns: group.columns.filter((_, i) => i !== columnIndex) })}>
+                        Remove column
+                      </button>
+                    ) : null}
+                  </div>
+                </fieldset>
+              );
+            })}
+            <div className="flex items-center justify-between">
+              <button type="button" className="text-xs underline"
+                onClick={() => updateGroup(index, { columns: [...group.columns, newColumn()] })}>
+                Add column
+              </button>
+              <button type="button" className="text-xs underline"
+                onClick={() => setGroups((current) => current.filter((_, i) => i !== index))}>
+                Remove group
+              </button>
+            </div>
+          </fieldset>
         ))}
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold">Calculated fields</h2>
-          <button type="button" className="text-xs underline" onClick={() => setCalculations((current) => [...current, { calculationKey: "", label: "", op: "AVERAGE", groupKey: groups[0]?.groupKey ?? "", columnKey: "", unitLabel: "" }])}>Add calculation</button>
+          <button type="button" className="text-xs underline" onClick={() => setCalculations((current) => [...current, { kind: "aggregate", calculationKey: "", label: "", op: "AVERAGE", groupKey: groups[0]?.groupKey ?? "", columnKey: "", unitLabel: "" }])}>Add calculation</button>
         </div>
-        {calculations.map((row, index) => (
-          <div key={`calc-${index}`} className="grid gap-2 sm:grid-cols-5">
-            <input className={inputClass} placeholder="average_ppm" value={row.calculationKey} onChange={(event) => setCalculations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, calculationKey: event.target.value } : item))} />
-            <input className={inputClass} placeholder="Average PPM" value={row.label} onChange={(event) => setCalculations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, label: event.target.value } : item))} />
-            <input className={inputClass} placeholder="AVERAGE" value={row.op} onChange={(event) => setCalculations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, op: event.target.value as typeof row.op } : item))} />
-            <input className={inputClass} placeholder="group.column" value={`${row.groupKey}.${row.columnKey}`} onChange={(event) => {
-              const [groupKey = "", columnKey = ""] = event.target.value.split(".");
-              setCalculations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, groupKey, columnKey } : item));
-            }} />
-            <input className={inputClass} placeholder="ppm" value={row.unitLabel} onChange={(event) => setCalculations((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, unitLabel: event.target.value } : item))} />
-          </div>
-        ))}
+        {calculations.map((row, index) => {
+          if (row.kind === "formula") {
+            return (
+              <p key={index} className="text-sm">
+                {row.definition.label} · Existing formula (read only)
+              </p>
+            );
+          }
+          const group = groups.find((g) => g.groupKey.trim() === row.groupKey && row.groupKey);
+          const columns = group?.columns.filter((column) => column.columnKey.trim()) ?? [];
+          return (
+            <fieldset key={index} className="grid min-w-0 gap-3 rounded border border-[var(--border)] p-3 text-sm sm:grid-cols-3">
+              <legend className="px-1 font-medium">Calculation {index + 1}</legend>
+              <label>
+                Calculation key
+                <input className={inputClass} value={row.calculationKey} required
+                  onChange={(event) => updateCalculation(index, { calculationKey: event.target.value })} />
+              </label>
+              <label>
+                Calculation label
+                <input className={inputClass} value={row.label}
+                  onChange={(event) => updateCalculation(index, { label: event.target.value })} />
+              </label>
+              <label>
+                Function
+                <select className={inputClass} value={row.op}
+                  onChange={(event) => updateCalculation(index, {
+                    op: event.target.value as AggregateDraft["op"], decimalPrecision: undefined,
+                  })}>
+                  <option value="AVERAGE">Average</option>
+                  <option value="MIN">Minimum</option>
+                  <option value="MAX">Maximum</option>
+                  <option value="SUM">Sum</option>
+                  <option value="COUNT">Count</option>
+                </select>
+              </label>
+              <label>
+                Source group
+                <select className={inputClass} value={group ? row.groupKey : ""} required
+                  onChange={(event) => updateCalculation(index, { groupKey: event.target.value, columnKey: "" })}>
+                  <option value="">{row.groupKey && !group ? `Missing group · ${row.groupKey}` : "Choose a group"}</option>
+                  {groups.filter((g) => g.groupKey.trim()).map((g, i) => (
+                    <option key={i} value={g.groupKey.trim()}>{g.label.trim() || g.groupKey.trim()}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Source column
+                <select className={inputClass}
+                  value={columns.some((c) => c.columnKey.trim() === row.columnKey) ? row.columnKey : ""} required
+                  onChange={(event) => updateCalculation(index, { columnKey: event.target.value })}>
+                  <option value="">{row.columnKey && !columns.some((c) => c.columnKey.trim() === row.columnKey)
+                    ? `Missing column · ${row.columnKey}` : "Choose a column"}</option>
+                  {columns.map((c, i) => (
+                    <option key={i} value={c.columnKey.trim()}>{c.label.trim() || c.columnKey.trim()}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Unit
+                <input className={inputClass} value={row.unitLabel}
+                  onChange={(event) => updateCalculation(index, { unitLabel: event.target.value })} />
+              </label>
+              <button type="button" className="justify-self-start text-xs underline"
+                onClick={() => setCalculations((current) => current.filter((_, i) => i !== index))}>
+                Remove calculation
+              </button>
+            </fieldset>
+          );
+        })}
         <button
           type="button"
           className="text-xs underline"
@@ -982,7 +1219,7 @@ export function HarborCatalogEditor({
         </button>
       </section>
 
-      <section className="space-y-3">
+      <section id="form-fields" className="records-panel scroll-mt-24 space-y-3 p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold">Fields</h2>
           <button
@@ -1228,7 +1465,7 @@ export function HarborCatalogEditor({
         </p>
       ) : null}
 
-      <div className="flex flex-wrap gap-3">
+      <div className="records-panel flex flex-wrap gap-3 p-3 md:sticky md:bottom-2 md:z-10 md:shadow-md">
         <button
           type="button"
           disabled={pending !== null}
@@ -1294,7 +1531,7 @@ function AdvancedLogicSection({
   }
 
   return (
-    <section className="space-y-3 rounded-md border border-[var(--border)] bg-white p-4" data-testid="catalog-advanced-logic">
+    <section id="form-logic" className="records-panel scroll-mt-24 space-y-3 p-4" data-testid="catalog-advanced-logic">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">Advanced logic</h2>

@@ -220,7 +220,7 @@ export async function updateCanonicalLogAttachmentAction(input: {
       allowAdHoc: input.allowAdHoc,
       localDisplayLabel: input.localDisplayLabel,
       localInstructions: input.localInstructions,
-      status: input.status,
+      expectedStatus: "ACTIVE",
       effectiveFromKey: input.effectiveFromKey,
     });
 
@@ -267,6 +267,8 @@ export async function adoptCanonicalLogAttachmentAction(input: {
 }
 
 export async function setCanonicalLogAttachmentStatusAction(input: {
+  expectedStatus: LogAttachmentStatus;
+  expectedDay: string;
   attachmentId: string;
   status: LogAttachmentStatus;
 }): Promise<ActionResult> {
@@ -280,7 +282,13 @@ export async function setCanonicalLogAttachmentStatusAction(input: {
   }
 
   try {
+    if (!input.expectedDay || !input.expectedStatus ||
+        !["ACTIVE", "INACTIVE", "RETIRED"].includes(input.status)) {
+      return { ok: false, error: "Refresh the assignment before changing its status." };
+    }
     const row = await setLogAttachmentStatus(prisma, {
+      expectedDay: input.expectedDay,
+      expectedStatus: input.expectedStatus,
       facilityId: session.facilityId,
       session,
       attachmentId: input.attachmentId,
@@ -290,6 +298,8 @@ export async function setCanonicalLogAttachmentStatusAction(input: {
       row.assetId ?? row.spaceId ?? row.unitId ?? row.targetDepartmentId ?? "";
     const redirectTo = targetReturnPath(row.targetKind, targetId || "/build/logs");
     revalidatePath(redirectTo);
+    revalidatePath("/build/logs");
+    revalidatePath(`/build/logs/attachments/${input.attachmentId}`);
     return { ok: true, redirectTo, attachmentId: row.id };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not update status.";
@@ -309,6 +319,7 @@ export type AssignCatalogResult =
 export async function assignCanonicalLogToTargetsAction(input: {
   catalogStableKey: string;
   selectedKeys: string[];
+  expectedReview: string;
 }): Promise<AssignCatalogResult> {
   if (!isCanonicalLogsEnabled()) {
     return { ok: false, error: "Canonical Logs are not enabled." };
@@ -326,6 +337,7 @@ export async function assignCanonicalLogToTargetsAction(input: {
       session,
       catalogStableKey: input.catalogStableKey,
       selectedKeys: input.selectedKeys,
+      expectedReview: input.expectedReview,
     });
     revalidatePath("/build/logs", "layout");
     revalidatePath("/staffing/logs", "layout");

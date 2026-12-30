@@ -3,8 +3,6 @@
  * Data only — never JavaScript, eval, or SQL.
  */
 
-import type { OperationalEvidenceFieldType } from "@prisma/client";
-
 import type { EvidenceFieldValueInput, TemplateFieldSnapshot } from "@/lib/operational-evidence/types";
 
 import { slugCatalogToken } from "./catalog-authoring";
@@ -72,7 +70,6 @@ const NUMERIC_OPS = new Set<EvidenceRuleOperator>([
   "LESS_THAN_OR_EQUAL",
 ]);
 
-const BOOLEAN_OPS = new Set<EvidenceRuleOperator>(["IS_TRUE", "IS_FALSE"]);
 
 function isOperator(value: unknown): value is EvidenceRuleOperator {
   return typeof value === "string" && (EVIDENCE_RULE_OPERATORS as readonly string[]).includes(value);
@@ -419,7 +416,6 @@ export function evaluateEvidenceRules(input: {
   });
 
   const showTargets = new Set<string>();
-  const shown = new Set<string>();
   for (const rule of rules) {
     for (const action of rule.actions) {
       if (action.kind === "SHOW_FIELD" && action.targetFieldKey) {
@@ -427,18 +423,21 @@ export function evaluateEvidenceRules(input: {
       }
     }
   }
-  for (const rule of active) {
-    for (const action of rule.actions) {
-      if (action.kind === "SHOW_FIELD" && action.targetFieldKey) {
-        shown.add(action.targetFieldKey);
+  // A stale hidden answer cannot reveal the next field in a chain.
+  const visible = new Set(fields.map((field) => field.fieldKey).filter((key) => !showTargets.has(key)));
+  let size: number;
+  do {
+    size = visible.size;
+    for (const rule of active) {
+      if (!visible.has(rule.sourceFieldKey)) continue;
+      for (const action of rule.actions) {
+        if (action.kind === "SHOW_FIELD" && action.targetFieldKey && lookup.has(action.targetFieldKey)) {
+          visible.add(action.targetFieldKey);
+        }
       }
     }
-  }
-
-  const visibleFieldKeys = fields
-    .map((field) => field.fieldKey)
-    .filter((key) => !showTargets.has(key) || shown.has(key));
-  const visible = new Set(visibleFieldKeys);
+  } while (visible.size !== size);
+  const visibleFieldKeys = fields.map((field) => field.fieldKey).filter((key) => visible.has(key));
 
   const requiredFieldKeys = new Set<string>();
   for (const field of fields) {
@@ -448,6 +447,7 @@ export function evaluateEvidenceRules(input: {
     }
   }
   for (const rule of active) {
+    if (!visible.has(rule.sourceFieldKey)) continue;
     for (const action of rule.actions) {
       if (
         (action.kind === "REQUIRE_FIELD" || action.kind === "REQUIRE_COMMENT") &&
@@ -465,7 +465,9 @@ export function evaluateEvidenceRules(input: {
   }
   for (const rule of active) {
     if (!visible.has(rule.sourceFieldKey)) continue;
-    if (rule.actions.some((action) => action.kind === "MARK_OUT_OF_STANDARD")) {
+    if (rule.actions.some((action) => action.kind === "MARK_OUT_OF_STANDARD" ||
+        action.kind === "REQUIRE_CORRECTIVE_ACTION" ||
+        (action.kind === "REQUIRE_COMMENT" && !action.targetFieldKey))) {
       fieldOutOfStandard[rule.sourceFieldKey] = true;
     }
   }
@@ -483,6 +485,7 @@ export function evaluateEvidenceRules(input: {
   );
   let needsReview = false;
   for (const rule of active) {
+    if (!visible.has(rule.sourceFieldKey)) continue;
     for (const action of rule.actions) {
       if (action.kind === "REQUIRE_CORRECTIVE_ACTION") correctiveActionRequired = true;
       if (action.kind === "REQUIRE_COMMENT" && !action.targetFieldKey) correctiveActionRequired = true;
@@ -499,7 +502,9 @@ export function evaluateEvidenceRules(input: {
     const authored = active.find(
       (rule) =>
         rule.sourceFieldKey === fieldKey &&
-        rule.actions.some((action) => action.kind === "MARK_OUT_OF_STANDARD"),
+        rule.actions.some((action) => action.kind === "MARK_OUT_OF_STANDARD" ||
+          action.kind === "REQUIRE_CORRECTIVE_ACTION" ||
+          (action.kind === "REQUIRE_COMMENT" && !action.targetFieldKey)),
     );
     return {
       fieldKey,
@@ -555,7 +560,7 @@ export function formAnswersToValues(
   return fields.map((field) => {
     const raw = rawByKey[field.fieldKey] ?? "";
     if (field.fieldType === "NUMBER" || field.fieldType === "TEMPERATURE") {
-      return { fieldKey: field.fieldKey, valueNumber: raw === "" ? null : Number(raw) };
+      return { fieldKey: field.fieldKey, valueNumber: !raw.trim() ? null : Number(raw) };
     }
     if (field.fieldType === "YES_NO") {
       return {
@@ -571,4 +576,13 @@ export function formAnswersToValues(
     }
     return { fieldKey: field.fieldKey, valueText: raw || null };
   });
+}
+
+export function validRecordDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value;
+}
+
+export function validRecordTime(value: string): boolean {
+  return /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(value);
 }

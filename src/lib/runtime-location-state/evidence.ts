@@ -62,6 +62,10 @@ export function resolveEvidenceRequirementsForSpaces(input: {
         departmentId: space.departmentId,
         spaceId: space.spaceId,
         unitId: space.unitId,
+      }, {
+        effectiveFrom: attachment.effectiveFrom,
+        effectiveTo: attachment.effectiveTo,
+        day: input.operationalDateKey,
       });
       if (!match) continue;
 

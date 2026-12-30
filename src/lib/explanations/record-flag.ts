@@ -1,3 +1,4 @@
+import { attachmentWhereOn } from "@/lib/canonical-logs/effective-from";
 import type { OperationalEvidenceRecord, Prisma } from "@prisma/client";
 
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
@@ -46,9 +47,10 @@ export async function readRecordFlag(
     }
 
     const attachment = await readers.db.logAttachment.findFirst({
-      // A successor can mark today’s segment inactive before its effective end.
-      // Match Run Logs and let the resolver check the inclusive date range.
-      where: { id: logAttachmentId, facilityId, departmentId, status: { not: "RETIRED" } },
+      where: {
+        id: logAttachmentId, facilityId, departmentId,
+        ...attachmentWhereOn(facilityLocalDateToServiceDate(operationalDateKey)),
+      },
       include: {
         dailyWindows: { orderBy: { displaySequence: "asc" } },
         cycleSelections: { orderBy: { displaySequence: "asc" } },

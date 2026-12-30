@@ -70,6 +70,8 @@ export type LogSubmissionSnapshotV2 = {
       columns: Array<{
         columnKey: string;
         label: string;
+        allowedSelections?: string[];
+        helpText?: string | null;
         fieldType: string;
         isRequired?: boolean;
         displaySequence: number;

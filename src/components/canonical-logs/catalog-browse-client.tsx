@@ -116,8 +116,8 @@ export function CatalogBrowseClient({
   }
 
   return (
-    <div className="space-y-3" data-testid="catalog-browse">
-      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+    <div className="records-ui space-y-4" data-testid="catalog-browse">
+      <div className="records-panel flex flex-col gap-3 p-4 sm:flex-row sm:flex-wrap sm:items-end">
         <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs font-medium text-zinc-600">
           Search
           <input
@@ -125,7 +125,7 @@ export function CatalogBrowseClient({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search Catalog Logs"
-            className="min-h-10 rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900"
+            className="min-h-11 rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900"
             data-testid="catalog-search"
           />
         </label>
@@ -134,7 +134,7 @@ export function CatalogBrowseClient({
           <select
             value={browseGroup}
             onChange={(e) => setBrowseGroup(e.target.value as CatalogBrowseFilterGroup)}
-            className="min-h-10 rounded-md border border-zinc-300 bg-white px-2 text-sm"
+            className="min-h-11 rounded-md border border-zinc-300 bg-white px-2 text-sm"
             data-testid="catalog-filter-category"
           >
             {BROWSE_GROUPS.map((c) => (
@@ -149,7 +149,7 @@ export function CatalogBrowseClient({
           <select
             value={purpose}
             onChange={(e) => setPurpose(e.target.value as CatalogLogPurposeType | "ALL")}
-            className="min-h-10 rounded-md border border-zinc-300 bg-white px-2 text-sm"
+            className="min-h-11 rounded-md border border-zinc-300 bg-white px-2 text-sm"
             data-testid="catalog-filter-purpose"
           >
             {PURPOSES.map((p) => (
@@ -170,9 +170,10 @@ export function CatalogBrowseClient({
         <div className="flex gap-1" role="group" aria-label="Catalog layout">
           <button
             type="button"
+            aria-pressed={view === "cards"}
             onClick={() => setView("cards")}
-            className={`min-h-10 rounded-md px-3 text-xs font-medium ${
-              view === "cards" ? "bg-zinc-900 text-white" : "border border-zinc-300 text-zinc-800"
+            className={`min-h-11 rounded-md px-3 text-xs font-medium ${
+              view === "cards" ? "bg-teal-700 text-white" : "border border-zinc-300 text-zinc-800"
             }`}
             data-testid="catalog-view-cards"
           >
@@ -180,9 +181,10 @@ export function CatalogBrowseClient({
           </button>
           <button
             type="button"
+            aria-pressed={view === "list"}
             onClick={() => setView("list")}
-            className={`min-h-10 rounded-md px-3 text-xs font-medium ${
-              view === "list" ? "bg-zinc-900 text-white" : "border border-zinc-300 text-zinc-800"
+            className={`min-h-11 rounded-md px-3 text-xs font-medium ${
+              view === "list" ? "bg-teal-700 text-white" : "border border-zinc-300 text-zinc-800"
             }`}
             data-testid="catalog-view-list"
           >
@@ -191,11 +193,12 @@ export function CatalogBrowseClient({
         </div>
       </div>
 
+      <p className="records-muted text-sm" role="status">{filtered.length} of {cards.length} forms</p>
       <ul
         className={
           view === "cards"
-            ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
-            : "divide-y divide-zinc-200 rounded-md border border-zinc-200 bg-white"
+            ? "grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-4"
+            : "records-panel divide-y divide-slate-200"
         }
         role="list"
       >
@@ -207,29 +210,27 @@ export function CatalogBrowseClient({
               key={card.id}
               className={
                 view === "cards"
-                  ? "flex flex-col justify-between gap-3 rounded-md border border-zinc-200 bg-white p-3"
-                  : "flex flex-col gap-2 px-3 py-3 sm:flex-row sm:items-start sm:justify-between"
+                  ? "records-panel flex flex-col justify-between gap-4 p-5"
+                  : "flex flex-wrap items-center justify-between gap-3 p-4"
               }
               data-testid="catalog-card"
               data-stable-key={card.stableKey}
               data-suggested={isSuggested ? "true" : "false"}
               data-installed={isInstalled ? "true" : "false"}
             >
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <h3 className="text-sm font-semibold text-zinc-900">{card.name}</h3>
-                  <span className="text-xs text-zinc-500">{card.purposeLabel}</span>
-                </div>
-                <p className="text-xs leading-snug text-zinc-600">{card.description}</p>
+              <div className={view === "cards" ? "min-w-0 space-y-2" : "min-w-0 flex-1 basis-56 space-y-2"}>
+                <p className="records-kicker">{card.purposeLabel} · {card.categoryLabel}</p>
+                <h3 className="text-lg font-semibold leading-snug">{card.name}</h3>
+                {card.description ? <p className="records-muted text-sm">{card.description}</p> : null}
                 {card.fieldSummary ? (
                   <p className="text-xs text-zinc-600">{card.fieldSummary}</p>
                 ) : null}
                 <p className="text-xs text-zinc-700">
-                  Recommended: <span className="font-medium">{card.recommendedCadenceLabel}</span>
+                  Suggested schedule · <span className="font-medium">{card.recommendedCadenceLabel}</span>
                 </p>
                 {card.suggestedForLabels.length > 0 ? (
                   <p className="text-xs text-zinc-500">
-                    Suggested for: {card.suggestedForLabels.join(" · ")}
+                    Suggested for {card.suggestedForLabels.join(" · ")}
                   </p>
                 ) : null}
                 {isSuggested ? (
@@ -238,25 +239,25 @@ export function CatalogBrowseClient({
                   </p>
                 ) : null}
                 {isInstalled ? (
-                  <p className="text-xs font-medium text-zinc-800" data-testid="catalog-installed-badge">
+                  <p className="w-fit rounded-md bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-900" data-testid="catalog-installed-badge">
                     Installed on this facility
                   </p>
                 ) : null}
-                <p className="text-[11px] text-zinc-400">
+                <p className="records-muted text-xs">
                   Version {card.version} · {card.maintainedByLtcCorp ? "Vssyl catalog" : "Private form"}
                 </p>
               </div>
-              <div className="flex shrink-0 flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Link
                   href={`${detailHrefPrefix}${card.stableKey}`}
-                  className="inline-flex min-h-9 items-center rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+                  className="records-secondary"
                 >
                   View details
                 </Link>
                 {attachHrefPrefix ? (
                   <Link
                     href={`${attachHrefPrefix}${card.stableKey}`}
-                    className="inline-flex min-h-9 items-center rounded-md border border-zinc-900 bg-zinc-900 px-2.5 text-xs font-medium text-white hover:bg-zinc-800"
+                    className="records-primary"
                     data-testid="catalog-add-to-target"
                   >
                     Place on this target
@@ -264,10 +265,10 @@ export function CatalogBrowseClient({
                 ) : isInstalled ? (
                   <Link
                     href={`/build/logs/catalog/${card.stableKey}#add-to`}
-                    className="inline-flex min-h-9 items-center rounded-md border border-zinc-900 bg-zinc-900 px-2.5 text-xs font-medium text-white hover:bg-zinc-800"
+                    className="records-primary"
                     data-testid="catalog-add-to"
                   >
-                    Place…
+                    Place…<span className="sr-only"> {card.name}</span>
                   </Link>
                 ) : (
                   <CatalogInstallButton catalogStableKey={card.stableKey} />
@@ -279,7 +280,9 @@ export function CatalogBrowseClient({
       </ul>
       {filtered.length === 0 ? (
         <p className="text-sm text-zinc-500" role="status">
-          No Catalog Logs match these filters.
+          No forms match these filters.{" "}
+          <button type="button" className="min-h-11 text-teal-800 underline"
+            onClick={() => { setSearch(""); setBrowseGroup("ALL"); setPurpose("ALL"); }}>Clear filters</button>
         </p>
       ) : null}
     </div>

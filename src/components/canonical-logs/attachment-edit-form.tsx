@@ -52,6 +52,8 @@ type Props = {
   hasBecomeEffective: boolean;
   effectiveFromKey: string;
   todayKey: string;
+  resumeKey: string;
+  endKey: string | null;
   updateAvailable: boolean;
   latestCatalogVersion: number | null;
 };
@@ -84,7 +86,7 @@ export function AttachmentEditForm(props: Props) {
   const [localLabel, setLocalLabel] = useState(props.localDisplayLabel ?? "");
   const [localInstructions, setLocalInstructions] = useState(props.localInstructions ?? "");
   const [startsOn, setStartsOn] = useState(props.effectiveFromKey);
-  const [status, setStatus] = useState(props.status);
+  const status = props.status;
 
   function save() {
     setError(null);
@@ -98,7 +100,7 @@ export function AttachmentEditForm(props: Props) {
         calendarDaysOfWeek: props.timingMode === "CALENDAR" ? daysOfWeek : [],
         calendarDayOfMonth: props.timingMode === "CALENDAR" && calendarCadence === "MONTHLY" ? dayOfMonth : null,
         calendarDueTimeLocal: props.timingMode === "CALENDAR" && dueTime.trim() ? dueTime : null,
-        allowAdHoc: props.timingMode === "AD_HOC",
+        allowAdHoc: props.allowAdHoc || props.timingMode === "AD_HOC",
         localDisplayLabel: localLabel.trim() || null,
         localInstructions: localInstructions.trim() || null,
         status,
@@ -119,12 +121,16 @@ export function AttachmentEditForm(props: Props) {
       const result = await setCanonicalLogAttachmentStatusAction({
         attachmentId: props.attachmentId,
         status: next,
+        expectedDay: props.todayKey,
+        expectedStatus: props.status,
       });
       if (!result.ok) {
         setError(result.error);
         return;
       }
-      setStatus(next);
+      if (result.attachmentId !== props.attachmentId) {
+        router.replace(`/build/logs/attachments/${encodeURIComponent(result.attachmentId)}`);
+      }
       router.refresh();
     });
   }
@@ -145,30 +151,51 @@ export function AttachmentEditForm(props: Props) {
   }
 
   return (
-    <div className="space-y-4" data-testid="attachment-edit-form">
+    <div className="records-ui records-panel space-y-5 p-4 sm:p-6" data-testid="attachment-edit-form">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold text-zinc-900">{props.catalogName}</h1>
-          <p className="text-xs text-zinc-500">
-            {props.targetTitle ? `${props.targetTitle} · ` : ""}
-            Version {props.catalogVersion} · Vssyl catalog
-          </p>
+          <p className="records-kicker">One assignment · Version {props.catalogVersion}</p>
+          <h1 className="records-title mt-1">{props.catalogName}</h1>
+          <p className="mt-1 text-sm font-medium">{props.targetTitle || "Target unavailable"}</p>
         </div>
-        <Link href={props.backHref} className="text-xs font-medium underline underline-offset-2">
+        <Link href={props.backHref} className="records-secondary">
           {props.backLabel ?? "Back"}
         </Link>
       </div>
 
+      {status !== "ACTIVE" ? (
+        <section className="space-y-3 rounded-md border border-zinc-200 bg-zinc-50 p-4 text-sm">
+          <h2 className="font-medium">{status === "INACTIVE" ? "Paused" : "Removed"}</h2>
+          <p>
+            {props.endKey && props.endKey < props.effectiveFromKey
+              ? "Cancelled before the first check."
+              : props.endKey ? `Last service day · ${props.endKey}.` : "No active schedule."}
+            {" "}Restarting creates a new schedule on {props.resumeKey}. Earlier entries stay in the Log Book.
+          </p>
+          {error ? <p role="alert" className="text-red-700">{error}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={pending} onClick={() => setStatusQuick("ACTIVE")}
+              className="min-h-11 rounded-md bg-teal-700 px-3 text-white disabled:opacity-60">
+              {status === "INACTIVE" ? "Resume" : "Restore"} on {props.resumeKey}
+            </button>
+            {status === "INACTIVE" ? (
+              <button type="button" disabled={pending} onClick={() => setStatusQuick("RETIRED")}
+                className="min-h-11 rounded-md border border-zinc-300 px-3">Remove from this target</button>
+            ) : null}
+          </div>
+        </section>
+      ) : (
+      <>
       {props.hasBecomeEffective ? (
         <p
-          className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-700"
+          className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-800"
           data-testid="prospective-notice"
         >
           Schedule and Catalog changes apply starting the next service day. History already recorded stays
           unchanged.
         </p>
       ) : (
-        <p className="text-xs text-zinc-500">This Log has not started yet, so edits apply to this Attachment.</p>
+        <p className="text-xs text-zinc-500">This assignment has not started yet. Changes apply to this target only.</p>
       )}
 
       {props.updateAvailable ? (
@@ -184,7 +211,7 @@ export function AttachmentEditForm(props: Props) {
             type="button"
             disabled={pending}
             onClick={adopt}
-            className="inline-flex min-h-9 items-center rounded-md border border-amber-900 px-2.5 text-xs font-medium"
+            className="inline-flex min-h-11 items-center rounded-md border border-amber-900 px-2.5 text-xs font-medium"
           >
             Adopt update
           </button>
@@ -207,16 +234,20 @@ export function AttachmentEditForm(props: Props) {
         </p>
       ) : null}
 
-      <p className="text-sm text-zinc-800">
+      <p className="border-t border-slate-200 pt-4 text-base font-semibold">
         {timingLabel(props.timingMode)}
-        <span className="mt-0.5 block text-xs font-normal text-zinc-500">
-          Local timing only — Catalog fields stay read-only. The schedule type comes from the Catalog.
+        <span className="mt-0.5 block text-sm font-normal text-slate-600">
+          The template controls the fields and schedule type. Local times and instructions stay with this target.
+          {props.allowAdHoc && props.timingMode !== "AD_HOC" ? " Additional as-needed entries are allowed." : ""}
         </span>
       </p>
 
       {props.timingMode === "DAILY_WINDOWS" ? (
         <div className="space-y-2">
           <p className="text-sm font-medium">Daily windows</p>
+          <div className="hidden gap-2 text-xs font-medium text-slate-600 sm:grid sm:grid-cols-3" aria-hidden="true">
+            <span>Label</span><span>Start</span><span>End</span>
+          </div>
           {windows.map((w, index) => (
             <div key={index} className="grid gap-2 sm:grid-cols-3">
               <input
@@ -226,34 +257,36 @@ export function AttachmentEditForm(props: Props) {
                   next[index] = { ...w, label: e.target.value };
                   setWindows(next);
                 }}
-                className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
                 aria-label={`Window ${index + 1} label`}
               />
               <input
                 type="time"
+                aria-label={`Window ${index + 1} start`}
                 value={w.startLocal}
                 onChange={(e) => {
                   const next = [...windows];
                   next[index] = { ...w, startLocal: e.target.value };
                   setWindows(next);
                 }}
-                className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
               />
               <input
                 type="time"
+                aria-label={`Window ${index + 1} end`}
                 value={w.endLocal}
                 onChange={(e) => {
                   const next = [...windows];
                   next[index] = { ...w, endLocal: e.target.value };
                   setWindows(next);
                 }}
-                className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
               />
             </div>
           ))}
           <button
             type="button"
-            className="text-xs underline"
+            className="records-secondary"
             onClick={() =>
               setWindows([...windows, { label: "Window", startLocal: "09:00", endLocal: "11:00" }])
             }
@@ -267,7 +300,7 @@ export function AttachmentEditForm(props: Props) {
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">Operational Cycles</legend>
           {props.cycleOptions.map((cycle) => (
-            <label key={cycle.stableKey} className="flex min-h-9 items-center gap-2 text-sm">
+            <label key={cycle.stableKey} className="flex min-h-11 items-center gap-2 text-sm">
               <input
                 type="checkbox"
                 checked={cycleKeys.includes(cycle.stableKey)}
@@ -292,7 +325,7 @@ export function AttachmentEditForm(props: Props) {
             <select
               value={calendarCadence}
               onChange={(e) => setCalendarCadence(e.target.value as LogAttachmentCalendarCadence)}
-              className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+              className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
             >
               <option value="WEEKLY">Weekly</option>
               <option value="MONTHLY">Monthly</option>
@@ -303,7 +336,7 @@ export function AttachmentEditForm(props: Props) {
             <fieldset className="flex flex-wrap gap-2">
               <legend className="w-full text-xs font-medium text-zinc-600">Weekdays</legend>
               {WEEKDAYS.map((day) => (
-                <label key={day.value} className="flex min-h-9 items-center gap-1 text-sm">
+                <label key={day.value} className="flex min-h-11 items-center gap-1 text-sm">
                   <input
                     type="checkbox"
                     checked={daysOfWeek.includes(day.value)}
@@ -329,7 +362,7 @@ export function AttachmentEditForm(props: Props) {
                 max={31}
                 value={dayOfMonth}
                 onChange={(e) => setDayOfMonth(Number(e.target.value))}
-                className="min-h-9 w-24 rounded-md border border-zinc-300 px-2 text-sm"
+                className="min-h-11 w-24 rounded-md border border-zinc-300 px-2 text-sm"
               />
             </label>
           ) : null}
@@ -339,7 +372,7 @@ export function AttachmentEditForm(props: Props) {
               type="time"
               value={dueTime}
               onChange={(e) => setDueTime(e.target.value)}
-              className="min-h-9 w-36 rounded-md border border-zinc-300 px-2 text-sm"
+              className="min-h-11 w-36 rounded-md border border-zinc-300 px-2 text-sm"
             />
           </label>
         </div>
@@ -360,7 +393,7 @@ export function AttachmentEditForm(props: Props) {
             min={props.todayKey}
             value={startsOn}
             onChange={(event) => setStartsOn(event.target.value)}
-            className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+            className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
           />
           <span className="font-normal text-zinc-500">
             Choose the current service date when this day must be included.
@@ -373,7 +406,7 @@ export function AttachmentEditForm(props: Props) {
         <input
           value={localLabel}
           onChange={(e) => setLocalLabel(e.target.value)}
-          className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+          className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
         />
       </label>
       <label className="flex flex-col gap-1 text-xs font-medium text-zinc-600">
@@ -391,51 +424,33 @@ export function AttachmentEditForm(props: Props) {
           type="button"
           disabled={pending}
           onClick={save}
-          className="inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-3 text-sm font-medium text-white disabled:opacity-60"
+          className="inline-flex min-h-11 items-center rounded-md bg-teal-700 px-3 text-sm font-medium text-white disabled:opacity-60"
         >
           {pending ? "Saving…" : "Save"}
         </button>
       </div>
 
       <details className="rounded-md border border-zinc-200 px-3 py-2 text-sm">
-        <summary className="cursor-pointer text-xs font-medium text-zinc-600">
-          Remove this Log from this target
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-slate-700">
+          Pause or remove this assignment
         </summary>
         <p className="mt-2 text-xs text-zinc-500">
-          Completed records stay in the Log Book. The Log will no longer be required here.
+          {props.hasBecomeEffective
+            ? props.timingMode === "AD_HOC"
+              ? `Staff can still enter events through ${props.todayKey}. No new entries from ${props.resumeKey}.`
+              : `Checks stay due through ${props.todayKey}. No new checks from ${props.resumeKey}.`
+            : `Cancel the ${props.effectiveFromKey} start before any checks are due.`}
+          {" "}Completed records stay in the Log Book. Other targets stay assigned.
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
-          {status === "ACTIVE" ? (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => setStatusQuick("INACTIVE")}
-              className="inline-flex min-h-9 items-center rounded-md border border-zinc-300 px-3 text-xs"
-            >
-              Pause
-            </button>
-          ) : null}
-          {status !== "RETIRED" ? (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => setStatusQuick("RETIRED")}
-              className="inline-flex min-h-9 items-center rounded-md border border-zinc-300 px-3 text-xs"
-            >
-              Remove
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => setStatusQuick("ACTIVE")}
-              className="inline-flex min-h-9 items-center rounded-md border border-zinc-300 px-3 text-xs"
-            >
-              Restore
-            </button>
-          )}
+          <button type="button" disabled={pending} onClick={() => setStatusQuick("INACTIVE")}
+            className="min-h-11 rounded-md border border-zinc-300 px-3 text-xs">Pause</button>
+          <button type="button" disabled={pending} onClick={() => setStatusQuick("RETIRED")}
+            className="min-h-11 rounded-md border border-zinc-300 px-3 text-xs">Remove</button>
         </div>
       </details>
+      </>
+      )}
     </div>
   );
 }

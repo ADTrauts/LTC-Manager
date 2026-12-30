@@ -1,44 +1,42 @@
+import { presentSavedRecordFields } from "@/lib/canonical-logs/load-run-log-record";
 import Link from "next/link";
 import { unstable_noStore as noStore } from "next/cache";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { PageHeader, StatusBadge } from "@/components/design-system";
-import { hasAtLeastRole } from "@/lib/access";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
-import { isAnyStaffingOperationalFeatureEnabled } from "@/lib/department-operations";
+import { canOpenDepartmentBook, logBookQuery, resolveLogBookDepartment } from "@/lib/operational-evidence/log-book";
+import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
 import { loadEvidenceRecordDetail } from "@/lib/operational-evidence";
 import { toServiceDateKey } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 
 export default async function EvidenceLogBookRecordPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ recordId: string }>;
+  searchParams: Promise<{ book?: string | string[] }>;
 }) {
   noStore();
 
   const session = await getSession();
   if (!session?.facilityId) redirect("/login");
-  if (!hasAtLeastRole(session.role, "SUPERVISOR")) redirect("/workspace");
+  if (!canOpenDepartmentBook(session)) redirect("/workspace");
   const cookieStore = await cookies();
   const deptNav = await resolveActiveDepartmentForShell(session, cookieStore);
-  if (!isAnyStaffingOperationalFeatureEnabled("evidence", deptNav.activeOperationalDepartmentKey)) {
-    redirect("/staffing");
-  }
 
   const { recordId } = await params;
   const stub = await prisma.operationalEvidenceRecord.findFirst({
     where: { id: recordId, facilityId: session.facilityId },
     select: { departmentId: true },
   });
-  if (!stub) {
-    return (
-      <section className="mx-auto max-w-3xl">
-        <PageHeader title="Evidence record" subtitle="Record not found." compact />
-      </section>
-    );
+  if (!stub) notFound();
+  const department = await resolveLogBookDepartment(session, deptNav, stub.departmentId);
+  if (!department || !(await resolveEvidenceAuthority(session, session.facilityId, department.id)).canViewLogBook) {
+    notFound();
   }
 
   const detail = await loadEvidenceRecordDetail({
@@ -48,6 +46,14 @@ export default async function EvidenceLogBookRecordPage({
     recordId,
   });
   const record = detail.record;
+  // Accept only validated Log Book filters. A link never supplies an arbitrary return URL.
+  const { book } = await searchParams;
+  const back = typeof book === "string" && book ? logBookQuery(new URLSearchParams(book), {
+    facilityId: session.facilityId, departmentId: department.id, todayKey: toServiceDateKey(record.operationalDate),
+  }) : null;
+  const backHref = back
+    ? `/staffing/log-book?${back.query.toString()}&page=${back.page}`
+    : `/staffing/log-book?department=${encodeURIComponent(department.id)}`;
   const snapshotRaw =
     record.templateSnapshotJson && typeof record.templateSnapshotJson === "object"
       ? (record.templateSnapshotJson as Record<string, unknown>)
@@ -71,7 +77,7 @@ export default async function EvidenceLogBookRecordPage({
         compact
         actions={
           <div className="flex gap-3 text-sm print:hidden">
-            <Link href="/staffing/log-book" className="underline-offset-2 hover:underline">
+            <Link href={backHref} className="underline-offset-2 hover:underline">
               Back to Log Book
             </Link>
             {isCanonical ? (
@@ -115,45 +121,16 @@ export default async function EvidenceLogBookRecordPage({
           </div>
         ) : null}
         <ul className="divide-y divide-zinc-100 border border-zinc-100 rounded-md">
-          {record.values.filter((value) => !value.groupKey).map((value) => (
-            <li key={value.id} className="px-3 py-2 text-sm">
-              <span className="font-medium text-zinc-800">{value.label}</span>
-              <span className="ml-2 text-zinc-700">
-                {value.valueNumber != null
-                  ? String(value.valueNumber)
-                  : value.valueBoolean != null
-                    ? value.valueBoolean
-                      ? "Yes"
-                      : "No"
-                    : value.valueSelections.length
-                      ? value.valueSelections.join(", ")
-                      : (value.valueText ?? "—")}
-              </span>
-              {value.outOfStandard ? (
+          {presentSavedRecordFields(record.values, record.templateSnapshotJson).map((field) => (
+            <li key={field.presentationKey} className="px-3 py-2 text-sm">
+              <span className="font-medium text-zinc-800">{field.label}</span>
+              <span className="ml-2 text-zinc-700">{field.displayValue}</span>
+              {field.outOfStandard ? (
                 <span className="ml-2 text-xs text-amber-800">out of standard</span>
               ) : null}
             </li>
           ))}
         </ul>
-        {record.values.some((value) => value.groupKey) ? (
-          <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-800">
-            {[...new Set(record.values.filter((value) => value.groupKey).map((value) => value.rowKey))].map((rowKey) => {
-              const cells = record.values
-                .filter((value) => value.rowKey === rowKey)
-                .sort((a, b) => a.fieldKey.localeCompare(b.fieldKey));
-              return (
-                <li key={rowKey}>
-                  {cells
-                    .map((cell) => {
-                      const shown = cell.valueNumber ?? cell.valueText ?? "";
-                      return `${shown}${cell.outOfStandard ? " — Out of standard" : cell.valueNumber != null ? " — In standard" : ""}`;
-                    })
-                    .join(" — ")}
-                </li>
-              );
-            })}
-          </ol>
-        ) : null}
         {record.corrections.length > 0 ? (
           <div data-testid="evidence-correction-history">
             <h3 className="text-sm font-semibold text-zinc-900">Correction history</h3>

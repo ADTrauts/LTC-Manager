@@ -14,9 +14,12 @@
  * fails server validation on sync until the client sends the structured rows.
  */
 
+import { implicitFieldOutOfStandard, validRecordDate, validRecordTime } from "./evidence-rules";
+import type { TemplateFieldSnapshot } from "@/lib/operational-evidence/types";
+
 export const MAX_REPEAT_ROWS = 40;
 
-const REPEAT_COLUMN_TYPES = new Set([
+export const REPEAT_COLUMN_TYPES: ReadonlySet<string> = new Set([
   "SHORT_TEXT",
   "LONG_TEXT",
   "NUMBER",
@@ -88,6 +91,7 @@ export type RepeatRowInput = {
 };
 
 export type RepeatValidation = {
+  issues: Array<{ groupKey: string; rowKey: string; columnKey: string; message: string }>;
   errors: string[];
   outOfStandard: boolean;
   correctiveActionRequired: boolean;
@@ -122,19 +126,48 @@ export function validateRepeatingGroupsForPublish(groups: readonly RepeatingGrou
   const errors: string[] = [];
   const keys = new Set<string>();
   for (const group of groups) {
-    if (!group.groupKey.trim()) errors.push("A repeating group needs a stable key.");
+    if (!group || typeof group.groupKey !== "string" || !Array.isArray(group.columns) ||
+        typeof group.label !== "string" || !group.label.trim()) {
+      errors.push("A repeating group needs a label, a stable key and columns.");
+      continue;
+    }
+    if (!group.groupKey.trim() || group.groupKey !== group.groupKey.trim()) errors.push("A repeating group needs a stable key.");
     if (keys.has(group.groupKey)) errors.push(`Repeating group "${group.groupKey}" is duplicated.`);
     keys.add(group.groupKey);
     const maxRows = group.maxRows ?? MAX_REPEAT_ROWS;
+    if (!Number.isInteger(maxRows) || !Number.isInteger(group.minRows ?? 0) || maxRows < 1) {
+      errors.push(`${group.label} needs whole row limits and at least one possible row.`);
+    }
+    if (!group.columns.length) errors.push(`${group.label} needs a column.`);
     if (maxRows > MAX_REPEAT_ROWS) errors.push(`${group.label} allows more than ${MAX_REPEAT_ROWS} rows.`);
     if ((group.minRows ?? 0) < 0 || maxRows < (group.minRows ?? 0)) {
       errors.push(`${group.label} has an invalid row range.`);
     }
     const columns = new Set<string>();
     for (const column of group.columns) {
-      if (!column.columnKey.trim()) errors.push(`${group.label} has a column without a key.`);
+      if (!column || typeof column.columnKey !== "string" ||
+          typeof column.label !== "string" || !column.label.trim() ||
+          [column.isRequired, column.correctiveActionRequired, column.correctiveActionTrigger]
+            .some((flag) => flag != null && typeof flag !== "boolean")) {
+        errors.push(`${group.label} has an invalid column.`);
+        continue;
+      }
+      if (!column.columnKey.trim() || column.columnKey !== column.columnKey.trim()) errors.push(`${group.label} has a column without a key.`);
       if (columns.has(column.columnKey)) errors.push(`${group.label} repeats column "${column.columnKey}".`);
       columns.add(column.columnKey);
+      if ((column.minNumber != null && !Number.isFinite(column.minNumber)) ||
+          (column.maxNumber != null && !Number.isFinite(column.maxNumber)) ||
+          (column.minNumber != null && column.maxNumber != null && column.minNumber > column.maxNumber)) {
+        errors.push(`${group.label} · ${column.label} has an invalid measurement range.`);
+      }
+      if (column.fieldType === "SINGLE_SELECT" || column.fieldType === "MULTI_SELECT") {
+        const options = column.allowedSelections;
+        if (!Array.isArray(options) || !options.length ||
+            options.some((v) => typeof v !== "string" || !v.trim() || v !== v.trim()) ||
+            new Set(options).size !== options.length) {
+          errors.push(`${group.label} · ${column.label} needs distinct, nonblank choices.`);
+        }
+      }
       if (!REPEAT_COLUMN_TYPES.has(column.fieldType)) {
         errors.push(`${group.label} column "${column.label}" cannot use ${column.fieldType} in a row.`);
       }
@@ -143,13 +176,42 @@ export function validateRepeatingGroupsForPublish(groups: readonly RepeatingGrou
   return errors;
 }
 
-function cellProvided(column: RepeatColumnDefinition, cell: RepeatCellInput | undefined): boolean {
-  if (!cell) return false;
-  if (cell.valueNumber != null && Number.isFinite(cell.valueNumber)) return true;
-  if (cell.valueBoolean != null) return true;
-  if (cell.valueText?.trim()) return true;
-  if ((cell.valueSelections ?? []).length > 0) return true;
-  return false;
+/** Validate the storage channel as well as its value, including optional answers.
+ * Zero and false are evidence. A missing cell is distinct from an explicit N/A. */
+function checkRepeatCell(column: RepeatColumnDefinition, cell?: RepeatCellInput) {
+  const text = cell?.valueText;
+  const number = cell?.valueNumber;
+  const flag = cell?.valueBoolean;
+  const choices = cell?.valueSelections;
+  if ((text != null && typeof text !== "string") ||
+      (number != null && !Number.isFinite(number)) ||
+      (flag != null && typeof flag !== "boolean") ||
+      (choices != null && (!Array.isArray(choices) || choices.some((v) => typeof v !== "string" || !v.trim())))) {
+    return "invalid";
+  }
+  const trimmed = text?.trim();
+  const count = Number(Boolean(trimmed)) + Number(number != null) + Number(flag != null) + Number(Boolean(choices?.length));
+  if (!count) return "empty";
+  if (count !== 1) return "invalid";
+  const valid = (() => {
+    switch (column.fieldType) {
+      case "NUMBER":
+      case "TEMPERATURE": return number != null;
+      case "YES_NO": return flag != null;
+      case "PASS_NEEDS_ATTENTION": return trimmed === "PASS" || trimmed === "NEEDS_ATTENTION";
+      case "COMPLIANCE": return trimmed === "COMPLIANT" || trimmed === "NON_COMPLIANT" || trimmed === "NOT_APPLICABLE";
+      case "DATE": return Boolean(trimmed && validRecordDate(trimmed));
+      case "TIME": return Boolean(trimmed && validRecordTime(trimmed));
+      case "SINGLE_SELECT": return Boolean(trimmed && column.allowedSelections?.includes(trimmed));
+      case "MULTI_SELECT": return Boolean(choices?.length && new Set(choices).size === choices.length &&
+        choices.every((v) => column.allowedSelections?.includes(v)));
+      case "SHORT_TEXT":
+      case "LONG_TEXT":
+      case "OPTIONAL_COMMENT": return Boolean(trimmed);
+      default: return false;
+    }
+  })();
+  return valid ? "provided" : "invalid";
 }
 
 function numericValue(cell: RepeatCellInput | undefined): number | null {
@@ -161,77 +223,102 @@ export function validateRepeatSubmission(input: {
   groups: readonly RepeatingGroupDefinition[];
   rows: readonly RepeatRowInput[];
 }): RepeatValidation {
-  const errors: string[] = [];
+  const errors = validateRepeatingGroupsForPublish(input.groups);
+  const issues: RepeatValidation["issues"] = [];
   const reasons: string[] = [];
+  const normalized: RepeatValidation["rows"] = [];
+  const invalid = () => ({ errors, issues, reasons, rows: [], outOfStandard: false, correctiveActionRequired: false });
+  if (!Array.isArray(input.rows) || input.rows.length > input.groups.length * MAX_REPEAT_ROWS) {
+    errors.push(input.groups.length ? "Check the number of repeated readings." : "Unknown repeating group.");
+    return invalid();
+  }
+  if (errors.length) return invalid();
   const known = new Map(input.groups.map((group) => [group.groupKey, group]));
   const byGroup = new Map<string, RepeatRowInput[]>();
   const seenRows = new Set<string>();
+  const positions = new Set<string>();
   for (const row of input.rows) {
-    const group = known.get(row.groupKey);
-    if (!group) {
-      errors.push(`Unknown repeating group "${row.groupKey}".`);
+    const group = known.get(row?.groupKey);
+    if (!group || !Array.isArray(row.cells)) {
+      errors.push("Unknown repeating group or invalid row.");
       continue;
     }
-    const identity = `${row.groupKey}:${row.rowKey}`;
-    if (!row.rowKey.trim() || seenRows.has(identity)) {
-      errors.push(`${group.label} needs a stable row identity.`);
+    const identity = JSON.stringify([group.groupKey, row.rowKey]);
+    const position = JSON.stringify([group.groupKey, row.rowSequence]);
+    if (typeof row.rowKey !== "string" || !row.rowKey.trim() || row.rowKey !== row.rowKey.trim() ||
+        seenRows.has(identity) || !Number.isSafeInteger(row.rowSequence) ||
+        row.rowSequence < 1 || row.rowSequence > 2147483647 || positions.has(position)) {
+      errors.push(`${group.label} needs distinct row keys and positions.`);
+      continue;
     }
     seenRows.add(identity);
-    const columns = new Map(group.columns.map((column) => [column.columnKey, column]));
+    positions.add(position);
+    const valid = new Set(group.columns.map((c) => c.columnKey));
+    const used = new Set<string>();
     for (const cell of row.cells) {
-      if (!columns.has(cell.columnKey)) errors.push(`${group.label} has no column "${cell.columnKey}".`);
+      if (!valid.has(cell?.columnKey) || used.has(cell.columnKey)) {
+        errors.push(`${group.label} has an unknown or duplicate column.`);
+        break;
+      }
+      used.add(cell.columnKey);
     }
     byGroup.set(row.groupKey, [...(byGroup.get(row.groupKey) ?? []), row]);
   }
-  const normalized: RepeatValidation["rows"] = [];
-  let outOfStandard = false;
+  if (errors.length) return invalid();
   let correctiveActionRequired = false;
   for (const group of input.groups) {
     const rows = (byGroup.get(group.groupKey) ?? []).slice().sort((a, b) => a.rowSequence - b.rowSequence);
-    const maxRows = Math.min(group.maxRows ?? MAX_REPEAT_ROWS, MAX_REPEAT_ROWS);
+    const maxRows = group.maxRows ?? MAX_REPEAT_ROWS;
     const minRows = group.minRows ?? 0;
     if (rows.length < minRows) errors.push(`${group.label} requires at least ${minRows} row${minRows === 1 ? "" : "s"}.`);
     if (rows.length > maxRows) errors.push(`${group.label} allows at most ${maxRows} rows.`);
     rows.forEach((row, index) => {
+      const label = `${group.label} · row ${index + 1}`;
+      const inputs = new Map(row.cells.map((cell) => [cell.columnKey, cell]));
+      let populated = false;
       const cells = group.columns.map((column) => {
-        const cell = row.cells.find((item) => item.columnKey === column.columnKey);
+        const raw = inputs.get(column.columnKey);
+        const state = checkRepeatCell(column, raw);
         const required = column.isRequired === true && column.fieldType !== "OPTIONAL_COMMENT";
-        if (required && !cellProvided(column, cell)) {
-          errors.push(`${group.label} row ${index + 1} requires ${column.label}.`);
+        if (state === "invalid" || (state === "empty" && required)) {
+          const message = state === "invalid" ? `Check the answer for ${column.label}.` : `Enter ${column.label}.`;
+          errors.push(`${label} · ${message}`);
+          issues.push({ groupKey: group.groupKey, rowKey: row.rowKey, columnKey: column.columnKey, message });
         }
-        const number = numericValue(cell);
-        const measured =
-          (column.fieldType === "NUMBER" || column.fieldType === "TEMPERATURE") &&
-          number != null &&
-          ((column.minNumber != null && number < column.minNumber) ||
-            (column.maxNumber != null && number > column.maxNumber));
-        if (measured) {
-          outOfStandard = true;
+        if (state === "provided") populated = true;
+        const cell = state === "provided" ? raw : undefined;
+        const numeric = column.fieldType === "NUMBER" || column.fieldType === "TEMPERATURE";
+        // Existing repeated measurement bounds always flag excursions, even on older versions
+        // without an explicit trigger. Other decisions use the scalar rule evaluator.
+        const flagged = Boolean(cell && implicitFieldOutOfStandard({
+          fieldKey: column.columnKey, fieldType: column.fieldType as TemplateFieldSnapshot["fieldType"],
+          minNumber: column.minNumber ?? null, maxNumber: column.maxNumber ?? null,
+          correctiveActionTrigger: numeric || column.correctiveActionTrigger === true || column.correctiveActionRequired === true,
+        }, { ...cell, fieldKey: column.columnKey }));
+        if (flagged) {
           if (column.correctiveActionRequired) correctiveActionRequired = true;
-          const expected =
-            column.minNumber != null && column.maxNumber != null
-              ? `${column.minNumber}–${column.maxNumber}${column.unitLabel ? ` ${column.unitLabel}` : ""}`
-              : "the configured range";
-          reasons.push(
-            `${group.label} · row ${index + 1} · ${column.label}: ${number}. Expected ${expected}.`,
-          );
+          const unit = column.unitLabel ? ` ${column.unitLabel}` : "";
+          const range = column.minNumber != null && column.maxNumber != null ? `${column.minNumber}–${column.maxNumber}`
+            : column.minNumber != null ? `≥ ${column.minNumber}` : `≤ ${column.maxNumber}`;
+          const result = numeric ? `${cell?.valueNumber}${unit} · expected ${range}${unit}`
+            : column.fieldType === "YES_NO" ? "No"
+            : column.fieldType === "COMPLIANCE" ? "Non-compliant" : "Needs attention";
+          reasons.push(`${label} · ${column.label} · ${result}.`);
         }
         return {
-          columnKey: column.columnKey,
-          label: column.label,
-          fieldType: column.fieldType,
-          unitLabel: column.unitLabel ?? null,
-          valueText: cell?.valueText ?? null,
-          valueNumber: cell?.valueNumber ?? null,
-          valueBoolean: cell?.valueBoolean ?? null,
-          valueSelections: cell?.valueSelections ?? [],
-          outOfStandard: measured,
+          columnKey: column.columnKey, label: column.label, fieldType: column.fieldType,
+          unitLabel: column.unitLabel ?? null, valueText: cell?.valueText?.trim() || null,
+          valueNumber: cell?.valueNumber ?? null, valueBoolean: cell?.valueBoolean ?? null,
+          valueSelections: cell?.valueSelections ?? [], outOfStandard: flagged,
         };
       });
-      normalized.push({ groupKey: group.groupKey, rowKey: row.rowKey, rowSequence: row.rowSequence, cells });
+      if (!populated && !issues.some((i) => i.groupKey === group.groupKey && i.rowKey === row.rowKey)) {
+        errors.push(`${label} · Add an answer or remove the empty row.`);
+      }
+      normalized.push({ groupKey: row.groupKey, rowKey: row.rowKey, rowSequence: row.rowSequence, cells });
     });
   }
-  return { errors, outOfStandard, correctiveActionRequired, reasons, rows: normalized };
+  return { errors, issues, outOfStandard: reasons.length > 0, correctiveActionRequired, reasons, rows: normalized };
 }
 
 export function roundCalculated(value: number, precision: number): number {
@@ -423,7 +510,7 @@ export function formatRepeatDetail(validation: RepeatValidation): string[] {
   return validation.rows.map((row, index) => {
     const cells = row.cells
       .map((cell) => {
-        const value = cell.valueNumber ?? cell.valueText ?? (cell.valueBoolean == null ? "" : cell.valueBoolean ? "Yes" : "No");
+        const value = cell.valueNumber ?? cell.valueText ?? (cell.valueBoolean == null ? cell.valueSelections?.join(", ") ?? "" : cell.valueBoolean ? "Yes" : "No");
         const unit = cell.unitLabel && cell.valueNumber != null ? ` ${cell.unitLabel}` : "";
         const mark = cell.outOfStandard ? " — Out of standard" : cell.valueNumber != null ? " — In standard" : "";
         return `${value}${unit}${mark}`;
@@ -441,4 +528,17 @@ export function repeatLogBookSummary(input: {
   if (input.rowCount === 0) return null;
   const exception = input.exceptionCount > 0 ? ` · ${input.exceptionCount} exception${input.exceptionCount === 1 ? "" : "s"}` : "";
   return `${input.rowCount} reading${input.rowCount === 1 ? "" : "s"}${exception}`;
+}
+
+/** A malformed or incomplete row should never produce a plausible partial aggregate. */
+export function draftCalculations(input: {
+  calculations: readonly CalculationDefinition[];
+  visibleKeys: ReadonlySet<string>;
+  values: readonly { fieldKey: string; valueNumber?: number | null }[];
+  repeat: RepeatValidation;
+}) {
+  const scalars = new Map(input.values.filter((answer) => input.visibleKeys.has(answer.fieldKey))
+    .map((answer) => [answer.fieldKey, Number.isFinite(answer.valueNumber) ? answer.valueNumber ?? null : null] as const));
+  if (input.repeat.errors.length) return [];
+  return evaluateCalculations({ calculations: input.calculations, rows: input.repeat.rows, scalars });
 }

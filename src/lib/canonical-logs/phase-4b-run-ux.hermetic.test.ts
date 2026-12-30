@@ -1,3 +1,4 @@
+import { attentionFromRecords } from "@/lib/dashboard/attention-mappers/records";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -249,6 +250,7 @@ test("grouping orders Overdue / Due now / Upcoming / Needs review / Recent compl
     targetLabel: "Target",
     timingContextLabel: "Morning",
     emphasis: "quiet",
+    needsSupervisorReview: false,
     primaryActionLabel: null,
     openHref: null,
     viewRecordHref: null,
@@ -264,6 +266,8 @@ test("grouping orders Overdue / Due now / Upcoming / Needs review / Recent compl
     windowEndsAt: null,
     recordId: null,
     fields: [],
+    rules: [], sections: [], repeatingGroups: [], calculations: [],
+    passingScore: null, criticalFailureForcesFailure: false,
     isAdHoc: false,
   };
   const items: RunLogRequirementView[] = [
@@ -274,12 +278,16 @@ test("grouping orders Overdue / Due now / Upcoming / Needs review / Recent compl
     {
       ...base,
       requirementKey: "r",
+      needsSupervisorReview: true,
       productState: "COMPLETED_WITH_EXCEPTION",
       stateLabel: "Completed with exception",
       emphasis: "exception",
     },
   ];
+  items.push({ ...items[4]!, requirementKey: "with-action", needsSupervisorReview: false });
   const groups = groupRunLogRequirements(items, []);
+  assert.deepEqual(groups.find(g => g.id === "needs_review")?.items.map(i => i.requirementKey), ["r"]);
+  assert.deepEqual(groups.find(g => g.id === "completed")?.items.map(i => i.requirementKey), ["c", "with-action"]);
   assert.deepEqual(
     groups.map((g) => g.id),
     ["overdue", "due", "upcoming", "needs_review", "completed"],
@@ -331,4 +339,30 @@ test("timing context formatting stays product-facing", () => {
     }),
     /Morning · 5:00 AM–11:00 AM/,
   );
+});
+
+test("closed exceptions stay visible on Dashboard while only pending reviews enter the Run review group", () => {
+  const options = {
+    attachment: coolerAttachment(), operationalDateKey: "2026-09-13", now: new Date("2026-09-13T16:00:00Z"),
+    facilityTimezone: "America/New_York", publishedCycles: [],
+  };
+  const first = resolveLogRequirementsForAttachment({ ...options, existingRecords: [] });
+  const resolved = resolveLogRequirementsForAttachment({
+    ...options, existingRecords: first.map((row, index) => ({
+      id: `record-${index}`, requirementKey: row.requirementKey, logRequirementKey: row.requirementKey,
+      status: index === 0 ? "NEEDS_REVIEW" as const : "COMPLETED_WITH_CORRECTIVE_ACTION" as const,
+      outOfStandard: true,
+    })),
+  });
+  const requirements = resolved.map((requirement) => presentRunLogRequirement({
+    requirement, catalogDefinitionName: "Test check", localDisplayLabel: null,
+    localInstructions: null, catalogInstructions: null, targetLabel: "Room", isManager: false,
+  }));
+  assert.deepEqual(requirements.map((r) => r.needsSupervisorReview), [true, false]);
+  const groups = groupRunLogRequirements(requirements, []);
+  assert.deepEqual(groups.find((g) => g.id === "needs_review")?.items.map(r => r.recordId), ["record-0"]);
+  assert.deepEqual(groups.find((g) => g.id === "completed")?.items.map(r => r.recordId), ["record-1"]);
+  assert.deepEqual(attentionFromRecords({
+    engine: "CANONICAL", departmentId: "d1", states: [], requirements,
+  }).map((r) => r.severity), ["watch", "watch"]);
 });

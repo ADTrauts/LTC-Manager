@@ -1,5 +1,5 @@
 ---
-status: verified
+status: stale
 verified_on: 2026-12-28
 revision: 636c5604c9071c80ca70e1c3efd544bd30d71f5d
 ---
@@ -11,8 +11,8 @@ A scheduled check (`LogRequirement`) can exist before anyone saves evidence (`Op
 ## Who decides what?
 
 1. **Build and scheduling.** One attachment can yield several checks. [`buildLogRequirementKey`](../../src/lib/logs-architecture/requirement-key.ts#L68-L88) includes the attachment, target, schedule and service date. Use the complete key. Two checks with the same cooler label can belong to different windows.
-2. **Write.** The [Facility entry](../../src/lib/canonical-logs/submit-canonical-log.ts#L222-L259) checks evidence authority. The [partner entry](../../src/lib/canonical-logs/partner-log-write.ts#L54-L100) checks role and attachment scope separately. Both reach the canonical writer. It [determines status](../../src/lib/canonical-logs/submit-canonical-log.ts#L577-L585) and [persists evidence](../../src/lib/canonical-logs/submit-canonical-log.ts#L619-L659). Never call the internal writer to bypass these checks.
-3. **Read.** [`matchRecord` and `applyRecordState`](../../src/lib/canonical-logs/resolve-log-requirements.ts#L127-L171) exclude linked rechecks when matching the scheduled slot. With no match, the time-based state remains. For an accepted, out-of-standard submission, trace [`recordStatusFromException`](../../src/lib/canonical-logs/evidence-rules.ts#L532-L540) and [`mapEvidenceStateToProductState`](../../src/lib/logs-architecture/due-state.ts#L34-L64).
+2. **Write.** The [Facility entry](../../src/lib/canonical-logs/submit-canonical-log.ts#L225-L312) checks evidence authority. The [partner entry](../../src/lib/canonical-logs/partner-log-write.ts#L54-L100) checks role and attachment scope separately. Both reach the canonical writer. It [determines status](../../src/lib/canonical-logs/submit-canonical-log.ts) and [persists evidence](../../src/lib/canonical-logs/submit-canonical-log.ts). Never call the internal writer to bypass these checks.
+3. **Read.** [`matchRecord` and `applyRecordState`](../../src/lib/canonical-logs/resolve-log-requirements.ts#L127-L171) exclude linked rechecks when matching the scheduled slot. With no match, the time-based state remains. For an accepted, out-of-standard submission, trace [`recordStatusFromException`](../../src/lib/canonical-logs/evidence-rules.ts#L537-L545) and [`mapEvidenceStateToProductState`](../../src/lib/logs-architecture/due-state.ts#L34-L64).
 
 | Saved status | Employee state | Supervisor review flag |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ A scheduled check (`LogRequirement`) can exist before anyone saves evidence (`Op
 
 The [Dashboard shortcut](../processes/record-attention.md#why-is-this-flagged) passes the version it saw. Only the saved page may answer.
 
-**Who can reopen a Record after an operator change?** The [saved page reader](../../src/lib/canonical-logs/load-run-log-record.ts#L105-L145) and [Log Book list](../../src/lib/operational-evidence/log-book.ts#L111-L125) use the same [operator period for detail](../../src/lib/operational-evidence/log-book.ts#L136-L180) when enforcement is enabled. A Department manager loses the previous vendor’s Records. An authorized Facility Administrator retains compliance history. This alone cannot authorize an explanation. Check the [original session](../../src/lib/department-authority/cda06-handover.db.test.ts#L243-L258), [vendor handover](../../src/lib/department-authority/cda06-handover.db.test.ts#L438-L445) and [return to Facility operation](../../src/lib/department-authority/cda06-handover.db.test.ts#L475-L484).
+**Who can reopen a Record after an operator change?** The [saved page reader](../../src/lib/canonical-logs/load-run-log-record.ts#L192-L239) and [Log Book list](../../src/lib/operational-evidence/log-book.ts#L122-L137) use the same [operator period for detail](../../src/lib/operational-evidence/log-book.ts#L148-L192) when enforcement is enabled. A Department manager loses the previous vendor’s Records. An authorized Facility Administrator retains compliance history. This alone cannot authorize an explanation. Check the [original session](../../src/lib/department-authority/cda06-handover.db.test.ts#L243-L258), [vendor handover](../../src/lib/department-authority/cda06-handover.db.test.ts#L438-L445) and [return to Facility operation](../../src/lib/department-authority/cda06-handover.db.test.ts#L475-L484).
 
 On [the saved Record](../../src/app/%28protected%29/staffing/logs/records/%5BrecordId%5D/page.tsx#L38-L44), **Why is this flagged?** explains a scheduled exception on the current Facility day. [The panel](../../src/components/records/record-flag.tsx) uses fixed wording. Both statuses above close the employee check. Only one leaves supervisor review pending. Neither proves the underlying problem was resolved.
 
@@ -58,3 +58,15 @@ Review first choices before time. Compare the same case across readers for 1, 2,
 **Does not hit.** A saved morning check leaves the afternoon slot independent. Pending tablet sync is a different state. [`enqueueEvidenceFailed`](../../src/lib/canonical-logs/evidence-failed-attention.ts#L15-L44) publishes an Update. It cannot decide completion.
 
 **Verify.** [Review flag cases](../../src/lib/logs-architecture/logs-architecture.hermetic.test.ts#L48-L63) and [one key, View, no duplicate Start, one watch](../../src/lib/timeline/records.hermetic.test.ts#L162-L201).
+
+**Pause or removal.** [Attachment policy](../../src/lib/canonical-logs/attachment-update-policy.ts) ends the assignment after the last service day. [Eligibility](../../src/lib/canonical-logs/effective-from.ts) keeps checks open on that day, including eligible rechecks. A future cancellation produces no upcoming work. Resume opens a successor no earlier than the original start or the next day. See the [date checks](../../src/lib/canonical-logs/attachment-update-policy.hermetic.test.ts) and [closure test](../../src/lib/canonical-logs/attachment-dates.hermetic.test.ts).
+
+Pending verification on the integrated Records revision. The last verified revision above predates the assignment lifecycle change.
+
+**Historical assignments.** [Target history](../../src/lib/canonical-logs/load-target-run-logs.ts) reads the dated assignment and scoped waiver. The [table](../../src/lib/canonical-logs/history-presentation.ts) preserves same-name windows and separates rechecks. A waiver read failure leaves an unconfirmed past miss unknown.
+
+**Universal entry.** An assignment that allows extra [as-needed entries](../../src/lib/canonical-logs/load-run-requirements.ts) retains its scheduled checks. An event cannot claim a scheduled key. [Rechecks](../../src/lib/canonical-logs/load-canonical-recheck.ts) take fields, rows, calculations and units from the submitted version.
+
+**Records UI.** The [assignment picker](../../src/components/canonical-logs/catalog-add-to-target.tsx) previews the additions and removals for one reusable form. [Assignment validation](../../src/lib/canonical-logs/catalog-assign.ts) compares the reviewed changes with a new server preview. Review again if the selection, timing or revision changed.
+
+**Integration checks.** A second submit for the same scheduled check has one completion. Returning a saved record link requires visibility of that record. Rechecks remain linked observations. See the [database test](../../src/lib/canonical-logs/evidence-failed-attention.db.test.ts).

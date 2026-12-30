@@ -5,6 +5,7 @@
  * In-place mutation of an already-effective segment is not.
  */
 
+import { nextOperationalDayKey } from "@/lib/operational-cycles/cycle-lifecycle";
 import { attachmentLineageKey } from "@/lib/canonical-logs/attachment-update-policy";
 import { segmentCoversDate } from "@/lib/canonical-logs/expectation-history";
 import { getFacilityServiceDate, toServiceDateKey } from "@/lib/operational-time";
@@ -35,7 +36,10 @@ function hasSuccessor(segments: readonly ReviewAttachmentSegmentFact[], covering
   return segments.some((row) => {
     if (row.id === covering.id) return false;
     if (lineageOf(row) !== key) return false;
-    return toServiceDateKey(row.effectiveFrom) > coveringTo || toServiceDateKey(row.effectiveFrom) > toServiceDateKey(covering.effectiveFrom);
+    if (row.departmentId !== covering.departmentId || row.facilityId !== covering.facilityId) return false;
+    // A gap or cancelled future placement is not evidence of a schedule transition.
+    return toServiceDateKey(row.effectiveFrom) === nextOperationalDayKey(coveringTo) &&
+      (!row.effectiveTo || row.effectiveTo >= row.effectiveFrom);
   });
 }
 
@@ -81,7 +85,8 @@ export function attachmentHistoryReliability(input: {
   const effectiveFromKey = toServiceDateKey(segment.effectiveFrom);
   const updatedKey = toServiceDateKey(getFacilityServiceDate(input.timezone, segment.updatedAt));
 
-  if (hasSuccessor(input.lineageSegments, segment)) {
+  if (segment.effectiveTo && updatedKey >= toServiceDateKey(segment.effectiveTo) &&
+      hasSuccessor(input.lineageSegments, segment)) {
     return { status: "reliable", covering: segment };
   }
 

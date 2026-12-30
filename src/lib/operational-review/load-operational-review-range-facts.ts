@@ -464,10 +464,12 @@ export async function loadOperationalReviewRangeFacts(input: {
       operationalDate: { gte: startDate, lt: endExclusive },
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     },
-    select: { requirementKey: true, operationalDate: true, reason: true },
+    select: { departmentId: true, logAttachmentId: true, requirementKey: true, operationalDate: true, reason: true },
   });
   const waiversByDate = groupByDateKey(
     waiverRows.map((row) => ({
+      departmentId: row.departmentId,
+      logAttachmentId: row.logAttachmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       reason: row.reason,

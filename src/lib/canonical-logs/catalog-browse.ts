@@ -2,6 +2,7 @@
  * Catalog browse / detail presentation for facility BUILD users (read-only).
  */
 
+import { parseRepeatingGroups } from "./template-structure";
 import type {
   CatalogLogCategory,
   CatalogLogPurposeType,
@@ -75,6 +76,11 @@ export type CatalogBrowseCard = {
 };
 
 export type CatalogFieldPreview = {
+  key?: string;
+  group?: string;
+  unitLabel?: string | null;
+  isRequired?: boolean;
+  allowedSelections?: string[];
   label: string;
   fieldType: string;
   helpText: string | null;
@@ -226,6 +232,7 @@ export async function loadPublishedCatalogDetail(
 
   const card = toBrowseCard(row);
   const fields: CatalogFieldPreview[] = row.fields.map((f) => ({
+    key: f.fieldKey, isRequired: f.isRequired, unitLabel: f.unitLabel, allowedSelections: f.allowedSelections,
     label: f.label,
     fieldType: f.fieldType,
     helpText: f.helpText,
@@ -233,13 +240,25 @@ export async function loadPublishedCatalogDetail(
     correctiveActionRequired: f.correctiveActionRequired,
   }));
 
-  const hasCorrective = row.fields.some((f) => f.correctiveActionRequired || f.correctiveActionTrigger);
+  for (const group of parseRepeatingGroups(row.repeatingGroupsJson).sort((a,b) => a.displaySequence - b.displaySequence)) {
+    for (const column of [...group.columns].sort((a,b) => a.displaySequence - b.displaySequence)) {
+      fields.push({
+        group: group.label, key: JSON.stringify([group.groupKey, column.columnKey]),
+        isRequired: column.isRequired, unitLabel: column.unitLabel, allowedSelections: column.allowedSelections,
+        label: column.label, fieldType: column.fieldType, helpText: column.helpText ?? null,
+        rangeLabel: fieldRangeLabel({ minNumber: column.minNumber ?? null, maxNumber: column.maxNumber ?? null,
+          unitLabel: column.unitLabel ?? null }),
+        correctiveActionRequired: column.correctiveActionRequired === true,
+      });
+    }
+  }
+  const hasCorrective = fields.some((field) => field.correctiveActionRequired);
   return {
     ...card,
     instructions: row.instructions ?? "",
     fields,
     correctiveActionSummary: hasCorrective
-      ? "Corrective action required for out-of-range readings"
+      ? "Explain the action taken when a marked field flags an exception."
       : null,
   };
 }

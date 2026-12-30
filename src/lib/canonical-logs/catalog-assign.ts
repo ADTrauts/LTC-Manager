@@ -22,6 +22,7 @@ import { loadCycleOptionsForDepartment, cycleLabelMap } from "./cycle-options";
 import { resolveDefaultAttachmentEffectiveFromKey } from "./effective-from";
 import { createLogAttachment, setLogAttachmentStatus } from "./attachment-service";
 import {
+  catalogAssignmentReview,
   computeCatalogAssignDiff,
   targetAssignKey,
   type CatalogAssignKind,
@@ -351,6 +352,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -409,6 +411,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -465,6 +468,7 @@ export async function loadCatalogAssignView(input: {
         suggested,
         assigned: isAssigned,
         attachmentId: assigned.get(key) ?? null,
+        proposedTiming: timing.timingSummary,
         disabled,
         disabledReason,
       },
@@ -503,6 +507,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -534,6 +539,7 @@ export async function applyCatalogAssignSelection(input: {
   session?: DepartmentAccessSession;
   catalogStableKey: string;
   selectedKeys: readonly string[];
+  expectedReview: string;
   now?: Date;
 }): Promise<{ added: number; removed: number; skipped: number }> {
   const view = await loadCatalogAssignView(input);
@@ -551,6 +557,10 @@ export async function applyCatalogAssignSelection(input: {
   });
 
   const diff = computeCatalogAssignDiff({ selectedKeys, liveAssignments });
+  if (selectedKeys.length !== input.selectedKeys.length ||
+      input.expectedReview !== catalogAssignmentReview(view, diff)) {
+    throw new Error("Assignments, eligibility or dates changed. Reload and review the targets again.");
+  }
   const catalog = await input.client.catalogLogDefinition.findUnique({
     where: { id: view.catalogDefinitionId },
     select: {
@@ -599,9 +609,11 @@ export async function applyCatalogAssignSelection(input: {
     }
     for (const key of diff.addKeys) {
       const row = byKey.get(key);
-      if (!row?.departmentId) continue;
+      if (!row?.departmentId) throw new Error("The target needs a responsible department.");
       const timing = await timingFor(row.departmentId);
-      if (timing.needsSetup) continue;
+      if (timing.needsSetup || timing.timingSummary !== row.proposedTiming) {
+        throw new Error("The schedule changed. Reload and review the targets again.");
+      }
       const target =
         row.kind === "ASSET"
           ? { kind: "ASSET" as const, assetId: row.id }

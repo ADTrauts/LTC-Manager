@@ -15,6 +15,12 @@ import { loadFacilityTimezone } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
 
+function validDay(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const date = new Date(day);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === day;
+}
+
 export async function GET(request: Request): Promise<Response> {
   const session = await getSession();
   if (!session?.facilityId || session.scopeKind !== "facility") {
@@ -22,13 +28,19 @@ export async function GET(request: Request): Promise<Response> {
   }
   const url = new URL(request.url);
   const requestedDepartmentId = url.searchParams.get("departmentId")?.trim() ?? "";
+  const assetId = url.searchParams.get("assetId")?.trim() ?? "";
   const definition = url.searchParams.get("definition")?.trim() ?? "";
   const from = url.searchParams.get("from")?.trim() ?? "";
   const to = url.searchParams.get("to")?.trim() ?? "";
   const spaceId = url.searchParams.get("spaceId")?.trim() ?? "";
   const format = (url.searchParams.get("format")?.trim() || "csv") as ComplianceReportFormat;
   const mode = (url.searchParams.get("mode")?.trim() || "slots") as ComplianceCsvMode;
-  if (!definition || !from || !to || (format !== "pdf" && format !== "xlsx" && format !== "csv")) {
+  if (["departmentId", "definition", "spaceId", "assetId", "from", "to", "mode", "format"]
+      .some((key) => url.searchParams.getAll(key).length > 1) || (spaceId && assetId) ||
+      (mode !== "slots" && mode !== "responses")) {
+    return new Response("Choose one assignment target and export format.", { status: 400 });
+  }
+  if (!definition || !validDay(from) || !validDay(to) || from > to || (format !== "pdf" && format !== "xlsx" && format !== "csv")) {
     return new Response("Choose a record and date range.", { status: 400 });
   }
   if (format === "pdf" && complianceReportDayCount(from, to) > PDF_REPORT_MAX_DAYS) {
@@ -80,6 +92,7 @@ export async function GET(request: Request): Promise<Response> {
   const slots = scopeAuditSlots(
     loaded.flatMap((result) => result.slots),
     spaceId || null,
+    assetId || null,
   );
   if (format === "csv" && mode === "responses" && slots.some((row) => row.slotState === "UNAVAILABLE")) {
     return new Response("Record history is incomplete. Use CSV records to review saved evidence and unavailable schedules.", {
@@ -109,16 +122,18 @@ export async function GET(request: Request): Promise<Response> {
     metadata: {
       facilityName: facility?.displayName ?? "Facility",
       departmentName,
-      templateName: slots[0]?.definitionLabel || definition,
+      templateName: slots[0]?.catalogLabel || slots[0]?.definitionLabel || definition,
       templateStableKey: definition,
       fromDateKey: from,
       toDateKey: to,
       generatedAt: new Date().toISOString(),
       generatedBy: session.name || "Signed-in user",
       timezone,
-      filters: spaceId
-        ? [slots.find((slot) => slot.placeLabel)?.placeLabel ?? "Selected location"]
-        : ["All locations"],
+      filters: assetId
+        ? [slots.find((slot) => slot.assetLabel)?.assetLabel ?? "Selected equipment"]
+        : spaceId
+          ? [slots.find((slot) => slot.placeLabel)?.placeLabel ?? "Selected location"]
+          : ["All locations"],
     },
     slots,
     attachments: attachmentRows.map((row) => ({

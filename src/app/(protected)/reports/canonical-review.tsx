@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { recordExportSearchParams, type AuditRecordSlot } from "@/lib/audit/audit-records";
+import type { AuditRecordSlot } from "@/lib/audit/audit-records";
 import type { TimingAuditRow } from "@/lib/audit/timing-audit";
 import { EmptyState, PageHeader } from "@/components/design-system";
 import { WORK_ORDER_ACTIVITY_EMPTY } from "@/lib/operational-review/historical-work-orders";
@@ -20,7 +20,7 @@ import {
   ReviewTable,
   ReviewTableRow,
 } from "./review-layout";
-import { AuditRecordsPanel } from "./audit-records-panel";
+import { RecordReviewDetail } from "./audit-records-panel";
 import { TimingAuditPanel } from "./timing-audit-panel";
 import { PreventiveMaintenanceReview } from "./preventive-maintenance-review";
 import { ReviewDateForm } from "./review-date-form";
@@ -103,7 +103,10 @@ export function CanonicalReview({
   spaceId,
   todayKey,
   definition = "",
+  facilityZone,
   auditSlots = null,
+  assetId = null,
+  canOpenBook = false,
   timingRows: timingResult = null,
   liveLocationsUnavailable = false,
   departmentId = "",
@@ -113,7 +116,10 @@ export function CanonicalReview({
   spaceId: string | null;
   todayKey: string;
   definition?: string;
+  facilityZone?: string;
   auditSlots?: readonly AuditRecordSlot[] | null;
+  assetId?: string | null;
+  canOpenBook?: boolean;
   timingRows?: readonly TimingAuditRow[] | "unavailable" | null;
   liveLocationsUnavailable?: boolean;
   departmentId?: string | null;
@@ -155,26 +161,24 @@ export function CanonicalReview({
               locationOptions={presentation.locationOptions}
               testId="review-date-form"
               definition={definition}
+              assetId={assetId}
+              auditSlots={departmentId ? auditSlots : null}
             />
           </div>
         }
       />
 
-      {auditSlots && departmentId ? (
-        <AuditRecordsPanel
+      {departmentId ? (
+        <RecordReviewDetail
           slots={auditSlots}
           departmentId={departmentId}
-          exportHref={
-            definition
-              ? `/reports/export?${recordExportSearchParams({
-                  departmentId,
-                  definition,
-                  from: presentation.serviceDate,
-                  to: presentation.serviceDate,
-                  spaceId,
-                }).toString()}`
-              : null
-          }
+          definition={definition}
+          spaceId={spaceId}
+          assetId={assetId}
+          canOpenBook={canOpenBook}
+          facilityZone={facilityZone}
+          from={presentation.serviceDate}
+          to={presentation.serviceDate}
         />
       ) : null}
 

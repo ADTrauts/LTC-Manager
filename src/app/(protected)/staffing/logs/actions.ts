@@ -7,6 +7,7 @@ import { submitCanonicalLogSubmission } from "@/lib/canonical-logs";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import type { EvidenceMediaInput } from "@/lib/canonical-logs/evidence-media";
 import type { EvidenceFieldValueInput } from "@/lib/operational-evidence/types";
+import { loadEvidenceRecordDetail } from "@/lib/operational-evidence/log-book";
 import { prisma } from "@/lib/prisma";
 
 export type SubmitCanonicalRunLogResult =
@@ -100,22 +101,25 @@ export async function submitCanonicalRunLogAction(input: {
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not submit Log.";
     if (/already been completed/i.test(message)) {
+      const duplicate = { ok: false, error: "This Log has already been completed." } as const;
+      const requirementKey = input.requirementKey?.trim();
+      if (!requirementKey) return duplicate;
+      // Completion is shared. The link follows Log Book owner and operator access.
+      const scope = { facilityId: session.facilityId, departmentId: input.departmentId };
       const existing = await prisma.operationalEvidenceRecord.findFirst({
         where: {
-          facilityId: input.facilityId,
-          OR: [
-            { logRequirementKey: input.requirementKey ?? undefined },
-            { requirementKey: input.requirementKey ?? undefined },
-          ],
+          ...scope,
+          logAttachmentId: input.logAttachmentId,
+          OR: [{ logRequirementKey: requirementKey }, { requirementKey }],
         },
         select: { id: true },
         orderBy: { recordedAt: "desc" },
       });
-      return {
-        ok: false,
-        error: "This Log has already been completed.",
-        existingRecordId: existing?.id,
-      };
+      if (!existing) return duplicate;
+      const visible = await loadEvidenceRecordDetail({
+        ...scope, session, recordId: existing.id,
+      }).catch(() => null);
+      return visible ? { ...duplicate, existingRecordId: visible.record.id } : duplicate;
     }
     return { ok: false, error: message };
   }

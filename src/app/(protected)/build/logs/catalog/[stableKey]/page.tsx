@@ -40,7 +40,7 @@ export default async function CatalogDetailPage({ params }: Props) {
   if (!assignView) notFound();
 
   return (
-    <section className="space-y-4" data-testid="catalog-detail-page">
+    <section className="records-ui space-y-4" data-testid="catalog-detail-page">
       <BuildPageHeader
         title={detail.name}
         subtitle={`${detail.categoryLabel} · ${detail.purposeLabel}`}
@@ -61,13 +61,23 @@ export default async function CatalogDetailPage({ params }: Props) {
         ) : null}
       </dl>
 
-      <section className="space-y-2">
+      <div className="grid items-start gap-4 lg:grid-cols-[1.45fr_1fr]">
+      <section className="records-panel space-y-3 p-5">
+        <p className="records-kicker">Read-only preview</p>
         <h2 className="text-sm font-semibold text-zinc-900">What staff will complete</h2>
         <p className="text-xs text-zinc-600">{detail.instructions}</p>
         <ul className="divide-y divide-zinc-200 rounded-md border border-zinc-200 bg-white">
-          {detail.fields.map((field) => (
-            <li key={field.label} className="px-3 py-2">
-              <p className="text-sm font-medium text-zinc-900">{field.label}</p>
+          {detail.fields.map((field, index) => (
+            <li key={field.key ?? index} className="space-y-1 px-3 py-3">
+              {field.group ? <p className="records-kicker">{field.group} · repeating</p> : null}
+              <p className="text-sm font-semibold">{field.label}
+                {field.unitLabel ? ` · ${field.unitLabel}` : null}
+              </p>
+              <p className="records-muted text-sm">
+                {field.allowedSelections?.length ? field.allowedSelections.join(" / ") : field.fieldType.replaceAll("_", " ").toLowerCase()}
+                {field.isRequired && field.fieldType !== "OPTIONAL_COMMENT" ? " · Required" : ""}
+                {field.correctiveActionRequired ? " · Action required if flagged" : ""}
+              </p>
               {field.rangeLabel ? (
                 <p className="text-xs text-zinc-600">{field.rangeLabel}</p>
               ) : null}
@@ -86,7 +96,7 @@ export default async function CatalogDetailPage({ params }: Props) {
       {installed ? (
         <CatalogAddToTarget view={assignView} />
       ) : (
-        <section className="space-y-2 rounded-md border border-zinc-200 bg-white p-3">
+        <section className="records-panel space-y-3 p-5">
           <h2 className="text-sm font-semibold text-zinc-900">Install on this facility</h2>
           <p className="text-xs text-zinc-600">
             Install this log onto the facility, then place it on rooms, assets, units, or
@@ -96,6 +106,7 @@ export default async function CatalogDetailPage({ params }: Props) {
         </section>
       )}
 
+      </div>
       <Link
         href="/build/logs"
         className="inline-flex min-h-9 items-center rounded-md border border-zinc-300 px-2.5 text-sm"

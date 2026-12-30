@@ -86,7 +86,7 @@ export function attentionFromRecords(input: {
     const entry = projectRecordRequirement({
       requirementKey: requirement.requirementKey,
       productState: requirement.productState,
-      needsSupervisorReview: false,
+      needsSupervisorReview: requirement.needsSupervisorReview,
       serviceDate: requirement.operationalDateKey ?? "",
       departmentId: requirement.departmentId,
       placeId: null,
@@ -103,7 +103,7 @@ export function attentionFromRecords(input: {
       rememberDeadline(existing, dueAt);
       continue;
     }
-    const severity = recordSeverity(requirement.productState, false);
+    const severity = recordSeverity(requirement.productState, entry.reviewRequired);
     if (!severity) continue;
     const item: DashboardAttentionItem = {
       id: `records:${entry.identity.occurrenceKey}`,

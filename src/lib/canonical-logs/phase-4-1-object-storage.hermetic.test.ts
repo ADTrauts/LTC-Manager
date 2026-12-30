@@ -136,7 +136,7 @@ test("Phase 4.1 — production cannot select local disk, and retries skip new wr
     "unavailable",
   );
   assert.equal(
-    selectEvidenceObjectBackend({ VERCEL_ENV: "preview", EVIDENCE_MEDIA_DEV_STORE: "filesystem" }),
+    selectEvidenceObjectBackend({ NODE_ENV: "development", VERCEL_ENV: "preview", EVIDENCE_MEDIA_DEV_STORE: "filesystem" }),
     "unavailable",
   );
   assert.equal(
@@ -149,12 +149,12 @@ test("Phase 4.1 — production cannot select local disk, and retries skip new wr
     "blob",
   );
   assert.equal(
-    selectEvidenceObjectBackend({ VERCEL_ENV: "production", VERCEL_OIDC_TOKEN: "oidc" }),
+    selectEvidenceObjectBackend({ NODE_ENV: "production", VERCEL_ENV: "production", VERCEL_OIDC_TOKEN: "oidc" }),
     "blob",
   );
 
   const submit = source("src/lib/canonical-logs/submit-canonical-log.ts");
-  const early = submit.indexOf("if (existing) return existing");
+  const early = submit.indexOf("if (existing) return verifiedRetry(existing, intent)");
   const write = submit.indexOf("await putEvidenceObjects");
   const unavailable = submit.indexOf("throw new Error(EVIDENCE_STORAGE_UNAVAILABLE)");
   const create = submit.indexOf("operationalEvidenceRecord.create");

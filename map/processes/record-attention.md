@@ -1,5 +1,5 @@
 ---
-status: verified
+status: stale
 verified_on: 2026-12-28
 revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
 ---
@@ -16,7 +16,7 @@ revision: 804f8d637eee2dcd9ef813f817f0e5514bbeb2e3
 
 ## Why is this flagged?
 
-A manager can ask from a visible saved exception on the full Records card. The [scoped Run read](../../src/lib/dashboard/facts.ts#L307-L318) requests the [original revision](../../src/lib/canonical-logs/load-run-requirements.ts#L269-L300) for eligible password sessions. [Match the exact key, day and saved destination](../../src/lib/dashboard/cards/load.ts#L281-L340). The [Dashboard button](../../src/components/dashboard/dashboard-screen.tsx#L191-L235) sends that revision to the [saved Record verifier](../objects/record-requirement.md#when-can-vssyl-explain-the-review-flag). That page [checks the operator period](../../src/lib/operational-evidence/log-book.ts#L136-L170) before returning details and [rechecks authority](../../src/lib/explanations/record-review.ts#L118-L146) for the explanation. Never derive a review decision from the card.
+A manager can ask from a visible saved exception on the full Records card. The [scoped Run read](../../src/lib/dashboard/facts.ts#L307-L318) requests the [original revision](../../src/lib/canonical-logs/load-run-requirements.ts#L268-L299) for eligible password sessions. [Match the exact key, day and saved destination](../../src/lib/dashboard/cards/load.ts#L281-L340). The [Dashboard button](../../src/components/dashboard/dashboard-screen.tsx#L191-L235) sends that revision to the [saved Record verifier](../objects/record-requirement.md#when-can-vssyl-explain-the-review-flag). That page [checks the operator period](../../src/lib/operational-evidence/log-book.ts#L148-L182) before returning details and [rechecks authority](../../src/lib/explanations/record-review.ts#L118-L146) for the explanation. Never derive a review decision from the card.
 
 “Completed” counts closed checks, including exceptions. It says nothing about punctuality. A [flagged row keeps its deadline for sorting](../../src/lib/dashboard/clock-attention.ts#L59-L63) without a late label. A successful empty read can be quiet.
 
@@ -36,4 +36,16 @@ A manager can ask from a visible saved exception on the full Records card. The [
 
 Add a focused assertion for any new wording. Existing behavior tests do not certify new copy.
 
-**Does not hit.** A local text edit leaves ranking, employee closure, [the next window](../../src/lib/canonical-logs/phase-1-cooler-e2e.hermetic.test.ts#L240-L263) and [historical matching by day and key](../../src/lib/audit/audit-records.ts#L334-L345) intact. If the request would change those, stop and trace the owning rule. Check [saved exception behavior](../../src/lib/timeline/records.hermetic.test.ts#L162-L201) and [historical expectations](../../src/lib/audit/audit-records.hermetic.test.ts#L186-L216).
+**Does not hit.** A local text edit leaves ranking, employee closure, [the next window](../../src/lib/canonical-logs/phase-1-cooler-e2e.hermetic.test.ts#L240-L263) and [historical matching by day and key](../../src/lib/audit/audit-records.ts#L351-L368) intact. If the request would change those, stop and trace the owning rule. Check [saved exception behavior](../../src/lib/timeline/records.hermetic.test.ts#L162-L201) and [historical expectations](../../src/lib/audit/audit-records.hermetic.test.ts#L186-L216).
+
+**Current list.** The [dated Run query](../../src/lib/canonical-logs/load-run-requirements.ts) and [flag verification](../../src/lib/explanations/record-flag.ts) apply the same inclusive end. The change grants no new review rights. See the [date checks](../../src/lib/canonical-logs/attachment-update-policy.hermetic.test.ts).
+
+Pending verification on the integrated Records revision. The last verified revision above predates the assignment lifecycle change.
+
+**Review and attention.** [Run grouping](../../src/lib/canonical-logs/run-presentation.ts) follows the projected review flag. A completed corrective action may still remain on [Dashboard watch](../../src/lib/dashboard/attention-mappers/records.ts). Check the [two-status fixture](../../src/lib/canonical-logs/phase-4b-run-ux.hermetic.test.ts).
+
+**Universal entry.** Use [draft inspection progress](../../src/lib/canonical-logs/inspection-score.ts) while entering answers. A blank required item is pending. A scored failure must follow the saved standard. Repeated measurements and decisions use [column rules](../../src/lib/canonical-logs/template-structure.ts) for required actions.
+
+**Records UI.** [Run filters](../../src/components/canonical-logs/run-log-requirement-list.tsx) narrow the visible requirements without changing their states. Review flagged answers and their actions at the recorded row in Reports.
+
+**Integration checks.** Verify a retry with the original timing context creates no new alert. A changed round with the same command ID must be rejected. The [database test](../../src/lib/canonical-logs/evidence-failed-attention.db.test.ts) exercises the outbox, rollback and recheck paths.

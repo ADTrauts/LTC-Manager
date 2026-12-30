@@ -27,7 +27,7 @@ import {
   type RunLogRequirementView,
   type UpcomingRunLogView,
 } from "./run-presentation";
-import { describeAttachmentStart } from "./effective-from";
+import { attachmentWhereOn, describeAttachmentStart, isUpcomingAttachment } from "./effective-from";
 
 type Db = PrismaClient;
 
@@ -102,9 +102,7 @@ export async function loadFacilityRunLogRequirements(
     where: {
       facilityId: input.facilityId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
-      status: { not: "RETIRED" },
-      effectiveFrom: { lte: todayDate },
-      OR: [{ effectiveTo: null }, { effectiveTo: { gte: todayDate } }],
+      ...attachmentWhereOn(todayDate),
       ...spaceTargetWhere(input.spaceIdFilter),
     },
     include: {
@@ -221,7 +219,8 @@ export async function loadFacilityRunLogRequirements(
         })
       )?.title ?? "Target";
 
-    if (attachment.timingMode === "AD_HOC") {
+    if ((attachment.timingMode === "AD_HOC" || attachment.allowAdHoc) &&
+        attachment.catalogDefinition.status === "PUBLISHED") {
       const catalogName = attachment.catalogDefinition.name;
       adHocAttachments.push({
         attachmentId: attachment.id,
@@ -231,8 +230,8 @@ export async function loadFacilityRunLogRequirements(
         targetLabel,
         startHref: `/staffing/logs/adhoc/${attachment.id}`,
       });
-      continue;
     }
+    if (attachment.timingMode === "AD_HOC") continue;
 
     const resolved = resolveLogRequirementsForAttachment({
       attachment: {
@@ -304,7 +303,7 @@ export async function loadFacilityRunLogRequirements(
     where: {
       facilityId: input.facilityId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
-      status: { not: "RETIRED" },
+      status: "ACTIVE",
       effectiveFrom: { gt: todayDate },
       ...spaceTargetWhere(input.spaceIdFilter),
     },
@@ -313,6 +312,8 @@ export async function loadFacilityRunLogRequirements(
     select: {
       localDisplayLabel: true,
       effectiveFrom: true,
+      effectiveTo: true,
+      status: true,
       targetKind: true,
       assetId: true,
       spaceId: true,
@@ -324,6 +325,7 @@ export async function loadFacilityRunLogRequirements(
 
   const upcoming: UpcomingRunLogView[] = [];
   for (const row of upcomingRows) {
+    if (!isUpcomingAttachment(row, operationalDateKey)) continue;
     const fromKey = toServiceDateKey(row.effectiveFrom);
     const start = describeAttachmentStart({ effectiveFromKey: fromKey, todayKey: operationalDateKey });
     const targetLabel =
@@ -364,8 +366,7 @@ export async function loadFacilityRunLogRequirements(
       where: {
         facilityId: input.facilityId,
         departmentId: otherIds ? { in: otherIds } : { not: input.departmentId },
-        status: { not: "RETIRED" },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: todayDate } }],
+        OR: [attachmentWhereOn(todayDate), { status: "ACTIVE", effectiveFrom: { gt: todayDate } }],
       },
       distinct: ["departmentId"],
       select: { departmentId: true, department: { select: { name: true } } },

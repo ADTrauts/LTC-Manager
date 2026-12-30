@@ -392,6 +392,8 @@ export type ReviewAttachmentSegmentFact = LogAttachmentForResolve & {
 };
 
 export type ReviewWaiverFact = {
+  departmentId?: string;
+  logAttachmentId?: string | null;
   requirementKey: string;
   operationalDateKey: string;
   reason: string;
