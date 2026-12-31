@@ -6,6 +6,7 @@ import type { PmRunBoardCounts } from "@/lib/preventive-maintenance/run-board";
 import type { GmCycleSummary } from "@/lib/operational-cycles/load-gm-cycle-summary";
 import type { RunDepartmentOperationPresentation } from "@/lib/operational-cycles/present-run-operation";
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
+import { staffingCautionForRooms } from "@/lib/runtime-location-state/staffing-status";
 import type { SupervisorDailyCoverageProjection } from "@/lib/scheduling/supervisor-daily-coverage";
 import type { CallDownData } from "@/lib/scheduling/call-down";
 import type { HandoffData } from "@/lib/staffing/handoffs/handoffs";
@@ -28,7 +29,7 @@ import type {
   DashboardSummaryModel,
 } from "./types";
 
-const QUIET = "Nothing needs anyone right now.";
+const QUIET = "No alerts reported.";
 
 export function ready(metrics: DashboardMetric[], lines: DashboardCardLine[] = [], attention: DashboardAttentionItem[] = []): CardResult<DashboardReadyModel> {
   return { state: "ready", model: { metrics, lines }, attention };
@@ -82,9 +83,12 @@ export function presentCoverage(input: {
   if (input.places && input.places.size === 0) {
     return quiet("No rooms are in this view.");
   }
-  const states = input.places
-    ? input.states.filter((state) => input.places!.has(state.identity.location.spaceId))
-    : input.states;
+  const states = input.states.filter(({ identity: { location } }) =>
+    input.departmentIds.includes(location.departmentId) && (!input.places || input.places.has(location.spaceId)),
+  );
+  const caution = states.length === 0 ? "Staffing unavailable" : staffingCautionForRooms(states);
+  const applicable = states.some((state) => state.coverage.availability === "evaluated"
+    && state.answers.responsible.need.some((row) => row.state !== "NOT_APPLICABLE"));
   const callOffs = input.places
     ? input.callOffs.map((row) => callOffsForPlaces(row, states, input.places ?? null))
     : input.callOffs;
@@ -113,7 +117,13 @@ export function presentCoverage(input: {
   ) {
     return { state: "unavailable", reason: "error" };
   }
-  const callOffCountKnown = !input.callOffsUnavailable || verifiedCallOffItems > 0;
+  const gapMetric = caution && gaps.length === 0
+    ? metric("Coverage", caution, "attention")
+    : !applicable
+      ? metric("Coverage", "No current need", "ok")
+      : metric("Coverage gaps", gaps.length, tone(gaps.length, 0));
+  const callOffCountKnown = (!input.callOffsUnavailable || verifiedCallOffItems > 0)
+    && ((!caution && applicable) || gapCallOffs.length > 0);
   const callOffMetric = metric(
     "Call-offs not covered",
     callOffCountKnown ? gapCallOffs.length : "Unavailable",
@@ -121,27 +131,29 @@ export function presentCoverage(input: {
   );
   if (input.mode === "summary") {
     return summary([
-      metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
+      gapMetric,
+      ...(caution && gaps.length > 0 ? [metric("Coverage", caution, "attention")] : []),
       callOffMetric,
       ...(sourceFailed ? [metric("Coverage results", "Incomplete", "attention")] : []),
     ]);
   }
   if (
     !sourceFailed &&
+    !caution &&
     gaps.length === 0 &&
     gapCallOffs.length === 0 &&
     floorsUncovered === 0 &&
     needingPlace === 0
   ) {
-    return quiet("Coverage is in place.");
+    return quiet(applicable ? "Coverage is in place." : "No current staffing need.");
   }
   const lines = [
     ...gaps.map((item) => line({ id: item.id, title: item.title, detail: item.detail, tone: "late", href: item.href })),
     ...(input.callOffsUnavailable
       ? [line({ id: "call-offs-incomplete", title: "Some call-off results are incomplete", tone: "attention" })]
       : []),
-    ...(input.coverageUnavailable
-      ? [line({ id: "coverage-incomplete", title: "Some coverage results are incomplete", tone: "attention" })]
+    ...(input.coverageUnavailable || (caution && gaps.length > 0)
+      ? [line({ id: "coverage-incomplete", title: caution ?? "Some coverage results are incomplete", tone: "attention" })]
       : []),
     ...gapCallOffs.map((item) =>
       line({
@@ -170,7 +182,7 @@ export function presentCoverage(input: {
   ];
   return ready(
     [
-      metric("Coverage gaps", gaps.length, tone(gaps.length, 0)),
+      gapMetric,
       callOffMetric,
       ...(floorsUncovered > 0 ? [metric("Floors uncovered", floorsUncovered, "late")] : []),
       ...(needingPlace > 0 ? [metric("People needing a place", needingPlace, "attention")] : []),
@@ -235,26 +247,45 @@ export function presentCallOffs(input: {
   );
 }
 
+function trackedWork(presentation: RunDepartmentOperationPresentation) {
+  const tracked = presentation.keyTimeSummaries.filter((row) => row.occurrenceTracking !== "NONE" && row.total > 0);
+  const remaining = tracked.filter((row) => row.completed < row.total);
+  const status = presentation.configuration === "not_configured"
+    ? "No service plan"
+    : presentation.configuration === "missing_participation"
+      ? "Service locations unconfirmed"
+      : remaining.length > 0
+        ? "Key Points pending"
+        : tracked.length > 0 ? "Tracked Key Points complete" : "No Key Points due";
+  return { remaining, status };
+}
+
 export function presentShiftNow(input: {
   presentation: RunDepartmentOperationPresentation | null;
   states: readonly RuntimeLocationState[];
+  staffingUnavailable?: boolean;
   mode: "full" | "summary";
 }): CardResult<DashboardReadyModel> | CardResult<DashboardSummaryModel> {
-  const pace = presentDashboardWorkspace(input.states).pace;
-  const late = pace.at_risk > 0 || (input.presentation?.overdueIncompleteCount ?? 0) > 0;
-  const rhythm = late ? "Late" : "On track";
-  if (input.mode === "summary") {
-    return summary([metric("Operating Rhythm", rhythm, late ? "late" : "ok")]);
-  }
-  const current = input.presentation?.currentOperations[0] ?? null;
-  if (!current && !input.presentation?.nextOperation) return quiet("Nothing is in service right now.");
-  const phase = current?.phaseLabel ?? current?.windowLabel;
-  const where = [current?.cycleLabel, phase].filter(Boolean).join(" · ") || input.presentation?.nextOperation?.label || "In service";
-  const nextKey = input.presentation?.keyTimeSummaries.find(
-    (row) => row.completed < row.total && row.occurrenceTracking !== "NONE",
-  );
+  const { presentation } = input;
+  if (!presentation) return { state: "unavailable", reason: "error" };
+  const { remaining, status } = trackedWork(presentation);
+  const late = presentDashboardWorkspace(input.states).pace.at_risk > 0 || presentation.overdueIncompleteCount > 0;
+  const caution = input.staffingUnavailable ? "Staffing unavailable" : staffingCautionForRooms(input.states);
+  const current = presentation.currentOperations[0];
+  const next = presentation.nextOperation;
+  const where = (current
+    ? [current.cycleLabel, current.phaseLabel, current.windowLabel]
+    : [next?.label, next?.windowLabel]).filter(Boolean).join(" · ");
+  const rhythm = late ? "Late" : status;
+  const metrics = [
+    metric("Operating Rhythm", rhythm, late ? "late" : presentation.configuration === "configured" ? "ok" : "attention"),
+    ...(caution ? [metric("Coverage", caution, "attention")] : []),
+  ];
+  if (input.mode === "summary") return summary(metrics);
+  if (!where && !late && !caution && !remaining.length) return quiet(`${status}.`);
+  const nextKey = remaining[0];
   return ready(
-    [metric("Now", where, late ? "late" : "ok"), metric("Operating Rhythm", rhythm, late ? "late" : "ok")],
+    [...(where ? [metric(current ? "Now" : "Next", where, late ? "late" : "ok")] : []), ...metrics],
     nextKey
       ? [line({ id: "next-key", title: nextKey.label, detail: nextKey.dueLabel, tone: nextKey.overdue > 0 ? "late" : "ok" })]
       : [],
@@ -266,22 +297,20 @@ export function presentTimeline(input: {
   summary: GmCycleSummary | null;
   mode: "full" | "summary";
 }): CardResult<DashboardReadyModel> | CardResult<DashboardSummaryModel> {
-  const lateCount = (input.summary?.readiness.late ?? 0) + (input.presentation?.keyTimeSummaries.reduce((sum, row) => sum + row.overdue, 0) ?? 0);
-  const remaining = input.presentation?.keyTimeSummaries.filter((row) => row.completed < row.total) ?? [];
-  const scope = presentTimelineScope({
-    availability: input.presentation ? "evaluated" : "unavailable",
-    entries: remaining,
-  });
+  if (!input.presentation) return { state: "unavailable", reason: "error" };
+  const lateCount = (input.summary?.readiness.late ?? 0) + input.presentation.keyTimeSummaries.reduce((sum, row) => sum + row.overdue, 0);
+  const { remaining, status } = trackedWork(input.presentation);
+  const scope = presentTimelineScope({ availability: "evaluated", entries: remaining });
   const late = lateCount > 0;
+  const unconfirmed = (input.summary?.readiness.notConfirmed ?? 0) > 0;
   if (input.mode === "summary") {
-    return summary([metric("Operating Rhythm", late ? "Late" : "On track", late ? "late" : "ok")]);
+    return summary([metric(
+      "Operating Rhythm",
+      late ? "Late" : unconfirmed ? "Readiness unconfirmed" : status,
+      late ? "late" : unconfirmed || input.presentation.configuration !== "configured" ? "attention" : "ok",
+    )]);
   }
-  if (scope.availability !== "evaluated") {
-    return quiet("Today's rhythm is unavailable.");
-  }
-  if (scope.isEmpty && !late && (input.summary?.readiness.notConfirmed ?? 0) === 0) {
-    return quiet("Nothing is left on today's rhythm.");
-  }
+  if (scope.isEmpty && !late) return quiet(unconfirmed ? "Readiness unconfirmed." : `${status}.`);
   return ready(
     [
       metric("Late", lateCount, tone(lateCount, 0)),
@@ -430,12 +459,13 @@ export function presentTriage(requests: readonly PlantTriageRequestFact[] | null
   );
 }
 
-export function presentAttention(items: readonly DashboardAttentionItem[]): CardResult<DashboardReadyModel> {
-  if (items.length === 0) return quiet();
+export function presentAttention(items: readonly DashboardAttentionItem[], caution?: string | null): CardResult<DashboardReadyModel> {
+  if (items.length === 0 && !caution) return quiet();
+  const warnings = caution ? [line({ id: "coverage-incomplete", title: caution, tone: "attention" })] : [];
   const late = items.filter((item) => item.severity === "act_now").length;
   return ready(
-    [metric("Needs someone", items.length, tone(late, items.length))],
-    items.map((item) =>
+    items.length ? [metric("Needs someone", items.length, tone(late, items.length))] : [],
+    [...warnings, ...items.map((item) =>
       line({
         id: item.id,
         title: item.title,
@@ -443,21 +473,23 @@ export function presentAttention(items: readonly DashboardAttentionItem[]): Card
         tone: item.severity === "act_now" ? "late" : item.severity === "due_soon" ? "attention" : "ok",
         href: item.href,
       }),
-    ),
+    )],
     [...items],
   );
 }
 
 export function presentRounds(locations: readonly OperatingLocationStatus[]): CardResult<DashboardReadyModel> {
   const walking = locations.filter((location) => location.derivedStatus !== "on_track");
-  if (walking.length === 0) return quiet("Every location on the walk is on track.");
+  if (walking.length === 0) return quiet("No rounds due.");
   return ready(
     [metric("To walk", walking.length, tone(locations.filter((row) => row.derivedStatus === "needs_attention").length, walking.length))],
     walking.map((location) =>
       line({
         id: location.location.id,
         title: location.displayName,
-        detail: location.issueSummary ?? location.currentOperation.label,
+        detail: location.derivedStatus === "unverified"
+          ? location.staffing.label
+          : location.issueSummary ?? location.currentOperation.label,
         tone: location.derivedStatus === "needs_attention" ? "late" : "attention",
         href: location.href,
       }),
@@ -524,13 +556,14 @@ export type GlanceRow = {
   openWorkOrders: number;
   openRequests: number;
   workOrdersUnavailable?: boolean;
+  staffingCaution?: string | null;
 };
 
 export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardReadyModel> {
   if (rows.length === 0) return quiet("No Departments are on this Dashboard.");
   const needing = rows.filter(
     (row) =>
-      row.workOrdersUnavailable ||
+      row.workOrdersUnavailable || row.staffingCaution ||
       row.attention + row.coverageGaps + row.overdueRecords + row.openWorkOrders + row.openRequests > 0,
   );
   return ready(
@@ -546,6 +579,7 @@ export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardR
       const counts = [
         row.attention > 0 ? plural(row.attention, "place needs attention", "places need attention") : null,
         row.coverageGaps > 0 ? plural(row.coverageGaps, "coverage gap") : null,
+        row.staffingCaution,
         row.overdueRecords > 0 ? plural(row.overdueRecords, "overdue Record") : null,
         row.openWorkOrders > 0 ? plural(row.openWorkOrders, "open repair") : null,
         row.workOrdersUnavailable ? "Work order results are incomplete" : null,
@@ -556,7 +590,7 @@ export function presentGlance(rows: readonly GlanceRow[]): CardResult<DashboardR
         id: row.departmentId,
         title: row.name,
         detail: counts.length > 0 ? `${operator} · ${counts.join(" · ")}` : operator,
-        tone: row.workOrdersUnavailable ? "attention" : tone(hot, 0),
+        tone: tone(hot, row.workOrdersUnavailable || row.staffingCaution ? 1 : 0),
         href: countsOnly ? null : `/dashboard?scope=department:${row.departmentId}`,
       });
     }),

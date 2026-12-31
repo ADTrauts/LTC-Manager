@@ -4,7 +4,7 @@
 
 import type { FacilitySession } from "@/lib/auth";
 import { collectActionableLandingSpaces, loadLocationsView } from "@/lib/locations";
-import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
+import { loadDisplayLocationStates as loadRuntimeLocationStates } from "@/lib/runtime-location-state";
 
 import { presentDashboardWorkspace } from "./from-runtime-state";
 import type { DashboardWorkspaceViewModel } from "./types";

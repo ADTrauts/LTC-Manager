@@ -186,9 +186,9 @@ function presentCoverage(
   coverage: RuntimeCoverageState,
   viewer: SpaceWorkspaceViewer,
 ): SpaceWorkspaceViewModel["coverage"] {
-  if (coverage.availability === "feature_disabled") {
+  if (coverage.availability === "feature_disabled" || coverage.availability === "unavailable") {
     return {
-      availability: "feature_disabled",
+      availability: coverage.availability,
       unavailable: true,
       noExpectation: false,
       slots: [],

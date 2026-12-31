@@ -22,7 +22,7 @@ import { listPlantTriageQueue } from "@/lib/operational-requests/request-service
 import { TRIAGE_ELIGIBLE_STATUSES } from "@/lib/operational-requests/types";
 import { loadPmRunBoard } from "@/lib/preventive-maintenance/run-load";
 import { prisma } from "@/lib/prisma";
-import { loadRuntimeLocationStates, type RuntimeLocationState } from "@/lib/runtime-location-state";
+import { loadDisplayLocationStates as loadRuntimeLocationStates, type RuntimeLocationState } from "@/lib/runtime-location-state";
 import { loadSupervisorDailyCoverage } from "@/lib/scheduling/load-supervisor-daily-coverage";
 import type { SupervisorDailyCoverageProjection } from "@/lib/scheduling/supervisor-daily-coverage";
 import type { CallDownData } from "@/lib/scheduling/call-down";

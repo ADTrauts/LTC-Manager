@@ -167,7 +167,7 @@ export const CLOCK_PAIR_CSS = `
 [data-testid="dashboard-clock-pair"] .ritem>span{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
 [data-testid="dashboard-clock-pair"] .ritem strong{font-weight:640;color:#25364c}
 [data-testid="dashboard-clock-pair"] .ritem b{color:#14604a;background:#e0f5ed;border-radius:5px;padding:2px 7px;font-weight:640}
-[data-testid="dashboard-clock-pair"] .ritem b[data-tone=late]{color:#9b4300;background:#fff0df}
+[data-testid="dashboard-clock-pair"] .ritem b:is([data-tone=late],[data-tone=attention]){color:#9b4300;background:#fff0df}
 @media(max-width:1270px){
   [data-testid="dashboard-clock-pair"]{gap:13px}
   [data-testid="dashboard-clock-pair"] .dashCard{padding-inline:15px}

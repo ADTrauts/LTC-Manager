@@ -33,7 +33,7 @@ export function presentPeopleAlerts(alerts: readonly PeopleAlert[]): CardResult<
 export function presentTeamsAtAGlance(rows: readonly TeamGlanceRow[]): CardResult<DashboardReadyModel> {
   if (rows.length === 0) return quiet("No teams yet.");
   const needing = rows.filter((row) => row.attention > 0);
-  if (needing.length === 0) return quiet("Every team is on track.");
+  if (needing.length === 0) return quiet("No team alerts reported.");
   return ready(
     [{ label: "Teams needing help", value: needing.length, tone: "late" }],
     needing.slice(0, LINE_LIMIT).map((row) => ({

@@ -45,6 +45,7 @@ import type {
 
 export type PrefetchedRuntimeLocationInputs = RuntimeLocationComposeInput & {
   stats: RuntimeLocationPrefetchStats;
+  staffingReadFailed?: boolean;
 };
 
 function emptyStats(): RuntimeLocationPrefetchStats {
@@ -102,8 +103,23 @@ function toCoverageTemplates(
   }));
 }
 
+/** Only a display read may discard a failed staffing batch. Never mix partial
+ * assignments and call-offs into an evaluated result. */
+export async function readStaffingBatch<T>(
+  batch: Promise<T>,
+  policy: "required" | "display",
+): Promise<T | null> {
+  try {
+    return await batch;
+  } catch (error) {
+    if (policy === "required") throw error;
+    return null;
+  }
+}
+
 export async function prefetchRuntimeLocationInputs(
   input: LoadRuntimeLocationStatesInput,
+  staffingPolicy: "required" | "display" = "required",
 ): Promise<PrefetchedRuntimeLocationInputs> {
   const stats = emptyStats();
   const now = input.now ?? new Date();
@@ -235,8 +251,8 @@ export async function prefetchRuntimeLocationInputs(
 
   stats.coveragePrefetchSets += 1;
   const callOffDates = coverageCallOffQueryDates(operationalDateKey);
-  const [templateRows, planRows, assignmentRows, callOffRows] = oaEnabled
-    ? await Promise.all([
+  const staffing = oaEnabled
+    ? await readStaffingBatch(Promise.all([
         prisma.operationalAssignmentTemplate.findMany({
           where: {
             facilityId: input.facilityId,
@@ -300,8 +316,9 @@ export async function prefetchRuntimeLocationInputs(
             plannedEnd: true,
           },
         }),
-      ])
-    : [[], [], [], []];
+      ]), staffingPolicy)
+    : null;
+  const [templateRows, planRows, assignmentRows, callOffRows] = staffing ?? [[], [], [], []];
 
   const coverageTemplatesByDepartmentId = new Map<string, CoverageTemplateVersionRow[]>();
   const coveragePlanByDepartmentId = new Map<string, string | null>();
@@ -313,7 +330,7 @@ export async function prefetchRuntimeLocationInputs(
     assignmentsByDepartmentId.set(departmentId, []);
     excludedAssignmentsByDepartmentId.set(departmentId, []);
   }
-  if (oaEnabled) {
+  if (staffing) {
     const facilityTimeZone = resolveFacilityTimezone(timezone);
     const callOffsByDepartment = new Map<string, CalledOffShift[]>();
     for (const row of callOffRows) {
@@ -464,7 +481,6 @@ export async function prefetchRuntimeLocationInputs(
     issuesBySpaceId.set(spaceId, list);
   }
 
-  const unitIds = uniqueIds(spaceRows.map((space) => space.unitId));
   const legacyMealStillOwns = [...runModelsByDepartmentId.entries()].some(
     ([departmentId, model]) =>
       departmentKeyById.get(departmentId) === "DIETARY" &&
@@ -619,6 +635,11 @@ export async function prefetchRuntimeLocationInputs(
   }
 
   const programsBySpaceId = await loadLocationProgramsForRuntimeSpaces({
+    // Use the same snapshot, including the empty maps on a staffing outage.
+    // A second template query here could otherwise take down the whole board.
+    coverageTemplatesByDepartmentId: staffingPolicy === "display" && oaEnabled
+      ? coverageTemplatesByDepartmentId
+      : undefined,
     facilityId: input.facilityId,
     operationalDateKey,
     runModelsByDepartmentId,
@@ -641,7 +662,8 @@ export async function prefetchRuntimeLocationInputs(
     operationalDateKey,
     timezone,
     nowLocalHhMm,
-    operationalAssignmentsEnabled: oaEnabled,
+    operationalAssignmentsEnabled: staffing !== null,
+    staffingReadFailed: oaEnabled && staffing === null,
     spaces: spaceRows,
     spaceRefs,
     runModelsByDepartmentId,

@@ -16,7 +16,7 @@ import type {
   ProjectionRuntimeMemo,
   ProjectionRuntimeResult,
 } from "@/lib/projection";
-import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
+import { loadDisplayLocationStates as loadRuntimeLocationStates } from "@/lib/runtime-location-state";
 import {
   narrowTeamScopeToCollectedRooms,
   resolveViewerTeamScopes,

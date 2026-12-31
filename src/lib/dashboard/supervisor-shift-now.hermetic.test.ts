@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadAttention, loadShiftNow } from "./cards/load";
+import { loadAttention, loadCallOffs, loadShiftNow } from "./cards/load";
 import type { DashboardFactPack } from "./facts";
 import type { DashboardViewer } from "./viewer/types";
 
@@ -141,4 +141,72 @@ test("Department attention keeps the owner menu title", async () => {
   });
   assert.equal(result.state, "ready");
   if (result.state === "ready") assert.equal(result.attention[0]?.title, "House menu");
+});
+
+test("Shift now keeps service hours and late work if staffing cannot load", async () => {
+  const result = await loadShiftNow({
+    viewer: viewer({ kind: "DEPARTMENT", departmentId: "dietary" }),
+    facts: {
+      runPresentation: async () => ({
+        configuration: "configured",
+        currentOperations: [{ cycleLabel: "Lunch", phaseLabel: "Service", windowLabel: "11 AM–2 PM" }],
+        nextOperation: null,
+        keyTimeSummaries: [],
+        overdueIncompleteCount: 1,
+      }),
+      runtimeLocations: async () => { throw new Error("unavailable"); },
+    } as unknown as DashboardFactPack,
+    size: "L",
+  });
+  assert.equal(result.state, "ready");
+  assert.ok(result.model.metrics.some((row) => row.value === "Lunch · Service · 11 AM–2 PM"));
+  assert.ok(result.model.metrics.some((row) => row.value === "Late" && row.tone === "late"));
+  assert.ok(result.model.metrics.some((row) => row.value === "Staffing unavailable" && row.tone === "attention"));
+});
+
+test("unverified staffing is a warning, never a fabricated attention item or an all-clear", async () => {
+  const result = await loadAttention({
+    viewer: viewer({ kind: "DEPARTMENT", departmentId: "dietary" }),
+    facts: attentionFacts({
+      runtimeLocations: async () => [{
+        identity: { location: { departmentId: "dietary", spaceId: "a" } },
+        coverage: { availability: "no_published_expectations", planLifecycle: null, slots: [] },
+        answers: { pace: "idle" },
+        evidence: { items: [] },
+      }] as unknown as Awaited<ReturnType<DashboardFactPack["runtimeLocations"]>>,
+      menus: async () => ({ menus: [], unavailable: null }),
+    }),
+    size: "M",
+  });
+  assert.equal(result.state, "ready");
+  assert.equal(result.attention.length, 0);
+  assert.deepEqual(result.model.metrics, []);
+  assert.ok(result.model.lines.some((row) => row.id === "coverage-incomplete" && row.title === "No staffing plan"));
+});
+
+test("a Team cannot infer no call-offs when its room's staffing is unavailable", async () => {
+  const room = (spaceId: string, unavailable: boolean) => ({
+    identity: { location: { departmentId: "dietary", spaceId } },
+    coverage: {
+      availability: unavailable ? "unavailable" : "evaluated",
+      planLifecycle: unavailable ? null : "RUNTIME_VISIBLE",
+      slots: [],
+    },
+  });
+  for (const missing of [true, false]) {
+    const result = await loadCallOffs({
+      viewer: viewer({ kind: "TEAM", departmentId: "dietary", teamIds: ["t1"], roomIds: ["a"] }),
+      facts: {
+        ...attentionFacts(),
+        runtimeLocations: async () => [room("a", missing), room("b", !missing)],
+        callOffs: async () => ({
+          items: [{ id: "private-shift", employeeName: "Other room" }],
+          summary: { total: 1, open: 1, covered: 0 }, dateIso: DAY,
+        }),
+      } as unknown as DashboardFactPack,
+      size: "M",
+    });
+    assert.equal(result.state, missing ? "unavailable" : "quiet");
+    assert.doesNotMatch(JSON.stringify(result), /private-shift|Other room/);
+  }
 });

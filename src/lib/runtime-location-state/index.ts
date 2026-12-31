@@ -77,6 +77,7 @@ export {
   summarizeRuntimeEvidence,
 } from "./evidence";
 export {
+  loadDisplayLocationStates,
   loadRuntimeLocationState,
   loadRuntimeLocationStates,
   type LoadedRuntimeLocationStates,

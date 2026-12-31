@@ -4,6 +4,7 @@
  */
 
 import type { ExceptionFirstLocationCardView } from "@/lib/locations/exception-first";
+import type { RuntimeCoverageAvailability } from "@/lib/runtime-location-state/types";
 import type { CanonicalCoverageState } from "@/lib/scheduling/coverage-expectations";
 import type { AssetOperationalImpact } from "@prisma/client";
 import type { AssetOperationalStatus } from "@/lib/asset-operations/types";
@@ -150,7 +151,7 @@ export type SpaceWorkspaceViewModel = {
   next: { label: string; timeLabel: string } | null;
   recentChanges: SpaceWorkspaceChangeView[];
   coverage: {
-    availability: "evaluated" | "feature_disabled" | "no_published_expectations" | "not_applicable";
+    availability: RuntimeCoverageAvailability;
     unavailable: boolean;
     noExpectation: boolean;
     slots: SpaceWorkspaceCoverageSlotView[];

@@ -51,17 +51,21 @@ function cardMessage(result: CardResult<DashboardReadyModel>): string | null {
   if (result.state === "unavailable") return "This card could not be loaded.";
   const metrics = result.model.metrics.map((metric) => `${metric.label}: ${metric.value}`);
   const lines = result.model.lines.map((line) => [line.title, line.detail].filter(Boolean).join(" · "));
-  return [...metrics, ...lines].join(" · ") || "Nothing is left on today's rhythm.";
+  return [...metrics, ...lines].join(" · ") || "No Key Points to display.";
 }
 
 function shiftStatusFrom(result: CardResult<DashboardReadyModel>): ClockShiftStatus | null {
+  if (result.state === "quiet") {
+    return { pace: result.message, paceTone: "ok", firstOpen: null, planned: null };
+  }
   if (result.state !== "ready") return null;
   const pace = result.model.metrics.find((metric) => metric.label === "Operating Rhythm");
   const first = result.model.lines.find((line) => line.id === "next-key") ?? result.model.lines[0];
   if (!pace) return null;
   return {
     pace: String(pace.value),
-    paceTone: pace.tone === "late" ? "late" : "ok",
+    paceTone: pace.tone,
+    staffingCaution: result.model.metrics.find((metric) => metric.label === "Coverage")?.value.toString(),
     firstOpen: first?.title ?? null,
     planned: first?.detail ?? null,
   };
@@ -163,7 +167,7 @@ export async function DashboardClockShiftNow({
     departmentId &&
     result.state !== "unavailable" &&
     result.state !== "not_configured" &&
-    result.state !== "quiet"
+    (result.state !== "quiet" || !result.restricted)
   ) {
     try {
       ({ clock, detail } = await loadClockModels(viewer, facts, departmentId));
@@ -172,26 +176,12 @@ export async function DashboardClockShiftNow({
       detail = null;
     }
   }
-  const failed =
-    !emptyTeam &&
-    result.state !== "unavailable" &&
-    result.state !== "not_configured" &&
-    result.state !== "quiet" &&
-    !clock;
   return (
     <ClockTimelineCard
       clock={clock}
       detail={detail}
-      state={clock ? "ready" : emptyTeam || result.state === "quiet" ? "quiet" : failed ? "unavailable" : result.state}
-      message={
-        emptyTeam
-          ? "This team has no assigned rooms."
-          : result.state === "quiet"
-            ? cardMessage(result)
-            : failed
-              ? "This card could not be loaded."
-              : cardMessage(result)
-      }
+      state={clock ? "ready" : result.state}
+      message={cardMessage(result)}
       size={size}
       rows={String(rows)}
       storageKey={storageKey}
