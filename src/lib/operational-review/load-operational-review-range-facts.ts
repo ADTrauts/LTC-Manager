@@ -4,6 +4,8 @@
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import type { AppRole } from "@/lib/access";
+import { loadRecordHistoryScope } from "@/lib/audit/record-history-scope";
 
 import { selectAuthoritativeLegacyMilestones } from "@/lib/dietary/meal-timing";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
@@ -63,6 +65,7 @@ export async function loadOperationalReviewRangeFacts(input: {
   omitFacilityWideFacts?: boolean;
   /** A complete department audit supplies the Records domain for this request. */
   recordsProvided?: boolean;
+  viewerRole?: AppRole;
 }): Promise<{
   todayKey: string;
   timezone: string;
@@ -132,6 +135,10 @@ export async function loadOperationalReviewRangeFacts(input: {
   }
 
   const departmentIds = departments.map((row) => row.id);
+  const history = input.recordsProvided ? null : await loadRecordHistoryScope(input.client, {
+    facilityId: input.facilityId, departmentIds, todayKey, dates: input.keys,
+    viewerRole: input.omitFacilityWideFacts ? undefined : input.viewerRole,
+  });
   const visibleSpaceIds = new Set(spaces.map((row) => row.id));
   // Failure of any required source invalidates the timing batch. Never infer
   // missed service from the other two reads. Preserve unrelated report domains.
@@ -184,6 +191,7 @@ export async function loadOperationalReviewRangeFacts(input: {
       }),
       input.recordsProvided ? { rows: [], unavailable: false } : readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
         where: {
+          ...history?.evidenceWhere,
           facilityId: input.facilityId,
           operationalDate: { gte: startDate, lt: endExclusive },
           ...(input.departmentId ? { departmentId: input.departmentId } : {}),
@@ -460,14 +468,17 @@ export async function loadOperationalReviewRangeFacts(input: {
   const evidenceByDate = groupByDateKey(mapReviewEvidenceRecords(evidenceRead.rows), (row) => row.operationalDateKey);
   const waiverRows = input.recordsProvided ? [] : await input.client.operationalRecordWaiver.findMany({
     where: {
+      ...history?.waiverWhere,
       facilityId: input.facilityId,
       operationalDate: { gte: startDate, lt: endExclusive },
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     },
-    select: { requirementKey: true, operationalDate: true, reason: true },
+    select: { departmentId: true, logAttachmentId: true, requirementKey: true, operationalDate: true, reason: true },
   });
   const waiversByDate = groupByDateKey(
     waiverRows.map((row) => ({
+      departmentId: row.departmentId,
+      logAttachmentId: row.logAttachmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       reason: row.reason,
@@ -559,7 +570,7 @@ export async function loadOperationalReviewRangeFacts(input: {
       spaces: spaceFacts,
       childlessUnits,
       units: reviewUnits,
-      attachmentSegments,
+      attachmentSegments: history ? attachmentSegments.filter((row) => history.includes(row.departmentId, serviceDate)) : attachmentSegments,
       evidenceRecords: evidenceByDate.get(serviceDate) ?? [],
       recordsSourceUnavailable: evidenceRead.unavailable,
       waivers: waiversByDate.get(serviceDate) ?? [],

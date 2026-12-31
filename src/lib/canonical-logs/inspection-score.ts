@@ -24,6 +24,8 @@ export type InspectionScoreField = {
   fieldKey: string;
   label: string;
   fieldType: string;
+  isRequired?: boolean;
+  allowedSelections?: readonly string[];
   displaySequence?: number;
   sectionKey?: string | null;
   scoreWeight?: number | null;
@@ -166,6 +168,72 @@ function displayAnswer(field: InspectionScoreField, value: EvidenceFieldValueInp
     return `${value.valueNumber}${unit}`;
   }
   return answerText(value) || "—";
+}
+
+export type InspectionPreview = InspectionScore & {
+  previewState: "INCOMPLETE" | "NOT_APPLICABLE" | "UNSCORED" | "SCORED";
+  pendingFieldKeys: string[];
+};
+
+function hasDraftAnswer(field: InspectionScoreField, value?: EvidenceFieldValueInput): boolean {
+  const text = answerText(value);
+  switch (field.fieldType) {
+    case "NUMBER":
+    case "TEMPERATURE":
+      return Number.isFinite(value?.valueNumber);
+    case "COMPLIANCE":
+      return isComplianceResponse(text);
+    case "YES_NO":
+      return typeof value?.valueBoolean === "boolean";
+    case "ATTESTATION":
+      return value?.valueBoolean === true;
+    case "PASS_NEEDS_ATTENTION":
+      return text === "PASS" || text === "NEEDS_ATTENTION";
+    case "MULTI_SELECT":
+      return Boolean(value?.valueSelections?.length && value.valueSelections.every(
+        (choice) => choice.trim() && (!field.allowedSelections || field.allowedSelections.includes(choice)),
+      ));
+    case "SINGLE_SELECT":
+      return Boolean(text && (!field.allowedSelections || field.allowedSelections.includes(text)));
+    default:
+      return Boolean(text);
+  }
+}
+
+/**
+ * Run only. Final scoring and snapshot replay keep their published contract.
+ * Drafts show actual findings as answers arrive. Missing answers carry no
+ * points, failure or critical flag, and cannot yield a premature pass.
+ */
+export function evaluateInspectionPreview(
+  input: InspectionScoreInput & { requiredFieldKeys?: readonly string[] },
+): InspectionPreview | null {
+  if (input.purposeType !== "INSPECTION") return null;
+  const visible = new Set(input.visibleFieldKeys);
+  const required = input.requiredFieldKeys ? new Set(input.requiredFieldKeys) : null;
+  const answers = new Map(input.values.map((v) => [v.fieldKey, v]));
+  const pendingFieldKeys: string[] = [];
+  const answered: string[] = [];
+  for (const field of input.fields) {
+    if (!visible.has(field.fieldKey) || scoredWeight(field) == null) continue;
+    if (hasDraftAnswer(field, answers.get(field.fieldKey))) {
+      answered.push(field.fieldKey);
+    } else if (required ? required.has(field.fieldKey) : field.isRequired !== false) {
+      pendingFieldKeys.push(field.fieldKey);
+    }
+  }
+  const score = evaluateInspectionScore({ ...input, visibleFieldKeys: answered });
+  if (!score) return null;
+  if (pendingFieldKeys.length) {
+    return {
+      ...score, previewState: "INCOMPLETE", pendingFieldKeys,
+      percentage: null, outcome: null, sectionScores: [],
+    };
+  }
+  return {
+    ...score, pendingFieldKeys,
+    previewState: score.possiblePoints > 0 ? "SCORED" : answered.length ? "NOT_APPLICABLE" : "UNSCORED",
+  };
 }
 
 export function evaluateInspectionScore(input: InspectionScoreInput): InspectionScore | null {
@@ -446,4 +514,18 @@ export function inspectionEvidenceToCsv(
 function csvCell(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`;
   return value;
+}
+
+/** Draft-only wording shared by the catalog preview and the entry screen. */
+export function inspectionProgress(score: InspectionPreview | null): string | null {
+  if (!score || score.previewState === "UNSCORED") return null;
+  const pending = score.pendingFieldKeys.length;
+  const findings = score.exceptions.length;
+  const critical = score.criticalFailures.length;
+  if (score.previewState === "NOT_APPLICABLE") return "No score · All scored items marked N/A";
+  const parts: string[] = [];
+  if (pending) parts.push(`${pending} scored item${pending === 1 ? "" : "s"} left`);
+  if (findings) parts.push(`${findings} ${findings === 1 ? "item needs" : "items need"} attention`);
+  if (critical) parts.push(`${critical} critical item${critical === 1 ? "" : "s"} failed`);
+  return parts.join(" · ") || "Scored items answered";
 }

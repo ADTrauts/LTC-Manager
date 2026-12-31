@@ -28,6 +28,8 @@ export type RunLogRequirementView = {
   targetLabel: string;
   timingContextLabel: string;
   productState: LogRequirementProductState;
+  /** An exception with a recorded action can be closed without a review request. */
+  needsSupervisorReview: boolean;
   /** Staff-facing primary label (Due now for DUE). */
   stateLabel: string;
   emphasis: "quiet" | "strong" | "exception" | "setup";
@@ -224,6 +226,7 @@ export function presentRunLogRequirement(input: {
     targetLabel: input.targetLabel,
     timingContextLabel,
     productState: req.productState,
+    needsSupervisorReview: entry.reviewRequired,
     stateLabel: stateLabelFor(req.productState),
     emphasis: emphasisFor(req.productState),
     primaryActionLabel,
@@ -310,7 +313,8 @@ export function groupRunLogRequirements(
         buckets.completed.push(item);
         break;
       case "COMPLETED_WITH_EXCEPTION":
-        buckets.needs_review.push(item);
+        if (item.needsSupervisorReview) buckets.needs_review.push(item);
+        else buckets.completed.push(item);
         break;
       case "NEEDS_SETUP":
         if (opts?.includeNeedsSetup !== false) buckets.needs_setup.push(item);

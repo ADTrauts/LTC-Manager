@@ -1,3 +1,4 @@
+import { lockLogWrite } from "./log-write-lock";
 import type {
   LogAttachmentCalendarCadence,
   LogAttachmentStatus,
@@ -92,7 +93,12 @@ export async function loadLogAttachmentForFacility(
 
 export async function createLogAttachment(client: Db, input: CreateLogAttachmentInput) {
   requireFlag();
+  return "$transaction" in client
+    ? client.$transaction((tx) => createInTransaction(tx, input))
+    : createInTransaction(client, input);
+}
 
+async function createInTransaction(client: Prisma.TransactionClient, input: CreateLogAttachmentInput) {
   const ownerWhere = input.session
     ? await catalogFormsWhereForViewer(client, input.session, input.facilityId, input.departmentId)
     : PLATFORM_CATALOG_OWNER;
@@ -105,6 +111,7 @@ export async function createLogAttachment(client: Db, input: CreateLogAttachment
     throw new Error("Attachments may only reference a published Catalog version.");
   }
 
+  await lockLogWrite(client, "assignment", input.facilityId, catalog.stableKey);
   await ensureFacilityCatalogInstall(client, {
     facilityId: input.facilityId,
     catalogDefinitionId: catalog.id,
@@ -327,16 +334,25 @@ async function closeAttachmentSegment(
     nextStatus: LogAttachmentStatus;
     existingEffectiveTo: Date | null;
     existingRetiredAt: Date | null;
+    existingStatus: LogAttachmentStatus;
+    revision: Date;
   },
 ) {
-  const alreadyClosed = Boolean(input.existingEffectiveTo);
+  const end = facilityLocalDateToServiceDate(input.closeEffectiveToKey);
+  // Lock this exact version, including when resuming an already-closed segment.
+  // The subsequent overlap check and creation share this transaction.
   return tx.logAttachment.update({
-    where: { id: input.id },
+    where: {
+      id: input.id, status: input.existingStatus,
+      effectiveTo: input.existingEffectiveTo, updatedAt: input.revision,
+    },
     data: {
+      // A boundary-only update must not look like an in-place schedule edit to Audit.
+      updatedAt: input.revision,
       status: input.nextStatus,
-      effectiveTo: alreadyClosed
+      effectiveTo: input.existingEffectiveTo && input.existingEffectiveTo < end
         ? input.existingEffectiveTo
-        : facilityLocalDateToServiceDate(input.closeEffectiveToKey),
+        : end,
       retiredAt:
         input.nextStatus === "RETIRED" ? input.existingRetiredAt ?? new Date() : input.existingRetiredAt,
     },
@@ -350,6 +366,8 @@ export async function setLogAttachmentStatus(
     session?: DepartmentAccessSession;
     attachmentId: string;
     status: LogAttachmentStatus;
+    expectedDay?: string;
+    expectedStatus?: LogAttachmentStatus;
     todayKey?: string;
     now?: Date;
   },
@@ -360,6 +378,8 @@ export async function setLogAttachmentStatus(
     attachmentId: input.attachmentId,
     session: input.session,
     status: input.status,
+    expectedDay: input.expectedDay,
+    expectedStatus: input.expectedStatus,
     todayKey: input.todayKey,
     now: input.now,
   });
@@ -381,6 +401,8 @@ export type UpdateLogAttachmentInput = {
   localDisplayLabel?: string | null;
   localInstructions?: string | null;
   status?: LogAttachmentStatus;
+  expectedDay?: string;
+  expectedStatus?: LogAttachmentStatus;
   effectiveFromKey?: string;
   effectiveToKey?: string | null;
   catalogDefinitionId?: string;
@@ -419,8 +441,19 @@ export async function updateLogAttachment(
     select: { id: true },
   });
   if (!visible) throw new Error("Attachment not found.");
+  if (input.session) {
+    const { loadDepartmentVisibility } = await import("@/lib/department-authority/visibility");
+    const scope = await loadDepartmentVisibility(client, input.session, input.facilityId);
+    if (input.session.authMethod === "QUICK_PIN" || (scope && !scope.manageDepartmentIds.has(existing.departmentId))) {
+      throw new Error("Department management access required.");
+    }
+  }
 
   const todayKey = await resolveTodayKey(client, input.facilityId, input.todayKey, input.now);
+  if ((input.expectedStatus && existing.status !== input.expectedStatus) ||
+      (input.expectedDay && todayKey !== input.expectedDay)) {
+    throw new Error("The assignment or service day changed. Refresh and check the dates.");
+  }
   if (input.effectiveFromKey && input.effectiveFromKey < todayKey) {
     throw new Error("A Log cannot start before the current service date.");
   }
@@ -430,7 +463,8 @@ export async function updateLogAttachment(
     throw new Error("An effective Log's start date cannot be changed. Create a prospective successor instead.");
   }
 
-  if (existing.status !== "ACTIVE" && existingToKey && input.status !== "ACTIVE") {
+  const removePaused = existing.status === "INACTIVE" && input.status === "RETIRED";
+  if (existing.status !== "ACTIVE" && input.status !== "ACTIVE" && !removePaused) {
     throw new Error("This Attachment segment is closed. Edit the current configuration.");
   }
 
@@ -558,6 +592,23 @@ export async function updateLogAttachment(
   });
 
   const run = async (tx: Prisma.TransactionClient): Promise<UpdateLogAttachmentResult> => {
+    await lockLogWrite(tx, "assignment", input.facilityId, existing.catalogStableKey);
+    if (existing.status !== "ACTIVE") {
+      // Do not resume or retire a predecessor via an old editor URL.
+      const siblings = await tx.logAttachment.findMany({
+        where: {
+          id: { not: existing.id }, facilityId: existing.facilityId, departmentId: existing.departmentId,
+          catalogStableKey: existing.catalogStableKey, targetKind: existing.targetKind,
+          assetId: existing.assetId, spaceId: existing.spaceId, unitId: existing.unitId,
+          targetDepartmentId: existing.targetDepartmentId,
+        },
+        select: { createdAt: true, effectiveFrom: true, status: true },
+      });
+      if (siblings.some((row) => row.status === "ACTIVE" || row.createdAt > existing.createdAt ||
+          (row.createdAt.getTime() === existing.createdAt.getTime() && row.effectiveFrom > existing.effectiveFrom))) {
+        throw new Error("A newer assignment exists. Open the current assignment in Build.");
+      }
+    }
     if (classified.mode === "CLOSE_ONLY") {
       await closeAttachmentSegment(tx, {
         id: existing.id,
@@ -565,6 +616,8 @@ export async function updateLogAttachment(
         nextStatus: input.status ?? existing.status,
         existingEffectiveTo: existing.effectiveTo,
         existingRetiredAt: existing.retiredAt,
+        existingStatus: existing.status,
+        revision: existing.updatedAt,
       });
       const closed = await tx.logAttachment.findFirst({
         where: { id: existing.id },
@@ -583,6 +636,8 @@ export async function updateLogAttachment(
         nextStatus: closeStatus,
         existingEffectiveTo: existing.effectiveTo,
         existingRetiredAt: existing.retiredAt,
+        existingStatus: existing.status,
+        revision: existing.updatedAt,
       });
 
       return createLogAttachment(tx, {
@@ -608,7 +663,10 @@ export async function updateLogAttachment(
         waiverAllowed,
         localDisplayLabel,
         localInstructions,
-        effectiveFromKey: classified.successorFromKey ?? todayKey,
+        effectiveFromKey: existing.status !== "ACTIVE" && input.effectiveFromKey &&
+          input.effectiveFromKey > (classified.successorFromKey ?? todayKey)
+          ? input.effectiveFromKey
+          : classified.successorFromKey ?? todayKey,
       });
     }
 
@@ -653,7 +711,7 @@ export async function updateLogAttachment(
 
     if (!timingChanged) {
       return tx.logAttachment.update({
-        where: { id: existing.id },
+        where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt, effectiveTo: existing.effectiveTo },
         data: {
           localDisplayLabel,
           localInstructions,
@@ -677,7 +735,7 @@ export async function updateLogAttachment(
     await tx.logAttachmentCycleSelection.deleteMany({ where: { attachmentId: existing.id } });
 
     return tx.logAttachment.update({
-      where: { id: existing.id },
+      where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt, effectiveTo: existing.effectiveTo },
       data: {
         catalogDefinitionId,
         catalogStableKey,

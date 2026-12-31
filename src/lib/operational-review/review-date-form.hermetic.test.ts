@@ -17,6 +17,24 @@ test("Apply keeps a historical room and definition when no current room is liste
       testId: "review-dates",
     }),
   );
-  assert.match(html, /<option[^>]*value="2C"[^>]*selected/);
-  assert.match(html, /name="definition"[^>]*value="cooler_temperature"/);
+  // Both filters are selects. The browser submits the selected option in each named control.
+  assert.match(html, /<select\b[^>]*name="spaceId"[^>]*>(?:(?!<\/select>)[\s\S])*?<option[^>]*value="2C"[^>]*selected/);
+  assert.match(html, /<select\b[^>]*name="definition"[^>]*>(?:(?!<\/select>)[\s\S])*?<option[^>]*value="cooler_temperature"[^>]*selected/);
+  assert.match(html, /Selected form · no checks found/);
+});
+
+test("an equipment filter survives Apply after its assignment ends", () => {
+  const html = renderToStaticMarkup(createElement(ReviewDateForm, {
+    start: "2026-12-14",
+    end: "2026-12-14",
+    todayKey: "2026-12-16",
+    spaceId: null,
+    assetId: "past-asset",
+    auditSlots: [],
+    locationOptions: [],
+    testId: "review-equipment",
+  }));
+  assert.match(html, /<select\b[^>]*name="assetId"[^>]*>(?:(?!<\/select>)[\s\S])*?<option[^>]*value="past-asset"[^>]*selected/);
+  assert.match(html, /Selected equipment · no checks found/);
+  assert.doesNotMatch(html, /name="spaceId"/);
 });

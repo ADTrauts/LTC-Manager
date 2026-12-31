@@ -1005,6 +1005,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
       "Log Book is the historical projection over OperationalEvidenceRecord. Distinct from due Logs at /staffing/logs. Evidence comes with the Department. Canonical Logs remains its own switch.",
   },
   {
+    pattern: "/staffing/log-book/events.csv",
+    match: "EXACT",
+    surface: "API",
+    access: { kind: "ROLE_RESTRICTED", allowedRoles: rolesAtLeast("SUPERVISOR") },
+    module: "staffing",
+    requiresDownstreamAuthorization: true,
+    notes: "Department event register. The handler checks password, feature, evidence authority and operator period.",
+  },
+  {
     pattern: "/staffing/log-book/[recordId]",
     match: "EXACT",
     surface: "PAGE",

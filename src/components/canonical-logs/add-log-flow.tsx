@@ -131,12 +131,13 @@ export function AddLogFlowClient(props: Props) {
   }
 
   return (
-    <div className="space-y-4" data-testid="add-log-flow">
+    <div className="records-ui records-panel space-y-4 p-4 sm:p-6" data-testid="add-log-flow">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold text-zinc-900">Add a Log</h1>
+          <p className="records-kicker">One target · {step === "choose" ? "Select form" : step === "confirm" ? "Review" : "Set schedule"}</p>
+          <h1 className="records-title mt-1">Add a Log</h1>
           <p className="text-xs text-zinc-500">
-            To: {props.targetTitle}
+            {props.targetTitle}
             {props.targetSubtitle ? ` · ${props.targetSubtitle}` : ""}
           </p>
         </div>
@@ -166,7 +167,7 @@ export function AddLogFlowClient(props: Props) {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="min-h-10 rounded-md border border-zinc-300 px-3 text-sm"
+              className="min-h-11 rounded-md border border-zinc-300 px-3 text-sm"
             />
           </label>
           {props.catalogCards.length === 0 ? (
@@ -196,7 +197,7 @@ export function AddLogFlowClient(props: Props) {
                 <button
                   type="button"
                   onClick={() => selectCatalog(card.stableKey)}
-                  className="inline-flex min-h-9 shrink-0 items-center rounded-md border border-zinc-900 bg-zinc-900 px-2.5 text-xs font-medium text-white"
+                  className="inline-flex min-h-11 shrink-0 items-center rounded-md border border-teal-700 bg-teal-700 px-2.5 text-xs font-medium text-white"
                   data-testid="choose-catalog-log"
                 >
                   Select
@@ -213,7 +214,8 @@ export function AddLogFlowClient(props: Props) {
           data-testid="add-log-confirm"
         >
           <h2 className="text-base font-semibold text-zinc-900">Add {selectedCard.name}</h2>
-          <dl className="space-y-1 text-sm text-zinc-700">
+          <p className="records-muted text-sm">Version {selectedCard.version} · Other assignments stay unchanged.</p>
+          <dl className="divide-y divide-slate-200 text-sm text-slate-700 [&>div]:grid [&>div]:gap-2 [&>div]:py-3 sm:[&>div]:grid-cols-[8rem_1fr]">
             <div>
               <dt className="text-xs text-zinc-500">To</dt>
               <dd>
@@ -277,7 +279,7 @@ export function AddLogFlowClient(props: Props) {
               type="button"
               disabled={pending}
               onClick={() => submit()}
-              className="inline-flex min-h-10 items-center rounded-md border border-zinc-900 bg-zinc-900 px-3 text-sm font-medium text-white disabled:opacity-60"
+              className="inline-flex min-h-11 items-center rounded-md border border-teal-700 bg-teal-700 px-3 text-sm font-medium text-white disabled:opacity-60"
               data-testid="confirm-add-log"
             >
               {pending ? "Adding…" : "Add log"}
@@ -285,7 +287,7 @@ export function AddLogFlowClient(props: Props) {
             <button
               type="button"
               onClick={openCustomize}
-              className="inline-flex min-h-10 items-center rounded-md border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800"
+              className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 bg-white px-3 text-sm font-medium text-zinc-800"
               data-testid="customize-schedule"
             >
               Customize
@@ -293,7 +295,7 @@ export function AddLogFlowClient(props: Props) {
             <button
               type="button"
               onClick={() => setStep("choose")}
-              className="inline-flex min-h-10 items-center px-2 text-sm text-zinc-600 underline underline-offset-2"
+              className="inline-flex min-h-11 items-center px-2 text-sm text-zinc-600 underline underline-offset-2"
             >
               Back
             </button>
@@ -321,7 +323,7 @@ export function AddLogFlowClient(props: Props) {
                       next[index] = { ...w, label: e.target.value };
                       setWindows(next);
                     }}
-                    className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                    className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
                     placeholder="Label"
                   />
                   <input
@@ -333,7 +335,7 @@ export function AddLogFlowClient(props: Props) {
                       next[index] = { ...w, startLocal: e.target.value };
                       setWindows(next);
                     }}
-                    className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                    className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
                   />
                   <input
                     type="time"
@@ -344,11 +346,11 @@ export function AddLogFlowClient(props: Props) {
                       next[index] = { ...w, endLocal: e.target.value };
                       setWindows(next);
                     }}
-                    className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+                    className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
                   />
                   <button
                     type="button"
-                    className="min-h-9 text-xs text-zinc-600 underline"
+                    className="min-h-11 text-xs text-zinc-600 underline"
                     onClick={() => setWindows(windows.filter((_, i) => i !== index))}
                   >
                     Remove
@@ -392,7 +394,7 @@ export function AddLogFlowClient(props: Props) {
                 </p>
               ) : (
                 props.cycleOptions.map((cycle) => (
-                  <label key={cycle.stableKey} className="flex min-h-9 items-center gap-2 text-sm">
+                  <label key={cycle.stableKey} className="flex min-h-11 items-center gap-2 text-sm">
                     <input
                       type="checkbox"
                       checked={cycleKeys.includes(cycle.stableKey)}
@@ -423,7 +425,7 @@ export function AddLogFlowClient(props: Props) {
               value={localLabel}
               onChange={(e) => setLocalLabel(e.target.value)}
               placeholder={selectedCard.name}
-              className="min-h-9 rounded-md border border-zinc-300 px-2 text-sm"
+              className="min-h-11 rounded-md border border-zinc-300 px-2 text-sm"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs font-medium text-zinc-600">
@@ -445,14 +447,14 @@ export function AddLogFlowClient(props: Props) {
                 setCustomized(true);
                 submit({ customized: true, windows, cycleKeys });
               }}
-              className="inline-flex min-h-10 items-center rounded-md border border-zinc-900 bg-zinc-900 px-3 text-sm font-medium text-white disabled:opacity-60"
+              className="inline-flex min-h-11 items-center rounded-md border border-teal-700 bg-teal-700 px-3 text-sm font-medium text-white disabled:opacity-60"
             >
               {pending ? "Adding…" : "Add log"}
             </button>
             <button
               type="button"
               onClick={() => setStep("confirm")}
-              className="inline-flex min-h-10 items-center rounded-md border border-zinc-300 px-3 text-sm"
+              className="inline-flex min-h-11 items-center rounded-md border border-zinc-300 px-3 text-sm"
             >
               Back
             </button>

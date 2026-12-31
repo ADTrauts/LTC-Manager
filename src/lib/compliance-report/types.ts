@@ -25,6 +25,8 @@ export type ComplianceVersionUse = {
 
 export type ComplianceResponseRow = {
   recordId: string;
+  fieldKey?: string;
+  templateVersion: number;
   serviceDate: string;
   location: string;
   section: string;
@@ -59,6 +61,7 @@ export type ComplianceReportRecord = {
   countedAsMissed: boolean;
   corrected: boolean;
   issueLabel: string | null;
+  responses: ComplianceResponseRow[];
 };
 
 export type ComplianceReport = {
@@ -71,7 +74,11 @@ export type ComplianceReport = {
     overdue: number;
     waived: number;
     upcoming: number;
+    due: number;
+    /** Compatibility alias for upcoming. */
     notYetDue: number;
+    corrective: number;
+    unavailable: number;
     needsSetup: number;
     needsReview: number;
     exceptions: number;

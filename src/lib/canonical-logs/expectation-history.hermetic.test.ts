@@ -1,3 +1,5 @@
+import { presentHistoryTable } from "./history-presentation";
+import { loadTargetRunLogs, targetHistoryPeriod } from "./load-target-run-logs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -49,7 +51,6 @@ function coolerSegment(
     spaceId: null,
     unitId: null,
     targetDepartmentId: null,
-    operationalTypeKey: null,
     dailyWindows: windowsFor("TWICE_DAILY"),
     cycleSelections: [],
     catalogDefinition: {
@@ -554,4 +555,149 @@ test("future service date expected slots are Upcoming, not Not complete", () => 
   })[0]!;
   assert.equal(day.expected, true);
   assert.ok(day.slots.every((s) => s.state === "UPCOMING"));
+});
+
+function sameNameCases() {
+  const attachment = coolerSegment({
+    dailyWindows: [
+      { label: "Lunch", startLocal: "11:00", endLocal: "12:00", displaySequence: 10 },
+      { label: "Lunch", startLocal: "13:00", endLocal: "14:00", displaySequence: 20 },
+    ],
+  });
+  const options = {
+    segments: [attachment], fromDateKey: "2026-09-13", toDateKey: "2026-09-14",
+    todayKey: "2026-09-15", now: new Date("2026-09-15T17:00:00Z"), facilityTimezone: TZ,
+  };
+  const [am, pm] = projectLogExpectationHistory({ ...options, submissions: [] })[0]!.slots;
+  const record: LogHistorySubmission = {
+    id: "r1", operationalDateKey: options.fromDateKey,
+    requirementKey: am!.requirementKey, logRequirementKey: am!.requirementKey,
+    status: "COMPLETED_WITH_CORRECTIVE_ACTION", outOfStandard: true, valueNumber: 46, unitLabel: "°F",
+  };
+  return { attachment, options, record, key: pm!.requirementKey };
+}
+
+test("two Lunch windows remain distinct in history and a recheck cannot cover the second window", () => {
+  const { options, record, key } = sameNameCases();
+  const days = projectLogExpectationHistory({
+    ...options,
+    submissions: [record, {
+      ...record, id: "r2", status: "COMPLETED", followsRecordId: record.id,
+      requirementKey: key, logRequirementKey: key, valueNumber: 38,
+    }],
+  });
+  const table = presentHistoryTable("Temperature", "DAILY_WINDOWS", days);
+  assert.deepEqual(table.columns, ["Lunch · 11:00–12:00", "Lunch · 13:00–14:00"]);
+  const [first, second] = table.days[1]!.cells;
+  assert.equal(first!.recordId, "r1");
+  assert.equal(first!.displayValue, "46°F");
+  assert.match(first!.accessibleLabel, /11:00.*46 degrees Fahrenheit.*corrective action/);
+  assert.equal(second!.requirementKey, key);
+  assert.equal(second!.state, "NOT_COMPLETE");
+  assert.deepEqual(table.days[0]!.cells.map((c) => c.state), ["NOT_COMPLETE", "NOT_COMPLETE"]);
+  assert.equal(table.unscheduled[0]!.contextLabel, "Recheck");
+});
+
+test("different cycles sharing the same name and time have unique accessible headings", () => {
+  const { options } = sameNameCases();
+  const day = projectLogExpectationHistory({ ...options, submissions: [] })[0]!;
+  const first = day.slots[0]!;
+  day.slots = [
+    { ...first, cycleStableKey: "a" },
+    { ...first, cycleStableKey: "b", requirementKey: "second" },
+  ];
+  const table = presentHistoryTable("Room", "OPERATIONAL_CYCLE", [day]);
+  assert.equal(new Set(table.columns).size, 2);
+  assert.equal(new Set(table.days[0]!.cells.map(c => c.accessibleLabel)).size, 2);
+  assert.deepEqual(table.days[0]!.cells.map(c => c.requirementKey), [first.requirementKey, "second"]);
+});
+
+test("exact date and attachment bind each waiver, a saved check takes precedence and failure cannot invent a miss", () => {
+  const { options, attachment, record, key } = sameNameCases();
+  const waiver = { operationalDateKey: record.operationalDateKey, logAttachmentId: attachment.id, requirementKey: key };
+  const load = (waivers: typeof waiver[]) => projectLogExpectationHistory({ ...options, submissions: [record], waivers });
+  const missing = load([{ ...waiver, logAttachmentId: "elsewhere" }, { ...waiver, operationalDateKey: "2026-09-14" }]);
+  assert.equal(missing[0]!.slots[1]!.state, "NOT_COMPLETE");
+  const waived = load([waiver, { ...waiver, requirementKey: record.requirementKey }]);
+  assert.deepEqual(waived[0]!.slots.map((s) => s.state), ["COMPLETE_WITH_CORRECTIVE_ACTION", "WAIVED"]);
+  const unknown = presentHistoryTable("Room", "DAILY_WINDOWS", missing, { waiversUnavailable: true });
+  assert.deepEqual(unknown.days[1]!.cells.map((c) => c.state), ["COMPLETE_WITH_CORRECTIVE_ACTION", "UNAVAILABLE"]);
+  assert.match(unknown.days[1]!.cells[1]!.accessibleLabel, /Waiver status unavailable/);
+});
+
+test("a new operator cannot see checks or waiver status from the outgoing operator", () => {
+  const periods = [
+    { id: "prior", organizationId: "vendor", effectiveFrom: new Date("2026-09-13"), effectiveTo: new Date("2026-09-13") },
+    { id: "current", organizationId: "vendor", effectiveFrom: new Date("2026-09-14"), effectiveTo: new Date("2026-09-14") },
+  ];
+  const days = ["2026-09-12", "2026-09-13", "2026-09-14", "2026-09-15"];
+  const next = targetHistoryPeriod(days.slice(0, 3), "2026-09-14", "facility", periods);
+  assert.deepEqual(next, { dates: ["2026-09-14"], period: { operatorPeriodId: "current" } });
+  const home = targetHistoryPeriod(days, "2026-09-15", "facility", periods);
+  assert.deepEqual(home.dates, ["2026-09-12", "2026-09-15"]);
+  assert.deepEqual(targetHistoryPeriod(days, "2026-09-15", null, []).dates, days);
+});
+
+test("target loader batches only past waiver status and preserves a known result through an outage", async (t) => {
+  const saved = [process.env.CANONICAL_LOGS_ENABLED, process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED];
+  process.env.CANONICAL_LOGS_ENABLED = "true";
+  process.env.CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED = "false";
+  t.after(() => {
+    for (const [i, name] of ["CANONICAL_LOGS_ENABLED", "CONTRACTED_DEPARTMENT_AUTHORITY_ENABLED"].entries()) {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    }
+  });
+  const { attachment, options, record, key } = sameNameCases();
+  let outage = false;
+  let waiverQuery: { where: { facilityId: string; OR: Array<{
+    departmentId: string; operationalDate: { in: Date[] }; OR: Array<{ logAttachmentId: { in: string[] } }>;
+  }> }; select: Record<string, boolean> } | undefined;
+  let updatedAt = new Date("2026-09-01T18:00Z");
+  const client = {
+    facility: { findUnique: async () => ({ timezone: TZ }) },
+    asset: { findFirst: async () => ({ id: "cooler-1", name: "Cooler", unit: { id: "u", name: "Unit" } }) },
+    departmentOperationalCycle: { findMany: async () => [] },
+    logAttachment: { findMany: async () => [{ ...attachment, createdAt: new Date("2026-09-01T18:00Z"), updatedAt }] },
+    operationalEvidenceRecord: { findMany: async ({ where }: { where: { id?: unknown; recordedByEmployeeId?: string } }) =>
+      where.id ? (where.recordedByEmployeeId === "author" ? [{ id: record.id }] : []) : [{
+      ...record, departmentId: attachment.departmentId, logAttachmentId: attachment.id, operationalDate: new Date(record.operationalDateKey),
+      values: [{ valueNumber: 46, fieldKey: "cooler_temperature" }],
+    }] },
+    operationalRecordWaiver: { findMany: async (query: typeof waiverQuery) => {
+      waiverQuery = query;
+      if (outage) throw new Error("Synthetic read failure");
+      return [{
+        departmentId: "d1", logAttachmentId: attachment.id, requirementKey: key,
+        operationalDate: new Date(record.operationalDateKey),
+      }];
+    } },
+  };
+  const request = {
+    client, session: { uid: "author", authKind: "employee", role: "STAFF", facilityId: "f1" }, facilityId: "f1",
+    target: { kind: "ASSET", id: "cooler-1" }, now: options.now, historyDays: 3,
+  } as unknown as Parameters<typeof loadTargetRunLogs>[0];
+  assert.equal(await loadTargetRunLogs({ ...request, facilityId: "f2" }), null);
+  const ownOnly = async () => ({ canViewOwn: true, canViewLogBook: false });
+  const view = await loadTargetRunLogs(request, ownOnly);
+  assert.equal(waiverQuery?.where.facilityId, "f1");
+  const clause = waiverQuery!.where.OR[0]!;
+  assert.equal(clause.departmentId, "d1");
+  assert.deepEqual(clause.OR[0]!.logAttachmentId.in, [attachment.id]);
+  assert.deepEqual(clause.operationalDate.in, [new Date("2026-09-13"), new Date("2026-09-14")]);
+  assert.deepEqual(Object.keys(waiverQuery!.select).sort(), ["departmentId", "logAttachmentId", "operationalDate", "requirementKey"]);
+  assert.equal(view?.history[0]!.days[2]!.cells[1]!.state, "WAIVED");
+  outage = true;
+  const partial = await loadTargetRunLogs(request, ownOnly);
+  assert.deepEqual(partial?.history[0]!.days[2]!.cells.map((c) => c.state), ["COMPLETE_WITH_CORRECTIVE_ACTION", "UNAVAILABLE"]);
+  assert.deepEqual(partial?.requirements, view?.requirements);
+  updatedAt = new Date("2026-09-14T17:00Z");
+  const uncertain = await loadTargetRunLogs(request, ownOnly);
+  assert.equal(uncertain?.history[0]!.days[2]!.cells[0]!.stateLabel, "Schedule unavailable");
+  assert.equal(uncertain?.history[0]!.unscheduled[0]!.recordId, record.id);
+  const coworker = await loadTargetRunLogs({
+    ...request, session: { ...request.session, uid: "coworker" },
+  }, ownOnly);
+  assert.equal(coworker?.history[0]!.days[2]!.cells[0]!.stateLabel, "Schedule unavailable");
+  assert.deepEqual(coworker?.history[0]!.unscheduled, []);
 });

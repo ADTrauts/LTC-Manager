@@ -30,6 +30,8 @@ export type LogExpectationHistorySegment = LogAttachmentForResolve;
 export type LogHistorySubmission = ExistingLogEvidenceForResolve & {
   operationalDateKey: string;
   catalogVersion?: number;
+  scheduleKind?: string | null;
+  timeLabel?: string;
   valueNumber?: number | null;
   unitLabel?: string | null;
   outOfStandard?: boolean;
@@ -76,7 +78,7 @@ export type ProjectLogExpectationHistoryInput = {
   publishedCyclesByDate?: Readonly<Record<string, readonly PublishedCycleForLogs[]>>;
   publishedCycles?: readonly PublishedCycleForLogs[];
   submissions: readonly LogHistorySubmission[];
-  waivers?: readonly { requirementKey: string; operationalDateKey: string }[];
+  waivers?: readonly { requirementKey: string; operationalDateKey: string; logAttachmentId?: string | null }[];
 };
 
 export function enumerateServiceDateKeys(fromKey: string, toKey: string): string[] {
@@ -189,13 +191,6 @@ export function projectLogExpectationHistory(
       existingRecords: dateSubmissions,
     });
 
-    const matchedKeys = new Set(requirements.map((req) => req.requirementKey));
-    const unscheduledRecords = dateSubmissions.filter(
-      (row) =>
-        !matchedKeys.has(row.logRequirementKey ?? "") &&
-        !matchedKeys.has(row.requirementKey),
-    );
-
     const slots: LogExpectationHistorySlot[] = requirements
       .filter((req) => req.productState !== "NEEDS_SETUP")
       .map((req) => {
@@ -215,7 +210,8 @@ export function projectLogExpectationHistory(
           hasCorrectiveAction: record ? submissionHasCorrectiveAction(record.status) : false,
           hasWaiver: (input.waivers ?? []).some(
             (waiver) =>
-              waiver.operationalDateKey === operationalDateKey && waiver.requirementKey === req.requirementKey,
+              waiver.operationalDateKey === operationalDateKey && waiver.requirementKey === req.requirementKey &&
+              (waiver.logAttachmentId == null || waiver.logAttachmentId === req.attachmentId),
           ),
         });
         return {
@@ -236,11 +232,13 @@ export function projectLogExpectationHistory(
         };
       });
 
+    // A recheck may refer to the scheduled key. Only the actual matched record leaves the separate list.
+    const originals = new Set(slots.map((slot) => slot.recordId));
     return {
       operationalDateKey,
       expected: slots.length > 0,
       slots,
-      unscheduledRecords,
+      unscheduledRecords: dateSubmissions.filter((record) => !originals.has(record.id)),
     };
   });
 }

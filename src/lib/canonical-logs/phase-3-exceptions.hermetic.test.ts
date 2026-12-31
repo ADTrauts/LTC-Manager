@@ -349,3 +349,38 @@ test("Phase 3 — Issue eligibility and follow-up lineage stay on existing model
   assert.doesNotMatch(source("prisma/schema.prisma"), /model Finding\b/);
   assert.doesNotMatch(source("prisma/schema.prisma"), /model CorrectiveActionCase/);
 });
+
+test("hidden answers cannot reveal a nested follow-up or require a visible optional note", () => {
+  const fields = [
+    ...equipmentFields,
+    field({ fieldKey: "nested", label: "Detail", fieldType: "SHORT_TEXT" }),
+    field({ fieldKey: "observation", label: "Observation", fieldType: "SHORT_TEXT", isRequired: false }),
+  ];
+  const rules: CatalogEvidenceRule[] = [{
+    ruleKey: "nested", sourceFieldKey: "problem_description", operator: "EQUALS", compareValue: "Leak",
+    actions: [{ kind: "SHOW_FIELD", targetFieldKey: "nested" }, { kind: "REQUIRE_FIELD", targetFieldKey: "observation" }],
+  }, ...equipmentRules];
+  for (const ok of [true, false]) {
+    const result = evaluateEvidenceRules({ fields, rules, values: [
+      { fieldKey: "equipment_operational", valueBoolean: ok }, { fieldKey: "problem_description", valueText: "Leak" },
+    ] });
+    assert.equal(result.visibleFieldKeys.includes("nested"), !ok);
+    assert.equal(result.requiredFieldKeys.includes("observation"), !ok);
+  }
+});
+
+test("a standalone action rule flags its source and ignores hidden stale answers", () => {
+  const fields = [equipmentFields[0]!, field({ fieldKey: "problem_description", label: "Problem", fieldType: "SHORT_TEXT" })];
+  const action: CatalogEvidenceRule = { ...equipmentRules[0]!, actions: [{ kind: "REQUIRE_CORRECTIVE_ACTION" }] };
+  const flagged = evaluateEvidenceRules({
+    fields, rules: [action], values: [{ fieldKey: "equipment_operational", valueBoolean: false }],
+  });
+  assert.equal(flagged.correctiveActionRequired, true);
+  assert.deepEqual(flagged.outOfStandardFieldKeys, ["equipment_operational"]);
+  const hidden = evaluateEvidenceRules({
+    fields, rules: [equipmentRules[0]!, { ...action, ruleKey: "problem", sourceFieldKey: "problem_description", compareValue: "Broken" }],
+    values: [{ fieldKey: "equipment_operational", valueBoolean: true }, { fieldKey: "problem_description", valueText: "Broken" }],
+  });
+  assert.equal(hidden.correctiveActionRequired, false);
+  assert.deepEqual(hidden.outOfStandardFieldKeys, []);
+});

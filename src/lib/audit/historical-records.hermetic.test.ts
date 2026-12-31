@@ -1,6 +1,8 @@
+import { createOperationalRecordWaiver } from "./create-waiver";
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { followUpReading } from "@/lib/compliance-report/compose-compliance-report";
 import { CATALOG_SEED_DEFINITIONS } from "@/lib/canonical-logs/catalog-seed";
 import type { LogExpectationHistorySegment } from "@/lib/canonical-logs/expectation-history";
 
@@ -523,6 +525,7 @@ test("the same evaluation instant classifies a noon window once", () => {
 });
 
 type SavedField = {
+  valueSelections?: string[];
   fieldKey: string;
   fieldType: string;
   label: string;
@@ -661,6 +664,65 @@ for (const uncertain of [false, true]) {
   });
 }
 
+for (const uncertain of [false, true]) {
+  test(`a failed recheck and its passing recheck stay on the original check, uncertain = ${uncertain}`, () => {
+    const attachment = segment({ id: "att-2C", effectiveFrom: new Date("2026-09-01") });
+    const key = audit({ segments: [attachment] }).slots[0]!.requirementKey;
+    const original = record(key, {
+      logAttachmentId: attachment.id, attachmentStableKey: attachment.stableKey, departmentId: "dietary",
+      valueNumber: 55, outOfStandard: true, status: "COMPLETED_WITH_CORRECTIVE_ACTION",
+    });
+    const failed = record("followup|rec-2C|1", {
+      id: "first", followsRecordId: original.id, logRequirementKey: null, logAttachmentId: attachment.id,
+      valueNumber: 45, unit: "°F", outOfStandard: true, status: "COMPLETED_WITH_CORRECTIVE_ACTION",
+      occurredAt: "2026-09-14T16:30:00Z", recordedAt: "2026-09-14T16:32:00Z",
+    });
+    const passed = record("followup|first|2", {
+      id: "second", followsRecordId: failed.id, logRequirementKey: null, logAttachmentId: attachment.id,
+      valueNumber: 36, unit: "°F", operationalDateKey: "2026-09-15",
+      occurredAt: "2026-09-15T04:01:00Z", recordedAt: "2026-09-15T04:03:00Z",
+    });
+    if (uncertain) attachment.updatedAt = new Date("2026-09-15T16:00:00Z");
+    const input = { segments: [attachment], records: [passed, failed, original, passed] };
+    const rows = audit({ ...input, toDateKey: "2026-09-15" }).slots;
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.slotState, uncertain ? "UNAVAILABLE" : "COMPLETE_WITH_CORRECTIVE_ACTION");
+    assert.equal(rows[0]?.record?.id, original.id);
+    assert.deepEqual(rows[0]?.followUps.map((r) => [r.id, r.followsRecordId, r.outOfStandard, followUpReading(r)]), [
+      ["first", original.id, true, "45 °F"], ["second", failed.id, false, "36 °F"],
+    ]);
+    assert.equal(rows[1]?.slotState, "NOT_COMPLETE");
+    assert.equal(rows[1]?.record, null);
+    assert.deepEqual(rows[1]?.followUps, []);
+    const [header, recordLine] = auditRecordsToCsv(rows).split("\n");
+    const column = (name: string) => recordLine!.split(",")[header!.split(",").indexOf(name)];
+    assert.equal(column("followUp"), "45|36");
+    assert.equal(column("followUpIds"), "first|second");
+    assert.equal(column("followUpUnits"), "°F|°F");
+    assert.deepEqual(audit(input).slots[0]?.followUps.map((r) => r.id), ["first"]);
+  });
+}
+
+test("rechecks cannot bridge missing, out-of-scope, or mismatched links", () => {
+  const original = record(audit().slots[0]!.requirementKey, { logAttachmentId: "att-2C" });
+  const first = record("followup|rec-2C|1", {
+    id: "first", followsRecordId: original.id, logRequirementKey: null, logAttachmentId: "att-2C",
+  });
+  const second = record("followup|first|2", {
+    id: "second", followsRecordId: first.id, logRequirementKey: null, logAttachmentId: "att-2C",
+  });
+  for (const excluded of [
+    { ...first, followsRecordId: "missing" },
+    { ...first, operationalDateKey: "2026-09-15" },
+    { ...first, departmentId: "evs" },
+    { ...first, logAttachmentId: "att-2D" },
+    { ...first, attachmentStableKey: "cooler-2D" },
+    { ...first, spaceId: "2D" },
+  ]) {
+    assert.deepEqual(audit({ records: [original, excluded, second] }).slots[0]?.followUps, []);
+  }
+});
+
 test("recheck lookup excludes dates outside the report, other departments and unrelated parents", () => {
   const parent = record(audit().slots[0]!.requirementKey, { departmentId: "dietary" });
   const follow = record("followup|rec-2C|1", {
@@ -705,3 +767,110 @@ function slot(room: string, serviceDate: string): AuditRecordSlot {
     source: "CANONICAL_RECORD",
   };
 }
+
+test("equipment scope uses the exact assignment and preserves its captured room after a move", () => {
+  const machine = segment({
+    id: "machine", effectiveFrom: new Date("2026-09-01"), targetKind: "ASSET", assetId: "a17", spaceId: null,
+  });
+  const input = { segments: [machine], assetLabels: new Map([["a17", "Washer · A17"]]) };
+  const key = audit(input).slots[0]!.requirementKey;
+  const rows = audit({
+    ...input, records: [
+      record(key, { logAttachmentId: machine.id, valueNumber: 0, unit: "ppm" }),
+      record("followup|rec-2C|123", {
+        id: "recheck", logAttachmentId: machine.id, followsRecordId: "rec-2C", valueNumber: 5, unit: "ppm",
+      }),
+    ],
+  }).slots;
+  assert.equal(rows[0]!.placeLabel, "Washer · A17 (current name) · Recorded at 2C Front Park");
+  assert.equal(rows[0]!.followUps[0]?.unit, "ppm");
+  assert.deepEqual(scopeAuditSlots(rows, "2C"), []);
+  assert.deepEqual(scopeAuditSlots(rows, "2C", "a17"), []);
+  assert.deepEqual(scopeAuditSlots(rows, null, "a17"), rows);
+  assert.deepEqual(scopeAuditSlots(rows, null, "a19"), []);
+  const link = recordExportSearchParams({
+    departmentId: "dietary", definition: "washer", from: "2026-09-14", to: "2026-09-14", assetId: "a17",
+  });
+  assert.equal(link.get("assetId"), "a17");
+  assert.equal(link.has("spaceId"), false);
+  const csv = auditRecordsToCsv(rows);
+  assert.match(csv, /,COMPLETE,0,/);
+  assert.ok(csv.includes(key));
+  assert.match(csv, /rec-2C,a17,ppm,,,recheck,ppm/);
+  const quoted = audit({ ...input, records: [record(key, { valueNumber: null, valueText: 'Door, "checked"' })] });
+  assert.ok(auditRecordsToCsv(quoted.slots).includes('"Door, ""checked"""'));
+  assert.equal(audit(input).slots[0]?.placeLabel, "Washer · A17 (current name)");
+});
+
+test("wrong owner and wrong department cannot waive or satisfy a matching key", () => {
+  const requirementKey = audit().slots[0]!.requirementKey;
+  const waiver = {
+    requirementKey, operationalDateKey: "2026-09-14", reason: "Unit closed", actorLabel: null,
+    recordedAt: "2026-09-16T17:00:00Z", departmentId: "dietary", logAttachmentId: "att-2C",
+  };
+  for (const other of [{ departmentId: "outside" }, { logAttachmentId: "another" }]) {
+    const rows = audit({ records: [record(requirementKey, other)], waivers: [{ ...waiver, ...other }] });
+    assert.equal(rows.slots[0]?.slotState, "NOT_COMPLETE");
+  }
+  assert.equal(audit({ waivers: [{ ...waiver, logAttachmentId: null }] }).slots[0]?.slotState, "WAIVED");
+  assert.equal(audit({ records: [record(requirementKey)], waivers: [waiver] }).slots[0]?.slotState, "COMPLETE");
+});
+
+test("waiver submission rereads an actual past, unfilled requirement before writing", async () => {
+  const attachment = { ...segment({ id: "att-2C", effectiveFrom: new Date("2026-09-01") }), waiverAllowed: true };
+  const empty = { findMany: async () => [] };
+  let writes = 0;
+  const client = {
+    facility: { findUnique: async () => ({ timezone: TZ }) },
+    logAttachment: { findFirst: async () => attachment, findMany: async () => [attachment] },
+    operationalEvidenceRecord: { ...empty, findFirst: async () => null },
+    operationalRecordWaiver: { ...empty, create: async () => { writes++; return { id: "w" }; } },
+    placeNameChange: empty, unitSpace: empty, departmentOperationalCycle: empty,
+  } as unknown as Parameters<typeof createOperationalRecordWaiver>[0];
+  const input = {
+    facilityId: "facility-1", departmentId: "dietary", logAttachmentId: attachment.id,
+    reason: "Closed", operationalDateKey: "2026-09-14", recordedAt: new Date("2026-09-16T17:00:00Z"),
+    requirementKey: audit({ segments: [attachment] }).slots[0]!.requirementKey, actorMaySubmit: true,
+  };
+  for (const invalid of [
+    { requirementKey: "other" }, { operationalDateKey: "2026-09-13" }, { operationalDateKey: "2026-02-29" },
+    { recordedAt: new Date("2026-09-14T16:00:00Z") }, { actorMaySubmit: false },
+  ]) await assert.rejects(createOperationalRecordWaiver(client, { ...input, ...invalid }));
+  assert.equal(writes, 0);
+  assert.deepEqual(await createOperationalRecordWaiver(client, input), { id: "w" });
+  assert.equal(writes, 1);
+});
+
+test("report rows retain repeated selections and separate answers with shared column keys", async () => {
+  const cell = {
+    fieldKey: "area", label: "Area", fieldType: "MULTI_SELECT", groupKey: "stations",
+    rowKey: "first", rowSequence: 1, valueNumber: null, valueText: null, valueSelections: ["Bench", "Sink"],
+  };
+  const [slot] = await dishwasherReport({
+    original: [{ ...cell, rowKey: "next", rowSequence: 2, valueSelections: ["Floor"] }, cell],
+    recheck: [],
+  });
+  assert.deepEqual(slot?.repeatResponses?.map((row) => [row.row, row.value]), [
+    ["first", "Bench, Sink"], ["next", "Floor"],
+  ]);
+});
+
+test("repeated rechecks keep saved readings and column keys without creating another scheduled check", async () => {
+  const cell = { ...readingField(0), groupKey: "basins", rowKey: "opaque-key", rowSequence: 1 };
+  const slots = await dishwasherReport({
+    original: [cell],
+    recheck: [{ ...cell, valueNumber: 197, rowKey: "second", rowSequence: 2 }, { ...cell, valueNumber: 193 }],
+  });
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0]?.repeatResponses?.[0]?.fieldKey, "sanitizer_concentration");
+  const follow = slots[0]!.followUps[0]!;
+  assert.equal(follow.valueNumber, null);
+  assert.match(followUpReading(follow), /basins 1 · Concentration: 193.*basins 2 · Concentration: 197/);
+  assert.doesNotMatch(followUpReading(follow), /opaque-key/);
+  assert.match(auditRecordsToCsv(slots), /basins 1 · Concentration: 193/);
+});
+
+test("text rechecks retain the saved decision instead of an empty reading", async () => {
+  const slots = await dishwasherReport({ original: [resultField("NEEDS_ATTENTION")], recheck: [resultField("PASS")] });
+  assert.match(followUpReading(slots[0]!.followUps[0]!), /Result: Pass/);
+});

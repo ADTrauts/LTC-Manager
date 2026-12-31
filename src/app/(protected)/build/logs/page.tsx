@@ -24,7 +24,7 @@ import { getFacilityServiceDate, loadFacilityTimezone, toServiceDateKey } from "
 import { loadCustomerOperableDepartments } from "@/lib/department-products";
 import { prisma } from "@/lib/prisma";
 
-type SearchParams = Promise<{ tab?: string; departmentId?: string }>;
+type SearchParams = Promise<{ tab?: string; departmentId?: string; state?: string }>;
 
 export default async function BuildLogsPage({ searchParams }: { searchParams: SearchParams }) {
   noStore();
@@ -34,7 +34,7 @@ export default async function BuildLogsPage({ searchParams }: { searchParams: Se
 
   const session = await getSession();
   if (!session?.facilityId) redirect("/login");
-  if (!hasAtLeastRole(session.role, "MANAGER")) redirect("/build");
+  if (!hasAtLeastRole(session.role, "MANAGER") || session.authMethod === "QUICK_PIN") redirect("/build");
 
   const query = await searchParams;
   const tab =
@@ -59,6 +59,8 @@ export default async function BuildLogsPage({ searchParams }: { searchParams: Se
   ]);
   const libraryCards = filterCatalogCardsToInstalled(catalogCards, installedStableKeys);
 
+  const state = query.state === "paused" ? "paused" : query.state === "removed" ? "removed" : "active";
+  const departmentQuery = query.departmentId ? `&departmentId=${encodeURIComponent(query.departmentId)}` : "";
   let attachments: Awaited<ReturnType<typeof listFacilityAttachments>> = [];
   if (tab === "attachments") {
     const cycleLabelByKey = new Map<string, string>();
@@ -77,55 +79,43 @@ export default async function BuildLogsPage({ searchParams }: { searchParams: Se
       departmentId: query.departmentId || null,
       cycleLabelByKey,
       publishedCycleStableKeysByDepartment: publishedByDept,
+      status: state === "paused" ? "INACTIVE" : state === "removed" ? "RETIRED" : "ACTIVE",
+      manageableDepartmentIds: departments.filter((d) => !visibility || visibility.manageDepartmentIds.has(d.id))
+        .map((d) => d.id),
       todayKey: toServiceDateKey(
         getFacilityServiceDate(await loadFacilityTimezone(prisma, facilityId)),
       ),
     });
   }
 
-  const needsSetupCount = attachments.filter((a) => a.needsSetup).length;
+  const needsSetupCount = attachments.filter((a) => a.status === "ACTIVE" && a.needsSetup).length;
 
   return (
-    <section className="space-y-4" data-testid="build-logs-page">
+    <section className="records-ui space-y-4" data-testid="build-logs-page">
       <BuildPageHeader title="Logs" subtitle={buildPageIntro("/build/logs")} />
 
-      <nav className="flex flex-wrap gap-2 text-sm" aria-label="Logs sections">
-        <Link
-          href="/build/logs"
-          className={`min-h-9 rounded-md px-3 py-2 font-medium ${
-            tab === "catalog" ? "bg-zinc-900 text-white" : "border border-zinc-300 text-zinc-800"
-          }`}
-        >
-          Catalog
-        </Link>
-        <Link
-          href="/build/logs?tab=library"
-          className={`min-h-9 rounded-md px-3 py-2 font-medium ${
-            tab === "library" ? "bg-zinc-900 text-white" : "border border-zinc-300 text-zinc-800"
-          }`}
-        >
-          Library
-          {installedStableKeys.length > 0 ? (
-            <span className="ml-1 text-xs opacity-80">· {installedStableKeys.length}</span>
-          ) : null}
-        </Link>
-        <Link
-          href="/build/logs?tab=attachments"
-          className={`min-h-9 rounded-md px-3 py-2 font-medium ${
-            tab === "attachments" ? "bg-zinc-900 text-white" : "border border-zinc-300 text-zinc-800"
-          }`}
-        >
-          Attached Logs
-          {needsSetupCount > 0 ? (
-            <span className="ml-1 text-xs opacity-80">· {needsSetupCount} needs setup</span>
-          ) : null}
-        </Link>
+      <nav className="records-panel flex flex-wrap gap-1 p-1.5" aria-label="Logs sections">
+        {([
+          ["catalog", "Catalog", `/build/logs?tab=catalog${departmentQuery}`],
+          ["library", "Library", `/build/logs?tab=library${departmentQuery}`],
+          ["attachments", "Assignments", `/build/logs?tab=attachments${departmentQuery}`],
+        ] as const).map(([value, label, href]) => (
+          <Link key={value} href={href} aria-current={tab === value ? "page" : undefined}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-semibold ${
+              tab === value ? "bg-teal-50 text-teal-900 ring-1 ring-inset ring-teal-200" : "text-slate-700 hover:bg-slate-50"
+            }`}>
+            {label}
+            {value === "library" ? <span className="text-xs">{libraryCards.length}</span> : null}
+            {value === "attachments" && needsSetupCount > 0 ?
+              <span className="text-xs text-amber-900">{needsSetupCount} need setup</span> : null}
+          </Link>
+        ))}
       </nav>
 
       {tab === "catalog" ? (
         <div className="space-y-2">
-          <p className="text-xs text-zinc-500">
-            Install a log onto this facility, then place it on a room, asset, unit, or department.
+          <p className="records-muted text-sm">
+            Install a log onto this facility, then place it on one or more targets. Installing alone creates no checks.
           </p>
           <CatalogBrowseClient
             cards={catalogCards}
@@ -135,8 +125,8 @@ export default async function BuildLogsPage({ searchParams }: { searchParams: Se
         </div>
       ) : tab === "library" ? (
         <div className="space-y-2">
-          <p className="text-xs text-zinc-500">
-            Logs this facility has installed. Place them on rooms, assets, units, or departments.
+          <p className="records-muted text-sm">
+            Choose a reusable form to assign to rooms, equipment, units or departments.
           </p>
           <CatalogBrowseClient
             cards={libraryCards}
@@ -146,61 +136,60 @@ export default async function BuildLogsPage({ searchParams }: { searchParams: Se
           />
         </div>
       ) : (
-        <div className="space-y-3" data-testid="attachments-index">
-          <p className="text-xs text-zinc-500">
-            Placed logs for setup audit. Install from Catalog, then place on a room, asset, unit, or
-            department.
+        <div className="records-panel space-y-3 p-4 sm:p-5" data-testid="attachments-index">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="records-title">Assignments</h2>
+            <p className="records-muted text-sm">{attachments.length} {state}</p>
+          </div>
+          <nav aria-label="Assignment status" className="flex flex-wrap gap-2">
+            {(["active", "paused", "removed"] as const).map((filter) => (
+              <Link key={filter} href={`/build/logs?tab=attachments&state=${filter}${departmentQuery}`}
+                aria-current={filter === state ? "page" : undefined}
+                className={`inline-flex min-h-11 items-center rounded-lg border px-3 text-sm font-medium capitalize ${filter === state ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300 bg-white"}`}>
+                {filter}
+              </Link>
+            ))}
+          </nav>
+          <p className="records-muted text-sm">
+            {state === "active" ? "Manage the schedule for each target." :
+              "Open an assignment to see when it can restart. Saved entries stay in the Log Book."}
           </p>
           {attachments.length === 0 ? (
-            <p className="text-sm text-zinc-500">No Attachments yet.</p>
+            <p className="text-sm text-zinc-500">No {state} assignments.</p>
           ) : (
-            <div className="overflow-x-auto rounded-md border border-zinc-200">
-              <table className="min-w-full text-left text-sm">
-                <thead className="bg-zinc-50 text-xs text-zinc-600">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">Log</th>
-                    <th className="px-3 py-2 font-medium">Where</th>
-                    <th className="px-3 py-2 font-medium">Schedule</th>
-                    <th className="px-3 py-2 font-medium">Department</th>
-                    <th className="px-3 py-2 font-medium">State</th>
-                    <th className="px-3 py-2 font-medium">Starts</th>
-                    <th className="px-3 py-2 font-medium"> </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 bg-white">
-                  {attachments.map((row) => (
-                    <tr key={row.id}>
-                      <td className="px-3 py-2 font-medium text-zinc-900">{row.displayName}</td>
-                      <td className="px-3 py-2 text-xs text-zinc-600">
-                        {row.targetHref && row.targetLabel ? (
-                          <Link href={row.targetHref} className="underline-offset-2 hover:underline">
-                            {row.targetLabel}
-                          </Link>
-                        ) : (
-                          (row.targetLabel ?? "—")
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-zinc-600">{row.timingSummary}</td>
-                      <td className="px-3 py-2 text-xs text-zinc-600">
-                        {row.departmentName ?? "—"}
-                      </td>
-                      <td className="px-3 py-2 text-xs font-medium">{row.primaryStateLabel}</td>
-                      <td className="px-3 py-2 text-xs text-zinc-600">
-                        {row.startsOnLabel ?? row.effectiveLabel}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Link
-                          href={row.editHref}
-                          className="text-xs font-medium underline underline-offset-2"
-                        >
-                          Edit
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="divide-y divide-slate-200 border-t border-slate-200">
+              {attachments.map((row) => (
+                <li key={row.id} className="grid items-center gap-3 py-4 sm:grid-cols-2 xl:grid-cols-[1.3fr_1fr_1.2fr_auto]">
+                  <div>
+                    <p className="font-semibold">{row.displayName}</p>
+                    <p className="records-muted mt-1 text-sm">
+                      {row.catalogName !== row.displayName ? `${row.catalogName} · ` : ""}Version {row.catalogVersion}
+                    </p>
+                  </div>
+                  <div className="text-sm">
+                    {row.targetHref && row.targetLabel ? (
+                      <Link href={row.targetHref} className="inline-flex min-h-11 items-center font-medium text-teal-800 underline underline-offset-2">
+                        {row.targetLabel}
+                      </Link>
+                    ) : <p className="font-medium">{row.targetLabel ?? "Target unavailable"}</p>}
+                    <p className="records-muted">{row.departmentName ?? "Department unavailable"}</p>
+                  </div>
+                  <div className="space-y-1 text-sm">
+                    <p className={row.needsSetup && state === "active" ? "font-semibold text-amber-900" : "font-medium"}>
+                      {state === "active" ? row.primaryStateLabel : state === "paused" ? "Paused" : "Removed"}
+                    </p>
+                    <p>{row.timingSummary}</p>
+                    <p className="records-muted">
+                      {state === "active" ? row.startsOnLabel ?? row.effectiveLabel : `Original start · ${row.effectiveFromKey}`}
+                    </p>
+                  </div>
+                  <Link href={row.editHref} className="records-secondary justify-self-start sm:justify-self-end">
+                    {state === "active" ? "Edit" : state === "paused" ? "Resume or remove" : "Restore"}
+                    <span className="sr-only"> {row.displayName} · {row.targetLabel} · {row.departmentName}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       )}

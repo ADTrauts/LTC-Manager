@@ -1,5 +1,6 @@
 import PDFDocument from "pdfkit";
 
+import { followUpReading } from "./compose-compliance-report";
 import type { ComplianceAttachmentRef, ComplianceReport } from "./types";
 
 const MAX_EMBED_BYTES = 1_200_000;
@@ -44,10 +45,15 @@ export async function renderCompliancePdf(
   doc.text(`Missed ${report.summary.missed}`);
   doc.text(`Overdue ${report.summary.overdue}`);
   doc.text(`Waived ${report.summary.waived}`);
-  if (report.summary.notYetDue > 0) doc.text(`Not yet due ${report.summary.notYetDue}`);
+  if (report.summary.due > 0) doc.text(`Due now ${report.summary.due}`);
+  if (report.summary.upcoming > 0) doc.text(`Upcoming ${report.summary.upcoming}`);
+  if (report.summary.unavailable > 0) {
+    doc.text(`Unavailable rows ${report.summary.unavailable} · Excluded from scheduled totals`);
+  }
   if (report.summary.needsSetup > 0) doc.text(`Needs setup ${report.summary.needsSetup}`);
+  doc.text(`Exceptions ${report.summary.exceptions} · Completed checks with flagged results`);
+  if (report.summary.corrective > 0) doc.text(`With corrective action ${report.summary.corrective}`);
   if (report.summary.needsReview > 0) doc.text(`Needs review ${report.summary.needsReview}`);
-  doc.text(`Exceptions ${report.summary.exceptions}`);
   if (report.summary.averageInspectionScore != null) {
     doc.text(`Average inspection score ${report.summary.averageInspectionScore}%`);
     doc.text(`Failed inspections ${report.summary.failedInspections}`);
@@ -64,8 +70,12 @@ export async function renderCompliancePdf(
   for (const row of report.records) {
     ensureSpace(doc, 48);
     const slot = row.slot;
-    const value = slot.record?.valueNumber ?? slot.record?.valueText ?? "—";
-    const window = slot.windowStartLocal ? `${slot.windowStartLocal}–${slot.windowEndLocal ?? ""}` : "";
+    const value = slot.record?.valueNumber != null
+      ? `${slot.record.valueNumber}${slot.record.unit ? ` ${slot.record.unit}` : ""}`
+      : slot.record?.valueText ?? "—";
+    const window = slot.windowStartLocal ? `${slot.windowStartLocal}–${slot.windowEndLocal ?? ""}` : slot.cycleStableKey ?? "";
+    const version = slot.record?.templateVersion ?? slot.catalogVersion;
+    doc.text(`${slot.definitionLabel} · v${version}${row.recordId ? ` · ${row.recordId}` : ""}`);
     doc.text(
       `${slot.serviceDate}  ${slot.placeLabel ?? "—"}  ${window}  ${value}  ${slot.record?.recordedByLabel ?? ""}  ${row.statusLabel}${row.corrected ? "  Corrected" : ""}`,
     );
@@ -74,22 +84,18 @@ export async function renderCompliancePdf(
       for (const section of slot.inspection.sectionScores ?? []) {
         doc.text(`${section.label} ${section.earnedPoints}/${section.possiblePoints}${section.percentage != null ? ` ${section.percentage}%` : ""}`);
       }
-      for (const question of slot.inspection.questions) {
-        const mark = question.notApplicable ? "—" : question.outOfStandard ? "x" : "ok";
-        doc.text(`  ${mark}  ${question.field}: ${question.response}`);
-      }
     }
-    if (!slot.inspection) {
-      for (const answer of slot.scalarResponses ?? []) {
-        const unit = answer.unit ? ` ${answer.unit}` : "";
-        const status = answer.outOfStandard ? " · Out of standard" : "";
-        doc.text(`  ${answer.column}: ${answer.value}${unit}${status}`);
-      }
+    for (const answer of row.responses) {
+      const context = [answer.section, answer.group, answer.row].filter(Boolean).join(" · ");
+      const unit = answer.unit ? ` ${answer.unit}` : "";
+      const status = answer.outOfStandard ? " · Out of standard" : "";
+      const response = answer.notApplicable ? "N/A" : answer.response;
+      doc.text(`  ${context ? `${context} · ` : ""}${answer.field}: ${response}${unit}${status}`);
     }
-    for (const repeat of slot.repeatResponses ?? []) {
-      const mark = repeat.outOfStandard ? "Out of standard" : "In standard";
-      const rowLabel = repeat.row ? ` ${repeat.row}` : "";
-      doc.text(`  ${repeat.group}${rowLabel} · ${repeat.column}: ${repeat.value}${repeat.unit ? ` ${repeat.unit}` : ""} · ${repeat.group === "Calculated" ? "" : mark}`.trim());
+    if (slot.record?.correctiveActionText) doc.text(`Corrective action: ${slot.record.correctiveActionText}`);
+    for (const follow of slot.followUps) {
+      const status = follow.outOfStandard ? " · Out of standard" : "";
+      doc.text(`Recheck: ${followUpReading(follow)}${status}`);
     }
     if (slot.waiver) doc.text(`Waiver: ${slot.waiver.reason}`);
     if (row.issueLabel) doc.text(`Issue: ${row.issueLabel}`);
@@ -100,15 +106,9 @@ export async function renderCompliancePdf(
     doc.fontSize(12).text("Exceptions");
     doc.fontSize(9);
     for (const row of report.exceptions) {
-      ensureSpace(doc, 64);
+      ensureSpace(doc, 32);
       const slot = row.slot;
-      doc.text(
-        `${slot.serviceDate} ${slot.placeLabel ?? ""} ${slot.record?.valueNumber ?? slot.record?.valueText ?? ""}`,
-      );
-      if (slot.record?.correctiveActionText) doc.text(`Corrective action: ${slot.record.correctiveActionText}`);
-      for (const follow of slot.followUps) {
-        doc.text(`Recheck: ${follow.valueNumber ?? "Recorded"}${follow.outOfStandard ? "" : " — In standard"}`);
-      }
+      doc.text(`${slot.serviceDate} · ${slot.placeLabel ?? "—"} · ${slot.definitionLabel} · ${row.statusLabel} · ${row.recordId}`);
     }
   }
 

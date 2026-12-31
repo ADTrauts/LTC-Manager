@@ -34,8 +34,8 @@ export function CatalogInstallButton({ catalogStableKey, size = "compact" }: Pro
         }}
         className={
           size === "default"
-            ? "inline-flex min-h-11 items-center rounded-md bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
-            : "inline-flex min-h-9 items-center rounded-md border border-zinc-900 bg-zinc-900 px-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+            ? "inline-flex min-h-11 items-center rounded-md bg-teal-700 px-3 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-60"
+            : "inline-flex min-h-11 items-center rounded-md border border-teal-700 bg-teal-700 px-2.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60"
         }
       >
         {pending ? "Installing…" : "Install"}

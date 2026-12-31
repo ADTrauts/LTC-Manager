@@ -39,6 +39,7 @@ export type AuditRecordFact = {
   templateVersion: number;
   outOfStandard: boolean;
   valueNumber: number | null;
+  unit?: string;
   valueText: string | null;
   correctiveActionText: string | null;
   occurredAt: string | null;
@@ -58,6 +59,8 @@ export type AuditRecordFact = {
 };
 
 export type AuditWaiverFact = {
+  logAttachmentId?: string | null;
+  departmentId?: string;
   requirementKey: string;
   operationalDateKey: string;
   reason: string;
@@ -76,12 +79,14 @@ export type AuditRecordSlot = {
   catalogStableKey: string;
   catalogVersion: number;
   definitionLabel: string;
+  catalogLabel?: string;
   slotLabel?: string;
   recordForm: string;
   requirementSegmentId: string;
   attachmentStableKey: string;
   spaceId: string | null;
   assetId: string | null;
+  assetLabel?: string | null;
   unitId: string | null;
   cycleStableKey: string | null;
   windowStartLocal: string | null;
@@ -96,6 +101,7 @@ export type AuditRecordSlot = {
     recordedAt: string | null;
     recordedByLabel: string | null;
     valueNumber: number | null;
+    unit?: string;
     valueText: string | null;
     outOfStandard: boolean;
     correctiveActionText: string | null;
@@ -104,7 +110,10 @@ export type AuditRecordSlot = {
   } | null;
   followUps: Array<{
     id: string;
+    followsRecordId?: string | null;
+    answerSummary?: string;
     valueNumber: number | null;
+    unit?: string;
     occurredAt: string | null;
     recordedAt: string | null;
     recordedByLabel: string | null;
@@ -116,6 +125,8 @@ export type AuditRecordSlot = {
     criticalFailureCount: number;
     exceptionCount?: number;
     questions: Array<{
+      fieldKey?: string;
+      unit?: string;
       field: string;
       response: string;
       notApplicable: boolean;
@@ -134,12 +145,14 @@ export type AuditRecordSlot = {
     }>;
   } | null;
   scalarResponses?: Array<{
+    fieldKey?: string;
     column: string;
     value: string;
     unit: string;
     outOfStandard: boolean;
   }>;
   repeatResponses?: Array<{
+    fieldKey?: string;
     group: string;
     row: string;
     column: string;
@@ -170,10 +183,14 @@ export type AuditOperationalRecordsInput = {
   catalogStableKey?: string | null;
   segments: readonly (LogExpectationHistorySegment & { waiverAllowed?: boolean })[];
   spaces: readonly AuditSpaceFact[];
+  /** Names are current display hints only. A name cannot establish a historical room. */
+  assetLabels?: ReadonlyMap<string, string>;
   placeNames: readonly PlaceNameChangeFact[];
   records: readonly AuditRecordFact[];
   waivers: readonly AuditWaiverFact[];
   publishedCyclesByDate?: Readonly<Record<string, readonly PublishedCycleForLogs[]>>;
+  /** Scope unstamped expected windows to their operator, including dates without evidence. */
+  includesServiceDate?: (day: string) => boolean;
   /** Dates whose expectation came from legacy logs, not LogAttachment segments. */
   legacyLogDates?: readonly string[];
 };
@@ -200,9 +217,10 @@ function historySegment(segment: LogExpectationHistorySegment): ReviewAttachment
 export function scopeAuditSlots(
   slots: readonly AuditRecordSlot[],
   spaceId: string | null | undefined,
+  assetId?: string | null,
 ): AuditRecordSlot[] {
-  if (!spaceId) return [...slots];
-  return slots.filter((slot) => slot.spaceId === spaceId);
+  // A direct room assignment never implies its equipment. Intersect, never silently widen.
+  return slots.filter((slot) => (!spaceId || slot.spaceId === spaceId) && (!assetId || slot.assetId === assetId));
 }
 
 export function recordExportSearchParams(input: {
@@ -211,6 +229,7 @@ export function recordExportSearchParams(input: {
   from: string;
   to: string;
   spaceId?: string | null;
+  assetId?: string | null;
 }): URLSearchParams {
   const params = new URLSearchParams({
     departmentId: input.departmentId,
@@ -219,6 +238,7 @@ export function recordExportSearchParams(input: {
     to: input.to,
   });
   if (input.spaceId) params.set("spaceId", input.spaceId);
+  if (input.assetId) params.set("assetId", input.assetId);
   return params;
 }
 
@@ -239,8 +259,35 @@ function recordMatchesSlot(record: AuditRecordFact, requirementKey: string): boo
   return record.requirementKey === requirementKey || record.logRequirementKey === requirementKey;
 }
 
+/** A failed recheck may itself be rechecked. Follow only links inside the report
+ * and this assignment. Keep the original check as the sole scheduled completion. */
+function linkedRechecks(
+  record: AuditRecordFact | null,
+  segment: LogExpectationHistorySegment,
+  byParent: ReadonlyMap<string, readonly AuditRecordFact[]>,
+): AuditRecordFact[] {
+  if (!record || !byParent.has(record.id)) return [];
+  const seen = new Set([record.id]);
+  const parents = [record.id];
+  const readings: AuditRecordFact[] = [];
+  for (let i = 0; i < parents.length; i++) {
+    for (const child of byParent.get(parents[i]!) ?? []) {
+      if (seen.has(child.id)) continue;
+      if (child.logAttachmentId != null && child.logAttachmentId !== segment.id) continue;
+      if (child.attachmentStableKey != null && child.attachmentStableKey !== segment.stableKey) continue;
+      if (segment.targetKind === "SPACE" && child.spaceId != null && child.spaceId !== segment.spaceId) continue;
+      seen.add(child.id);
+      readings.push(child);
+      parents.push(child.id);
+    }
+  }
+  // A stable sort retains parent-before-child order when timestamps tie.
+  const time = (row: AuditRecordFact) => row.occurredAt ?? row.recordedAt ?? row.operationalDateKey;
+  return readings.sort((a, b) => time(a).localeCompare(time(b)));
+}
+
 export function auditOperationalRecords(input: AuditOperationalRecordsInput): AuditRecordResult {
-  const keys = dateKeys(input.fromDateKey, input.toDateKey);
+  const keys = dateKeys(input.fromDateKey, input.toDateKey).filter((day) => input.includesServiceDate?.(day) ?? true);
   const segments = input.segments.filter((segment) => segment.departmentId === input.departmentId);
   const lineages = new Map<string, LogExpectationHistorySegment[]>();
   for (const segment of segments) {
@@ -255,11 +302,11 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
   const slots: AuditRecordSlot[] = [];
   const canonicalDates = new Set<string>();
   const seenRequirementKeys = new Set<string>();
-  // A recheck can fall on a later service date. Only its direct parent receives
-  // it, within the authorized report interval, even if the schedule is uncertain.
+  // Index only authorized dates and departments. A missing parent breaks the chain.
   const followUpsByParent = new Map<string, AuditRecordFact[]>();
   for (const row of input.records) {
     if (!row.followsRecordId) continue;
+    if (input.includesServiceDate && !input.includesServiceDate(row.operationalDateKey)) continue;
     if (row.departmentId != null && row.departmentId !== input.departmentId) continue;
     if (row.operationalDateKey < input.fromDateKey || row.operationalDateKey > input.toDateKey) continue;
     const group = followUpsByParent.get(row.followsRecordId) ?? [];
@@ -297,7 +344,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver: null,
             waiverAllowed: false,
-            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
+            followUps: linkedRechecks(record, segment, followUpsByParent),
             spaceId: segment.targetKind === "SPACE" ? segment.spaceId : null,
             cycleStableKey: null,
             windowStartLocal: null,
@@ -309,7 +356,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
       }
       const segment = catalogDefinitionForHistory(reliability.covering);
       if (input.catalogStableKey && segment.catalogStableKey !== input.catalogStableKey) continue;
-      const targets = targetsForSegment(segment, serviceDate, input);
+      const targets = targetsForSegment(segment);
       if (targets.length === 0) continue;
       canonicalDates.add(serviceDate);
 
@@ -337,11 +384,17 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
           const record =
             input.records.find(
               (row) =>
-                row.operationalDateKey === serviceDate && recordMatchesSlot(row, requirementKey),
+                row.operationalDateKey === serviceDate &&
+                (row.departmentId == null || row.departmentId === segment.departmentId) &&
+                (row.logAttachmentId == null || row.logAttachmentId === segment.id) &&
+                (row.attachmentStableKey == null || row.attachmentStableKey === segment.stableKey) &&
+                recordMatchesSlot(row, requirementKey),
             ) ?? null;
           const waiver =
             input.waivers.find(
-              (row) => row.requirementKey === requirementKey && row.operationalDateKey === serviceDate,
+              (row) => row.requirementKey === requirementKey && row.operationalDateKey === serviceDate &&
+                (row.departmentId == null || row.departmentId === segment.departmentId) &&
+                (row.logAttachmentId == null || row.logAttachmentId === segment.id),
             ) ?? null;
           const slotState = slotStateFor({
             liveState: bound.productState,
@@ -369,7 +422,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver,
             waiverAllowed: waiverBySegment.get(segment.id) === true,
-            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
+            followUps: linkedRechecks(record, segment, followUpsByParent),
             spaceId: target.spaceId,
             slotLabel: bound.cycleLabel?.trim() || bound.cycleStableKey || "",
             cycleStableKey: bound.cycleStableKey,
@@ -390,7 +443,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
   });
 
   const legacyDates = (input.legacyLogDates ?? []).filter(
-    (date) => date >= input.fromDateKey && date <= input.toDateKey && !canonicalDates.has(date),
+    (date) => date >= input.fromDateKey && date <= input.toDateKey && !canonicalDates.has(date) && (input.includesServiceDate?.(date) ?? true),
   );
 
   return { fromDateKey: input.fromDateKey, toDateKey: input.toDateKey, slots, legacyDates };
@@ -407,6 +460,7 @@ function attributableRecords(
   const seen = new Set<string>();
   const keys = new Map<string, Set<string>>();
   for (const record of input.records) {
+    if (record.requirementKey.startsWith("adhoc|") || record.requirementKey.startsWith("followup|")) continue;
     if (record.followsRecordId || record.operationalDateKey !== serviceDate || seen.has(record.id)) continue;
     if (record.departmentId != null && record.departmentId !== input.departmentId) continue;
     const matches = segments.filter((segment) => {
@@ -437,6 +491,33 @@ function attributableRecords(
     saved.push({ segment: matches[0]!, record });
   }
   return saved;
+}
+
+/** Rechecks remain children of the completed check. Render their own saved labels and units. */
+function recheckAnswerSummary(row: AuditRecordFact): string | undefined {
+  const repeated = row.repeatResponses ?? [];
+  const scalar = row.scalarResponses ?? [];
+  // Preserve the simple numeric representation for ordinary single readings.
+  if (!repeated.length && row.valueNumber != null && scalar.length <= 1) return undefined;
+  const parts: string[] = [];
+  const ordinal = new Map<string, Map<string, number>>();
+  function append(label: string, answer: { value: string; unit: string; outOfStandard: boolean }) {
+    if (answer.value === "") return;
+    const unit = answer.unit ? ` ${answer.unit}` : "";
+    parts.push(`${label}: ${answer.value}${unit}${answer.outOfStandard ? " (flagged)" : ""}`);
+  }
+  for (const answer of scalar) append(answer.column, answer);
+  if (!scalar.length && row.valueNumber != null) {
+    parts.push(row.unit ? `${row.valueNumber} ${row.unit}` : String(row.valueNumber));
+  }
+  for (const answer of repeated) {
+    const group = ordinal.get(answer.group) ?? new Map<string, number>();
+    ordinal.set(answer.group, group);
+    if (answer.row && !group.has(answer.row)) group.set(answer.row, group.size + 1);
+    const rowNumber = answer.row ? ` ${group.get(answer.row)}` : "";
+    append(`${answer.group}${rowNumber} · ${answer.column}`, answer);
+  }
+  return parts.join(" · ") || row.valueText || undefined;
 }
 
 function auditSlot(args: {
@@ -470,26 +551,35 @@ function auditSlot(args: {
         })
       : null;
   const record = args.record;
+  const assetId = args.segment.targetKind === "ASSET" ? args.segment.assetId : null;
+  const assetLabel = assetId ? args.input.assetLabels?.get(assetId) ?? null : null;
+  const recordedAt = record?.placeLabelSnapshot?.trim();
+  const equipmentPlace = assetId
+    ? [assetLabel ? `${assetLabel} (current name)` : "Equipment", recordedAt ? `Recorded at ${recordedAt}` : null]
+        .filter(Boolean).join(" · ")
+    : null;
   return {
     serviceDate: args.serviceDate,
     departmentId: args.segment.departmentId,
     catalogStableKey: args.segment.catalogStableKey,
     catalogVersion: args.segment.catalogVersion,
     slotLabel: args.slotLabel,
+    catalogLabel: args.segment.catalogDefinition.name,
     definitionLabel: args.segment.localDisplayLabel?.trim() || args.segment.catalogDefinition.name,
     recordForm: auditRecordFormLabel(args.segment),
     requirementSegmentId: args.segment.id,
     attachmentStableKey: args.segment.stableKey,
     spaceId: args.spaceId,
-    assetId: args.segment.assetId,
+    assetId,
+    assetLabel,
     unitId: args.segment.unitId,
     cycleStableKey: args.cycleStableKey,
     windowStartLocal: args.windowStartLocal,
     windowEndLocal: args.windowEndLocal,
     requirementKey: args.requirementKey,
     slotState: args.slotState,
-    placeLabel: place?.label ?? null,
-    placeLabelCertainty: place?.certainty ?? null,
+    placeLabel: equipmentPlace ?? place?.label ?? null,
+    placeLabelCertainty: assetId ? (recordedAt ? "SNAPSHOT" : null) : place?.certainty ?? null,
     record: record
       ? {
           id: record.id,
@@ -497,6 +587,7 @@ function auditSlot(args: {
           recordedAt: record.recordedAt,
           recordedByLabel: record.recordedByLabel,
           valueNumber: record.valueNumber,
+          unit: record.unit,
           valueText: record.valueText,
           outOfStandard: record.outOfStandard,
           correctiveActionText: record.correctiveActionText,
@@ -506,14 +597,17 @@ function auditSlot(args: {
       : null,
     followUps: args.followUps.map((row) => ({
       id: row.id,
+      followsRecordId: row.followsRecordId,
+      answerSummary: recheckAnswerSummary(row),
       valueNumber: row.valueNumber,
+      unit: row.unit,
       occurredAt: row.occurredAt,
       recordedAt: row.recordedAt,
       recordedByLabel: row.recordedByLabel,
       outOfStandard: row.outOfStandard,
     })),
     corrections: record?.corrections ?? [],
-    waiver: args.waiver
+    waiver: !record && args.waiver
       ? {
           reason: args.waiver.reason,
           actorLabel: args.waiver.actorLabel,
@@ -530,8 +624,6 @@ function auditSlot(args: {
 
 function targetsForSegment(
   segment: LogExpectationHistorySegment,
-  _serviceDate: string,
-  _input: AuditOperationalRecordsInput,
 ): Array<{ spaceId: string | null }> {
   if (segment.targetKind === "SPACE") return [{ spaceId: segment.spaceId }];
   return [{ spaceId: null }];
@@ -611,12 +703,21 @@ export function auditRecordsToCsv(slots: readonly AuditRecordSlot[]): string {
     "response",
     "notApplicable",
     "occurrenceState",
+    "requirementKey",
+    "recordId",
+    "assetId",
+    "unit",
+    "waiverReason",
+    "waivedAt",
+    "followUpIds",
+    "followUpUnits",
+    "followUpDetails",
+    "corrected",
   ];
   const lines = [header.join(",")];
   for (const slot of slots) {
     const followUp = slot.followUps
-      .map((row) => row.valueNumber ?? "")
-      .filter((value) => value !== "")
+      .map((row) => row.valueNumber ?? row.answerSummary ?? "")
       .join("|");
     const questions = slot.inspection?.questions ?? [];
     const bodies = questions.length > 0 ? questions : [null];
@@ -627,19 +728,19 @@ export function auditRecordsToCsv(slots: readonly AuditRecordSlot[]): string {
           slot.departmentId,
           csv(slot.definitionLabel),
           slot.recordForm,
-          String(slot.catalogVersion),
+          String(slot.record?.templateVersion ?? slot.catalogVersion),
           slot.requirementSegmentId,
           csv(slot.placeLabel ?? ""),
           slot.windowStartLocal ?? "",
           slot.windowEndLocal ?? "",
           slot.cycleStableKey ?? "",
           slot.slotState,
-          question ? question.response : (slot.record?.valueNumber ?? slot.record?.valueText ?? ""),
+          csv(String(question ? question.response : (slot.record?.valueNumber ?? slot.record?.valueText ?? ""))),
           slot.record?.recordedAt ?? "",
           csv(slot.record?.recordedByLabel ?? slot.waiver?.actorLabel ?? ""),
           question ? String(question.outOfStandard) : slot.record ? String(slot.record.outOfStandard) : "",
           csv(slot.record?.correctiveActionText ?? ""),
-          followUp,
+          csv(followUp),
           slot.source,
           slot.inspection?.percentage ?? "",
           slot.inspection?.outcome ?? "",
@@ -648,6 +749,16 @@ export function auditRecordsToCsv(slots: readonly AuditRecordSlot[]): string {
           csv(question?.response ?? ""),
           question ? String(question.notApplicable) : "",
           slot.slotState,
+          csv(slot.requirementKey),
+          csv(slot.record?.id ?? ""),
+          csv(slot.assetId ?? ""),
+          csv(question?.unit ?? slot.record?.unit ?? ""),
+          csv(slot.waiver?.reason ?? ""),
+          csv(slot.waiver?.recordedAt ?? ""),
+          csv(slot.followUps.map((row) => row.id).join("|")),
+          csv(slot.followUps.map((row) => row.unit ?? "").join("|")),
+          csv(slot.followUps.map((row) => row.answerSummary ?? "").join("|")),
+          slot.record ? String(slot.corrections.length > 0) : "",
         ].join(","),
       );
     }
@@ -656,6 +767,6 @@ export function auditRecordsToCsv(slots: readonly AuditRecordSlot[]): string {
 }
 
 function csv(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`;
+  if (/[",\r\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`;
   return value;
 }

@@ -5,6 +5,7 @@
  * SPACE, UNIT, DEPARTMENT, FACILITY, or ASSET.
  */
 
+import { attachmentAppliesOn } from "./effective-from";
 import type { LogAttachmentTarget, LogRequirement } from "@/lib/logs-architecture/types";
 
 export type LocationLogApplicabilitySource =
@@ -67,8 +68,11 @@ export function describeLogApplicability(input: {
 export function matchLogAttachmentToLocation(
   attachment: LocationLogAttachmentRow,
   context: LocationLogMatchContext,
+  period?: { effectiveFrom: Date; effectiveTo: Date | null; day: string },
 ): LocationLogMatch | null {
-  if (attachment.status === "RETIRED") return null;
+  if (period) {
+    if (!attachmentAppliesOn({ ...period, status: attachment.status }, period.day)) return null;
+  } else if (attachment.status === "RETIRED") return null;
   if (attachment.departmentId !== context.departmentId) return null;
 
   switch (attachment.targetKind) {

@@ -7,6 +7,7 @@ import { pilotTimeZone, prepareTimelineLunchFixture } from "./timeline-lunch-fix
  */
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -336,6 +337,61 @@ async function main() {
       departmentId: dietary.id,
       actorUserId: gm.id,
     });
+    // Dedicated to the Records tablet journey. Keep the offline room's checks independent.
+    const { createLogAttachment } = await tsImport(
+      "../../src/lib/canonical-logs/attachment-service.ts", import.meta.url,
+    );
+    const machine = await db.asset.create({
+      data: {
+        unitId: room.unitId, spaceId: room.id, departmentId: dietary.id,
+        assetCode: "PILOT-RECORDS-PPM", name: "Pilot chemical dishwasher", equipmentType: "CHEMICAL_DISHWASHER",
+      },
+    });
+    const chemical = await db.catalogLogDefinition.findFirstOrThrow({
+      where: { stableKey: "low_temp_chemical_dishwasher_log", status: "PUBLISHED", ownerKind: "VSSYL" },
+      orderBy: { version: "desc" },
+    });
+    const dishwasher = {
+      facilityId: facility.id, departmentId: dietary.id, catalogDefinitionId: chemical.id,
+      target: { kind: "ASSET", assetId: machine.id }, localDisplayLabel: "Sanitizer concentration (ppm)",
+    };
+    const reading = await createLogAttachment(db, {
+      ...dishwasher, timingMode: "AD_HOC", allowAdHoc: true, effectiveFromKey: serviceDateKey,
+    });
+
+    // Reports show scheduled checks only. Close yesterday's assignment before today's
+    // as-needed successor so the historical reading creates no work for other tests.
+    const priorDay = new Date(serviceDate);
+    priorDay.setUTCDate(priorDay.getUTCDate() - 1);
+    const reportDay = toServiceDateKey(priorDay);
+    const scheduled = await createLogAttachment(db, {
+      ...dishwasher, timingMode: "DAILY_WINDOWS", allowAdHoc: false,
+      dailyWindows: [{ label: "Pilot dinner", startLocal: "16:00", endLocal: "18:00" }],
+      effectiveFromKey: reportDay, effectiveToKey: reportDay,
+    });
+    // Use the runner's registered tsx loader so the submission's relative imports resolve from disk.
+    const loadModule = createRequire(import.meta.url);
+    const { resolveLogRequirementsForAttachment } = loadModule("../../src/lib/canonical-logs/resolve-log-requirements.ts");
+    const { submitCanonicalLogSubmission } = loadModule("../../src/lib/canonical-logs/submit-canonical-log.ts");
+    const [slot] = resolveLogRequirementsForAttachment({
+      attachment: scheduled, operationalDateKey: reportDay, facilityTimezone: facility.timezone,
+      now, publishedCycles: [], existingRecords: [],
+    });
+    if (!slot?.windowStartsAt) throw new Error("Pilot dinner window did not resolve");
+    const occurredAt = new Date(slot.windowStartsAt.getTime() + 30 * 60_000);
+    const reportRecord = await submitCanonicalLogSubmission({
+      uid: staff.id, email: staff.email, name: "Pilot Staff", authKind: "user", authMethod: "PASSWORD",
+      scopeKind: "facility", role: "STAFF", facilityId: facility.id, primaryDepartmentId: dietary.id, sessionVersion: 0,
+    }, {
+      client: db, facilityId: facility.id, departmentId: dietary.id, logAttachmentId: scheduled.id,
+      operationalDateKey: reportDay, requirementKey: slot.requirementKey, cycleLabel: slot.cycleLabel,
+      windowStartLocal: slot.windowStartLocal, windowEndLocal: slot.windowEndLocal,
+      occurredAt, now: occurredAt,
+      values: [
+        { fieldKey: "sanitizer_concentration", valueNumber: 120 },
+        { fieldKey: "result", valueText: "PASS" },
+      ],
+    });
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
@@ -351,6 +407,10 @@ async function main() {
           serveryUnitId: primaryServery.id,
           serveryUnitName: primaryServery.name,
           assignmentRoom: room,
+          readingAttachmentId: reading.id,
+          reportDay,
+          reportRecordId: reportRecord.id,
+          reportFormName: chemical.name,
           serveryCount: serverys.length,
           supervisorEmail: supervisor.email,
           gmEmail: gm.email,

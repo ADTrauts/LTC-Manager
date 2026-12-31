@@ -3,6 +3,7 @@
  * One Catalog Log, many Attachments. Unassign retires; Evidence stays.
  */
 
+import { lockLogWrite } from "./log-write-lock";
 import type { PrismaClient, UnitHierarchyRole } from "@prisma/client";
 
 import { catalogFormsWhereForViewer } from "@/lib/department-authority/catalog-forms";
@@ -22,6 +23,7 @@ import { loadCycleOptionsForDepartment, cycleLabelMap } from "./cycle-options";
 import { resolveDefaultAttachmentEffectiveFromKey } from "./effective-from";
 import { createLogAttachment, setLogAttachmentStatus } from "./attachment-service";
 import {
+  catalogAssignmentReview,
   computeCatalogAssignDiff,
   targetAssignKey,
   type CatalogAssignKind,
@@ -351,6 +353,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -409,6 +412,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -465,6 +469,7 @@ export async function loadCatalogAssignView(input: {
         suggested,
         assigned: isAssigned,
         attachmentId: assigned.get(key) ?? null,
+        proposedTiming: timing.timingSummary,
         disabled,
         disabledReason,
       },
@@ -503,6 +508,7 @@ export async function loadCatalogAssignView(input: {
       suggested,
       assigned: isAssigned,
       attachmentId: assigned.get(key) ?? null,
+      proposedTiming: timing.timingSummary,
       disabled,
       disabledReason,
     };
@@ -528,14 +534,26 @@ export async function loadCatalogAssignView(input: {
   };
 }
 
-export async function applyCatalogAssignSelection(input: {
+type CatalogAssignInput = {
   client: PrismaClient;
   facilityId: string;
   session?: DepartmentAccessSession;
   catalogStableKey: string;
   selectedKeys: readonly string[];
+  expectedReview: string;
   now?: Date;
-}): Promise<{ added: number; removed: number; skipped: number }> {
+};
+
+export async function applyCatalogAssignSelection(input: CatalogAssignInput) {
+  return input.client.$transaction(async (tx) => {
+    await lockLogWrite(tx, "assignment", input.facilityId, input.catalogStableKey);
+    // The view and cycle readers take a full client type but only read delegates.
+    // Use this same transaction for the review, timing and every placement.
+    return applyReviewedSelection({ ...input, client: tx as unknown as PrismaClient });
+  });
+}
+
+async function applyReviewedSelection(input: CatalogAssignInput) {
   const view = await loadCatalogAssignView(input);
   if (!view) throw new Error("Published Catalog Log not found.");
 
@@ -551,6 +569,10 @@ export async function applyCatalogAssignSelection(input: {
   });
 
   const diff = computeCatalogAssignDiff({ selectedKeys, liveAssignments });
+  if (selectedKeys.length !== input.selectedKeys.length ||
+      input.expectedReview !== catalogAssignmentReview(view, diff)) {
+    throw new Error("Assignments, eligibility or dates changed. Reload and review the targets again.");
+  }
   const catalog = await input.client.catalogLogDefinition.findUnique({
     where: { id: view.catalogDefinitionId },
     select: {
@@ -586,48 +608,48 @@ export async function applyCatalogAssignSelection(input: {
     });
   }
 
-  await input.client.$transaction(async (tx) => {
-    const db = tx as unknown as PrismaClient;
-    for (const { attachmentId } of diff.remove) {
-      await setLogAttachmentStatus(db, {
-        facilityId: input.facilityId,
-        session: input.session,
-        attachmentId,
-        status: "RETIRED",
-        now: input.now,
-      });
+  const db = input.client;
+  for (const { attachmentId } of diff.remove) {
+    await setLogAttachmentStatus(db, {
+      facilityId: input.facilityId,
+      session: input.session,
+      attachmentId,
+      status: "RETIRED",
+      now: input.now,
+    });
+  }
+  for (const key of diff.addKeys) {
+    const row = byKey.get(key);
+    if (!row?.departmentId) throw new Error("The target needs a responsible department.");
+    const timing = await timingFor(row.departmentId);
+    if (timing.needsSetup || timing.timingSummary !== row.proposedTiming) {
+      throw new Error("The schedule changed. Reload and review the targets again.");
     }
-    for (const key of diff.addKeys) {
-      const row = byKey.get(key);
-      if (!row?.departmentId) continue;
-      const timing = await timingFor(row.departmentId);
-      if (timing.needsSetup) continue;
-      const target =
-        row.kind === "ASSET"
-          ? { kind: "ASSET" as const, assetId: row.id }
-          : row.kind === "SPACE"
-            ? { kind: "SPACE" as const, spaceId: row.id }
-            : row.kind === "UNIT"
-              ? { kind: "UNIT" as const, unitId: row.id }
-              : { kind: "DEPARTMENT" as const, targetDepartmentId: row.id };
-      await createLogAttachment(db, {
-        facilityId: input.facilityId,
-        session: input.session,
-        departmentId: row.departmentId,
-        catalogDefinitionId: view.catalogDefinitionId,
-        target,
-        timingMode: timing.timingMode,
-        dailyWindows: timing.dailyWindows,
-        cycleStableKeys: timing.cycleStableKeys,
-        calendarCadence: timing.calendarCadence,
-        calendarDaysOfWeek: timing.calendarDaysOfWeek,
-        calendarDayOfMonth: timing.calendarDayOfMonth,
-        calendarDueTimeLocal: timing.calendarDueTimeLocal,
-        allowAdHoc: timing.allowAdHoc,
-        effectiveFromKey: view.effectiveFromKey,
-      });
-    }
-  });
+    const target =
+      row.kind === "ASSET"
+        ? { kind: "ASSET" as const, assetId: row.id }
+        : row.kind === "SPACE"
+          ? { kind: "SPACE" as const, spaceId: row.id }
+          : row.kind === "UNIT"
+            ? { kind: "UNIT" as const, unitId: row.id }
+            : { kind: "DEPARTMENT" as const, targetDepartmentId: row.id };
+    await createLogAttachment(db, {
+      facilityId: input.facilityId,
+      session: input.session,
+      departmentId: row.departmentId,
+      catalogDefinitionId: view.catalogDefinitionId,
+      target,
+      timingMode: timing.timingMode,
+      dailyWindows: timing.dailyWindows,
+      cycleStableKeys: timing.cycleStableKeys,
+      calendarCadence: timing.calendarCadence,
+      calendarDaysOfWeek: timing.calendarDaysOfWeek,
+      calendarDayOfMonth: timing.calendarDayOfMonth,
+      calendarDueTimeLocal: timing.calendarDueTimeLocal,
+      allowAdHoc: timing.allowAdHoc,
+      effectiveFromKey: view.effectiveFromKey,
+    });
+  }
 
   return {
     added: diff.addKeys.length,
