@@ -46,6 +46,7 @@ export async function enterAccountContextAction(): Promise<void> {
       userId: identity.identity.uid,
       sessionVersion: identity.identity.sessionVersion,
       deviceSessionId: identity.identity.session.deviceSessionId,
+      deviceExpiresAt: identity.identity.session.exp,
     });
   } catch (error) {
     if (error instanceof ContextEntryError) {
@@ -76,6 +77,7 @@ export async function enterContextAction(formData: FormData): Promise<void> {
       contextKey,
       sessionVersion: identity.identity.sessionVersion,
       deviceSessionId: identity.identity.session.deviceSessionId,
+      deviceExpiresAt: identity.identity.session.exp,
     });
   } catch (error) {
     if (error instanceof ContextEntryError) {

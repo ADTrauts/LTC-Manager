@@ -102,7 +102,7 @@ export async function POST(request: Request) {
         ? ONBOARDING_ENTRY_PATH
         : landing.redirectPath,
     });
-    applyAuthenticatedUserLandingCookies(response.cookies, landing);
+    await applyAuthenticatedUserLandingCookies(response.cookies, landing);
     return response;
   } catch (error) {
     if (error instanceof PostAuthRoutingError) {

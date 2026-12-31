@@ -5,7 +5,7 @@ import type { DeviceSession } from "@prisma/client";
 
 import { createSessionToken, verifySessionToken, type FacilitySession } from "@/lib/auth";
 import { needsPinReview } from "@/lib/offline/space/pin-handoff";
-import { deviceRevoked, observeDevice, ownDevices, revokeOtherDevices } from "./device-sessions";
+import { deviceRevoked, observeDevice, ownDevices, registerLogin, revokeOtherDevices } from "./device-sessions";
 import { endSignedOutPinCredential, type PrismaLike, validateSessionAuthority } from "./session-version";
 
 const now = Math.floor(Date.now()/1000);
@@ -37,6 +37,7 @@ function fixture() {
       findUniqueOrThrow: (input: Parameters<typeof select>[0]) => select(input)[0],
       findFirst: (input: Parameters<typeof select>[0]) => select(input)[0] ?? null,
       findMany: select,
+      deleteMany: async () => ({ count: 0 }),
       createMany: ({ data }: { data: Partial<DeviceSession>[] }) => {
         for (const row of data) {
           if (!rows.some(r => r.sessionKey === row.sessionKey)) rows.push({
@@ -116,4 +117,17 @@ test("a different login under the same PIN version must review the original work
   assert.equal(needsPinReview(meta,a),false);
   assert.equal(needsPinReview(meta,b),true);
   assert.equal(needsPinReview({},b),true);
+});
+
+test("a new grant can be revoked before it checks in or opens the account menu", async () => {
+  const { db } = fixture();
+  const a = login(), b = login();
+  const current = await observeDevice(db, a, "iPad");
+  assert.ok(current);
+  await registerLogin(db, b, null, "iPad");
+  const list = await ownDevices(db, a, current.id);
+  assert.equal(list.length, 2);
+  assert.equal(await revokeOtherDevices(db, a, current.id), true);
+  assert.equal(await deviceRevoked(db, b), true);
+  assert.equal(await deviceRevoked(db, a), false);
 });

@@ -100,7 +100,7 @@ export async function POST(request: Request) {
     });
 
     const response = NextResponse.json({ ok: true, nextPath });
-    applyAuthenticatedUserLandingCookies(response.cookies, landing);
+    await applyAuthenticatedUserLandingCookies(response.cookies, landing);
     return response;
   } catch (error) {
     if (error instanceof PostAuthRoutingError) {

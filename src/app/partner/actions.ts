@@ -62,6 +62,7 @@ export async function enterPartnerFacilityAction(formData: FormData): Promise<vo
     facilityPartnerOrganizationId: authorization.facilityPartnerOrganizationId,
     sessionVersion: user.sessionVersion,
     deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, getCookieOptions());

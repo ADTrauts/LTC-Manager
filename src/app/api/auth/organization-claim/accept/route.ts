@@ -117,6 +117,7 @@ export async function POST(request: Request) {
     }
     const landing = await enterGrantedContext(prisma, {
       deviceSessionId: continuing?.deviceSessionId,
+      deviceExpiresAt: continuing?.exp,
       userId: user.id,
       contextKey: organizationContextKey(result.organizationId),
       sessionVersion: user.sessionVersion,
@@ -126,7 +127,7 @@ export async function POST(request: Request) {
       ok: true,
       nextPath: landing.redirectPath,
     });
-    applyAuthenticatedUserLandingCookies(response.cookies, landing);
+    await applyAuthenticatedUserLandingCookies(response.cookies, landing);
     return response;
   } catch (error) {
     if (error instanceof OrganizationClaimError) {

@@ -131,6 +131,7 @@ export async function setUserActiveFacilityAction(formData: FormData) {
         primaryDepartmentId: switchResult.primaryDepartmentId,
         sessionVersion: user.sessionVersion,
         deviceSessionId: session.deviceSessionId,
+        deviceExpiresAt: session.exp,
       });
       jar.set(SESSION_COOKIE, token, getCookieOptions());
       jar.set(DEVICE_FACILITY_COOKIE, switchResult.facilityId, getDeviceCookieOptions());

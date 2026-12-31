@@ -42,6 +42,7 @@ export async function POST(request: NextRequest) {
       contextKey,
       sessionVersion: identity.identity.sessionVersion,
       deviceSessionId: identity.identity.session.deviceSessionId,
+      deviceExpiresAt: identity.identity.session.exp,
     });
   } catch (error) {
     if (error instanceof ContextEntryError) {

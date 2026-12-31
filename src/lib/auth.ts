@@ -211,9 +211,17 @@ function getJwtSecret() {
   return new TextEncoder().encode(secret);
 }
 
+/** A workspace change is not a new authentication. Keep the original login deadline. */
+function loginDeadline(payload: { deviceSessionId?: string; deviceExpiresAt?: number }) {
+  const limit = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  return payload.deviceSessionId && payload.deviceExpiresAt !== undefined
+    ? Math.min(payload.deviceExpiresAt, limit) : limit;
+}
+
 /** Mint a facility-scoped session (facility-native Users and Employees). */
 export async function createSessionToken(payload: {
   deviceSessionId?: string;
+  deviceExpiresAt?: number;
   uid: string;
   authKind?: Exclude<AuthKind, "harbor_staff">;
   authMethod?: AuthMethod;
@@ -256,7 +264,7 @@ export async function createSessionToken(payload: {
   return withUserSessionKey(authKind, new SignJWT(body)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`))
+    .setExpirationTime(loginDeadline(payload)))
     .sign(getJwtSecret());
 }
 
@@ -266,6 +274,7 @@ export async function createSessionToken(payload: {
  */
 export async function createPartnerFacilitySessionToken(payload: {
   deviceSessionId?: string;
+  deviceExpiresAt?: number;
   uid: string;
   name: string;
   email: string;
@@ -300,13 +309,14 @@ export async function createPartnerFacilitySessionToken(payload: {
   return withUserSessionKey("user", new SignJWT(body)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`))
+    .setExpirationTime(loginDeadline(payload)))
     .sign(getJwtSecret());
 }
 
 /** Mint an account-scoped session. Authenticated User identity only — no workspace claims. */
 export async function createAccountSessionToken(payload: {
   deviceSessionId?: string;
+  deviceExpiresAt?: number;
   uid: string;
   name: string;
   email: string;
@@ -330,13 +340,14 @@ export async function createAccountSessionToken(payload: {
   return withUserSessionKey("user", new SignJWT(body)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`))
+    .setExpirationTime(loginDeadline(payload)))
     .sign(getJwtSecret());
 }
 
 /** Mint an organization-scoped session (organization-only Users). No Facility RoleKey. */
 export async function createOrganizationSessionToken(payload: {
   deviceSessionId?: string;
+  deviceExpiresAt?: number;
   uid: string;
   authMethod?: AuthMethod;
   name: string;
@@ -362,7 +373,7 @@ export async function createOrganizationSessionToken(payload: {
   return withUserSessionKey("user", new SignJWT(body)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_TTL_SECONDS}s`))
+    .setExpirationTime(loginDeadline(payload)))
     .sign(getJwtSecret());
 }
 

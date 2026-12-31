@@ -130,6 +130,7 @@ async function recoverInvalidUserContext(
     email: user.email,
     sessionVersion: user.sessionVersion,
     deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
   const response =
     surface === "API"
@@ -182,6 +183,7 @@ async function remintStaleInternalRole(
     primaryDepartmentId: session.primaryDepartmentId,
     sessionVersion: user.sessionVersion,
     deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
   return { token, role };
 }

@@ -34,9 +34,10 @@ export async function confirmSetupManagerInvitation(body: unknown) {
       contextKey: internalFacilityContextKey(accepted.facilityId),
       sessionVersion: user.sessionVersion,
       deviceSessionId: continuing?.deviceSessionId,
+      deviceExpiresAt: continuing?.exp,
     });
     const response = NextResponse.json({ ok: true, nextPath: landing.redirectPath });
-    applyAuthenticatedUserLandingCookies(response.cookies, landing);
+    await applyAuthenticatedUserLandingCookies(response.cookies, landing);
     return response;
   } catch (error) {
     return NextResponse.json({ error: error instanceof SetupInvitationError ? error.message : "Could not accept this invitation. Sign in to check your access before retrying." }, { status: 400 });

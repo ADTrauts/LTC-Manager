@@ -64,6 +64,7 @@ export async function POST(request: Request) {
     kioskUnitAccessWarning: session.kioskUnitAccessWarning === true ? true : undefined,
     sessionVersion: liveVersion,
     deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
 
   const response = NextResponse.json({ ok: true });

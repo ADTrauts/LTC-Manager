@@ -88,6 +88,7 @@ export async function POST(request: Request) {
       activeUnitId: null,
       sessionVersion: liveVersion,
       deviceSessionId: session.deviceSessionId,
+      deviceExpiresAt: session.exp,
     });
 
     const response = NextResponse.json({

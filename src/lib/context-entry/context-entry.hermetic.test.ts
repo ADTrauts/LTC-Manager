@@ -300,7 +300,7 @@ function createWorld() {
   };
 
   return {
-    db: db as never,
+    db: db as unknown as Parameters<typeof enterContext>[0],
     addUser(input: User) {
       users.push(input);
     },
@@ -609,7 +609,7 @@ test("enterContext does not call listAvailableContexts", () => {
 
 test("switching workspaces and recovering an account keep one device session", async () => {
   const world = sarahWorld();
-  const input = { userId: "sarah", sessionVersion: 3 };
+  const input = { userId: "sarah", sessionVersion: 3, deviceExpiresAt: Math.floor(Date.now() / 1000) + 900 };
   const first = await verifySessionToken((await enterAccountContext(world.db, input)).token);
   const second = await verifySessionToken((await enterAccountContext(world.db, input)).token);
   const deviceSessionId = first.deviceSessionId;
@@ -621,7 +621,9 @@ test("switching workspaces and recovering an account keep one device session", a
     const session = await verifySessionToken(entered.token);
     assert.equal(session.deviceSessionId, deviceSessionId);
     const reminted = await remintCurrentUserSession(world.db, { session, now: NOW });
-    assert.equal((await verifySessionToken(reminted.token)).deviceSessionId, deviceSessionId);
+    const rotated = await verifySessionToken(reminted.token);
+    assert.equal(rotated.deviceSessionId, deviceSessionId);
+    assert.equal(rotated.exp, input.deviceExpiresAt);
   }
 
   const entered = await enterContext(world.db, { ...input, deviceSessionId, contextKey: "organization:metz", now: NOW });

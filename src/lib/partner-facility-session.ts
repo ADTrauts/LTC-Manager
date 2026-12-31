@@ -152,6 +152,7 @@ export async function completePartnerFacilityTransition(
     organizationId: exit.organizationId,
     sessionVersion: user.sessionVersion,
     deviceSessionId: payload.deviceSessionId,
+    deviceExpiresAt: payload.exp,
   });
   return { outcome: "organization", token, organizationId: exit.organizationId };
 }

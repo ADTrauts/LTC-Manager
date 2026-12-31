@@ -53,6 +53,7 @@ export async function remintCurrentUserSession(
       userId: input.session.uid,
       sessionVersion: input.session.sessionVersion,
       deviceSessionId: input.session.deviceSessionId,
+      deviceExpiresAt: input.session.exp,
     });
     return { token: minted.token, kind: "account", fallbackToAccount: false };
   }
@@ -64,6 +65,7 @@ export async function remintCurrentUserSession(
       now: input.now,
       sessionVersion: input.session.sessionVersion,
       deviceSessionId: input.session.deviceSessionId,
+      deviceExpiresAt: input.session.exp,
     });
     return toWorkspaceResult(entered, false);
   } catch (error) {
@@ -72,6 +74,7 @@ export async function remintCurrentUserSession(
         userId: input.session.uid,
         sessionVersion: input.session.sessionVersion,
         deviceSessionId: input.session.deviceSessionId,
+        deviceExpiresAt: input.session.exp,
       });
       return { token: minted.token, kind: "account", fallbackToAccount: true };
     }

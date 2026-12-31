@@ -15,6 +15,7 @@ export type EnterGrantedContextInput = {
   contextKey: string;
   sessionVersion?: number;
   deviceSessionId?: string;
+  deviceExpiresAt?: number;
   now?: Date;
 };
 
@@ -54,6 +55,7 @@ export async function enterGrantedContext(
       now: input.now,
       sessionVersion: input.sessionVersion,
       deviceSessionId: input.deviceSessionId,
+      deviceExpiresAt: input.deviceExpiresAt,
     });
     return {
       kind: "context",
@@ -76,6 +78,7 @@ export async function enterGrantedContext(
           userId: input.userId,
           sessionVersion: input.sessionVersion,
           deviceSessionId: input.deviceSessionId,
+          deviceExpiresAt: input.deviceExpiresAt,
         });
         return {
           kind: "account",

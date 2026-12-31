@@ -205,6 +205,7 @@ export async function switchOrganizationAction(formData: FormData): Promise<void
     organizationId: selected.organizationId,
     sessionVersion: user.sessionVersion,
     deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, getCookieOptions());
