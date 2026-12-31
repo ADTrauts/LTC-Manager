@@ -26,8 +26,6 @@ function location(): ReviewLocationEntry {
     parentUnitLabel: "Central Kitchen",
     displayLabel: "Main Kitchen",
     displayLabelIsHistorical: false,
-    operationalTypeKey: "servery",
-    operationalTypeName: "Servery",
   };
 }
 
@@ -67,7 +65,6 @@ function coverage(overrides?: Partial<ReviewCoverageSlot>): ReviewCoverageSlot {
     templateVersion: 1,
     cycleStableKey: "breakfast",
     cycleLabel: "Breakfast",
-    operationalTypeKey: "servery",
     fillingAssignmentIds: ["oa-1"],
     ...overrides,
   };
@@ -374,7 +371,6 @@ test("space filter does not invent a unit operational row", () => {
           ...location(),
           spaceId: "space-2",
           displayLabel: "Retail",
-          operationalTypeName: "Retail",
         },
       ],
       evidence: {
@@ -512,4 +508,58 @@ test("review labels stay factual", () => {
   assert.equal(coverageStateLabel("uncovered"), "Uncovered");
   assert.equal(presenceExceptionLabel("reassigned"), "Reassigned");
   assert.match(unavailableExplanation("legacy_only_date"), /Historical expectation unavailable/);
+});
+
+test("day room choices identify a named room across 17 neighborhoods without relabeling evidence", () => {
+  const neighborhoods = Array.from({ length: 17 }, (_, index) =>
+    index === 1 ? "1B Lighthouse" : `Neighborhood ${index + 1}`,
+  );
+  for (const displayLabel of ["Servery", "Dining Room", "Room 101"]) {
+    const locations = neighborhoods.map((parentUnitLabel, index) => ({
+      ...location(),
+      spaceId: `space-${index}`,
+      parentUnitId: `unit-${index}`,
+      parentUnitLabel,
+      displayLabel,
+    }));
+    const day = model({
+      locations,
+      evidence: {
+        availability: { status: "evaluated", reason: null },
+        occurrences: [
+          evidence({ requirementKey: "selected", state: "not_complete" }),
+          evidence({ requirementKey: "sibling", state: "not_complete", spaceId: "space-2", parentUnitId: "unit-2" }),
+        ],
+      },
+    });
+    const choices = presentOperationalReviewDay(day).locationOptions;
+    assert.equal(new Set(choices.map((option) => option.displayLabel)).size, 17);
+    const label = `1B Lighthouse / ${displayLabel}`;
+    const matches = choices.filter((option) => option.displayLabel === label);
+    assert.deepEqual(matches, [{ spaceId: "space-1", displayLabel: label }]);
+
+    const selected = presentOperationalReviewDay(day, { spaceId: matches[0]!.spaceId });
+    assert.deepEqual(selected.locationOptions, choices);
+    assert.deepEqual(selected.locations.map((row) => row.spaceId), ["space-1"]);
+    assert.equal(selected.locations[0]?.displayLabel, displayLabel);
+    assert.deepEqual(selected.evidence.attention.map((row) => row.requirementKey), ["selected"]);
+    assert.equal(selected.evidence.attention[0]?.locationLabel, displayLabel);
+  }
+});
+
+test("room choices preserve qualified names and distinguish matching parents, missing parents and equal ID tails", () => {
+  const locations = [
+    { spaceId: "north", parentUnitLabel: "North", displayLabel: "North / Servery" },
+    { spaceId: "shared-one", parentUnitLabel: "South", displayLabel: "Dining Room" },
+    { spaceId: "shared-two", parentUnitLabel: " south ", displayLabel: "Dining  Room" },
+    { spaceId: "left-123456", parentUnitLabel: null, displayLabel: "Room 101" },
+    { spaceId: "right-123456", parentUnitLabel: " ", displayLabel: "Room 101" },
+    { spaceId: "kitchen", parentUnitLabel: null, displayLabel: "Main Kitchen" },
+  ].map((row) => ({ ...location(), ...row }));
+  const choices = presentOperationalReviewDay(model({ locations })).locationOptions;
+  assert.deepEqual(choices, presentOperationalReviewDay(model({ locations: [...locations].reverse() })).locationOptions);
+  assert.equal(new Set(choices.map((row) => row.displayLabel.toLowerCase().replace(/\s+/g, " "))).size, locations.length);
+  assert.equal(choices.find((row) => row.spaceId === "north")?.displayLabel, "North / Servery");
+  assert.equal(choices.find((row) => row.spaceId === "kitchen")?.displayLabel, "Main Kitchen");
+  assert.match(choices.find((row) => row.spaceId === "shared-one")!.displayLabel, /^South \/ Dining Room · /);
 });

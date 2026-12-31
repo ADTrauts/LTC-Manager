@@ -16,6 +16,7 @@ import {
   summarizeOperationalOccurrences,
 } from "@/lib/operational-occurrence/classify-operational-requirement";
 
+import { roomChoiceLabels } from "./room-choice-labels";
 import type {
   OperationalReviewDayViewModel,
   ReviewAssignmentActual,
@@ -1229,9 +1230,9 @@ export function presentOperationalReviewDay(
     isToday: Boolean(options?.todayKey && options.todayKey === model.serviceDate),
     facilityLabel: model.facilityLabel,
     departmentId: model.departmentId,
-    locationOptions: [...model.locations]
-      .sort((a, b) => compareLabel(a.displayLabel, b.displayLabel))
-      .map((row) => ({ spaceId: row.spaceId, displayLabel: row.displayLabel })),
+    locationOptions: [...roomChoiceLabels(model.locations)]
+      .sort((a, b) => compareLabel(a[1], b[1]))
+      .map(([spaceId, displayLabel]) => ({ spaceId, displayLabel })),
     empty: !hasAnyItem,
     emptyWithoutWorkOrders: !hasOtherItems,
     quiet:

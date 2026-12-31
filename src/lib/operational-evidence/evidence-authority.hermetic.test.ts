@@ -1,5 +1,6 @@
 import { equipmentRoomAtSubmission } from "../canonical-logs/submit-canonical-log";
-import { canOpenDepartmentBook, equipmentRoomLabel, eventPredicate, eventRegisterCsv, logBookDayHref, logBookQuery, savedRoomPredicate } from "./log-book";
+import { canOpenDepartmentBook, equipmentRoomLabel, eventPredicate, eventRegisterCsv, eventRegisterRoomLabel, logBookDayHref, logBookQuery, savedRoomPredicate } from "./log-book";
+import { logBookRoomChoices, selectedRoomLabel, type RoomReader } from "./record-room-choices";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -306,4 +307,52 @@ test("room filters and event exports use recorded equipment placement, never the
     placeLabelSnapshot: "Prep", assetId: "asset", templateSnapshotJson: { equipmentRoomId: "room-a" }, values: [],
   } as unknown as Parameters<typeof eventRegisterCsv>[0][number];
   assert.match(eventRegisterCsv([row], "Food"), /"Prep","","room-a","asset"/);
+});
+
+test("Log Book uses authorized current parent labels only for observed rooms and keeps retired choices", async () => {
+  let queries = 0;
+  const client = { unitSpace: { async findMany({ where }: { where: unknown }) {
+    queries++;
+    assert.deepEqual(where, {
+      facilityId: "f", isActive: true, id: { in: ["a", "b", "retired"] },
+      responsibilities: { some: { departmentId: { in: ["food"] } } },
+      OR: [{ unitId: null }, { unit: { facilityId: "f" } }],
+    });
+    return [
+      { id: "a", name: "Servery", unit: { facilityId: "f", name: "1B Lighthouse" } },
+      { id: "b", name: "Servery", unit: { facilityId: "f", name: "2A Garden" } },
+    ];
+  } } } as unknown as RoomReader;
+  const saved = new Map([["a", "Prep"], ["b", "Servery"], ["retired", "Former pantry"]]);
+  assert.deepEqual(await logBookRoomChoices(client, "f", "food", saved), new Map([
+    ["a", "1B Lighthouse / Servery"], ["b", "2A Garden / Servery"], ["retired", "Former pantry"],
+  ]));
+  assert.equal(saved.get("a"), "Prep");
+  assert.equal((await logBookRoomChoices(client, "f", "food", new Map())).size, 0);
+  assert.equal(queries, 1);
+});
+
+test("export room context requires a scoped match and never rewrites saved placement", async () => {
+  let queries = 0;
+  const client = { unitSpace: { async findMany({ where }: { where: { id: unknown; responsibilities: unknown } }) {
+    queries++;
+    assert.deepEqual(where.id, { in: ["a"] });
+    assert.deepEqual(where.responsibilities, { some: { departmentId: { in: ["food"] } } });
+    return [{ id: "a", name: "Dining Room", unit: { facilityId: "f", name: "1B Lighthouse" } }];
+  } } } as unknown as RoomReader;
+  const slot = { departmentId: "food", spaceId: "a", placeLabel: "Old dining hall" };
+  const slots = [slot, slot, { departmentId: "other", spaceId: "b" }];
+  const entry = {
+    facilityId: "f", departmentId: "food", spaceId: null, assetId: "stove",
+    placeLabelSnapshot: "Prep", templateSnapshotJson: { equipmentRoomId: "a" },
+  } as unknown as Parameters<typeof eventRegisterCsv>[0][number];
+  assert.equal(await selectedRoomLabel(client, "f", "unknown", slots), null);
+  assert.equal(await eventRegisterRoomLabel("f", "b", [entry], client), null);
+  assert.equal(await eventRegisterRoomLabel("other", "a", [entry], client), null);
+  assert.equal(queries, 0);
+  assert.equal(await selectedRoomLabel(client, "f", "a", slots), "1B Lighthouse / Dining Room");
+  assert.equal(await eventRegisterRoomLabel("f", "a", [entry], client), "1B Lighthouse / Dining Room");
+  assert.equal(queries, 2);
+  assert.equal(slot.placeLabel, "Old dining hall");
+  assert.equal(entry.placeLabelSnapshot, "Prep");
 });

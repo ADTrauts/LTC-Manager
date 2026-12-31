@@ -12,6 +12,7 @@ import { loadDepartmentVisibility } from "@/lib/department-authority/visibility"
 import { isFacilityAdministratorRole } from "@/lib/facility-admin";
 import { resolveDepartmentMembershipIds } from "@/lib/employee-membership";
 import { getSession } from "@/lib/auth";
+import { selectedRoomLabel } from "@/lib/operational-evidence/record-room-choices";
 import { loadFacilityTimezone } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
 import { getOperationalEmployeeIdForSession } from "@/lib/session-employee";
@@ -107,7 +108,7 @@ export async function GET(request: Request): Promise<Response> {
     });
   }
   const recordIds = slots.map((slot) => slot.record?.id).filter((id): id is string => Boolean(id));
-  const [attachmentRows, issueRows] = await Promise.all([
+  const [attachmentRows, issueRows, roomLabel] = await Promise.all([
     recordIds.length === 0
       ? Promise.resolve([])
       : prisma.operationalEvidenceAttachment.findMany({
@@ -119,6 +120,7 @@ export async function GET(request: Request): Promise<Response> {
           where: { facilityId: session.facilityId, originEvidenceRecordId: { in: recordIds } },
           select: { id: true, originEvidenceRecordId: true, status: true },
         }),
+    spaceId ? selectedRoomLabel(prisma, session.facilityId, spaceId, slots) : null,
   ]);
   const departmentName =
     access.departmentIds.length === 1
@@ -138,7 +140,7 @@ export async function GET(request: Request): Promise<Response> {
       filters: assetId
         ? [slots.find((slot) => slot.assetLabel)?.assetLabel ?? "Selected equipment"]
         : spaceId
-          ? [slots.find((slot) => slot.placeLabel)?.placeLabel ?? "Selected location"]
+          ? [roomLabel ? `Current room · ${roomLabel}` : "Selected location"]
           : ["All locations"],
     },
     slots,
@@ -160,6 +162,7 @@ export async function GET(request: Request): Promise<Response> {
   const filename = complianceReportFilename({
     facilityName: report.metadata.facilityName,
     templateName: report.metadata.templateName,
+    roomLabel,
     fromDateKey: from,
     toDateKey: to,
     extension: format === "xlsx" ? "xlsx" : format === "pdf" ? "pdf" : "csv",

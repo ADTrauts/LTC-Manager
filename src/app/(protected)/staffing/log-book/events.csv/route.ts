@@ -1,9 +1,10 @@
 import { cookies } from "next/headers";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
+import { contentDisposition, sanitizeReportToken } from "@/lib/compliance-report/report-filename";
 import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
 import {
-  canOpenDepartmentBook, eventRegisterCsv, logBookQuery, resolveLogBookDepartment,
+  canOpenDepartmentBook, eventRegisterCsv, eventRegisterRoomLabel, logBookQuery, resolveLogBookDepartment,
   searchEvidenceRecords,
 } from "@/lib/operational-evidence/log-book";
 import { getFacilityServiceDate, loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
@@ -34,11 +35,13 @@ export async function GET(request: Request): Promise<Response> {
   if (result.total !== result.records.length) {
     return new Response("The event list changed. Refresh and try again.", { status: 409 });
   }
+  const roomLabel = await eventRegisterRoomLabel(session.facilityId, selected.filters.spaceId, result.records);
+  const room = sanitizeReportToken(roomLabel ?? "");
   return new Response(eventRegisterCsv(result.records, department.name), {
     headers: {
       "Cache-Control": "private, no-store",
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="as-needed-events.csv"',
+      "Content-Disposition": contentDisposition(room ? `as-needed-events_${room}.csv` : "as-needed-events.csv"),
       "X-Content-Type-Options": "nosniff",
     },
   });

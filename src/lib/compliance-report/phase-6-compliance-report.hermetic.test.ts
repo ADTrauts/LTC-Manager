@@ -434,3 +434,23 @@ test("inspection and repeated cells retain their own identities, units and sourc
   assert.equal(answers?.getCell("N6").value, "B");
   assert.equal(answers?.getCell("O6").value, 2);
 });
+
+test("scoped export names identify the selected neighborhood without changing unscoped names", () => {
+  const input = {
+    facilityName: "Harbor",
+    templateName: "Dinner check",
+    fromDateKey: "2026-10-14",
+    toDateKey: "2026-10-14",
+    extension: "csv" as const,
+  };
+  const name = (roomLabel: string | null) => complianceReportFilename({ ...input, roomLabel });
+  assert.equal(name("1B Lighthouse / Servery"), "Harbor_Dinner_check_1B_Lighthouse_Servery_2026-10-14.csv");
+  assert.notEqual(name("1A Naval Park / Servery"), name("1B Lighthouse / Servery"));
+  assert.equal(name(null), "Harbor_Dinner_check_2026-10-14.csv");
+  assert.equal(name(" / "), name(null));
+  assert.doesNotMatch(name('1B"\r\n / Dining Room'), /["/\r\n]/);
+  assert.ok(complianceReportFilename({
+    ...input, facilityName: "a".repeat(100), templateName: "b".repeat(100),
+    roomLabel: "c".repeat(100), toDateKey: "2026-10-18", extension: "xlsx",
+  }).length <= 255);
+});

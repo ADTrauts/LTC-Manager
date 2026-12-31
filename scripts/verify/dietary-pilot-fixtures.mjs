@@ -105,6 +105,74 @@ async function ensureDeptMembership(db, employeeId, departmentId) {
   });
 }
 
+// Past, one-day assignments keep this duplicate-name exercise out of today's work,
+// yesterday's tablet report and the offline pilot. Only use the guarded pilot DB.
+async function prepareRoomHistory(db, session, facilityTimezone, serviceDate, createLogAttachment) {
+  const loadModule = createRequire(import.meta.url);
+  const { resolveLogRequirementsForAttachment } = loadModule("../../src/lib/canonical-logs/resolve-log-requirements.ts");
+  const { submitCanonicalLogSubmission } = loadModule("../../src/lib/canonical-logs/submit-canonical-log.ts");
+  const { addServiceDateKey } = loadModule("../../src/lib/operational-review/service-date-range.ts");
+  const { facilityId, primaryDepartmentId: departmentId } = session;
+  const day = addServiceDateKey(serviceDate, -14);
+  const issuedAt = serviceDateUtc(addServiceDateKey(day, -1));
+  const form = await db.catalogLogDefinition.create({
+    data: {
+      stableKey: "pilot_room_count", name: "Pilot room count", status: "PUBLISHED", purposeType: "LOG",
+      fields: { create: { fieldKey: "count", label: "Count", fieldType: "NUMBER", displaySequence: 1 } },
+    },
+  });
+  const floor = await db.unit.create({
+    data: { facilityId, name: "Records pilot floor", hierarchyRole: "FLOOR", unitType: "OTHER" },
+  });
+  const rooms = [];
+  for (let i = 0; i < 17; i++) {
+    const parent = i === 1 ? "1B Lighthouse" : "Pilot neighborhood " + (i + 1);
+    const unit = await db.unit.create({
+      data: { facilityId, parentUnitId: floor.id, name: parent, hierarchyRole: "NEIGHBORHOOD", unitType: "RESIDENT_AREA" },
+    });
+    for (const name of i < 2 ? ["Servery", "Dining Room", "Room 101"] : ["Servery"]) {
+      const room = await db.unitSpace.create({
+        data: {
+          facilityId, unitId: unit.id, name, spaceType: name === "Room 101" ? "PATIENT_ROOM" : "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const attachment = await createLogAttachment(db, {
+        facilityId, departmentId, catalogDefinitionId: form.id, target: { kind: "SPACE", spaceId: room.id },
+        timingMode: "DAILY_WINDOWS", allowAdHoc: true, effectiveFromKey: day, effectiveToKey: day,
+        dailyWindows: [{ label: "Morning", startLocal: "09:00", endLocal: "10:00" }],
+      });
+      const [slot] = resolveLogRequirementsForAttachment({
+        attachment, operationalDateKey: day, facilityTimezone, now: serviceDateUtc(serviceDate),
+        publishedCycles: [], existingRecords: [],
+      });
+      if (!slot?.windowStartsAt) throw new Error("Pilot room check did not resolve.");
+      const submit = (valueNumber, adHoc) => {
+        const at = new Date(slot.windowStartsAt.getTime() + (adHoc ? 30 : 15) * 60_000);
+        return submitCanonicalLogSubmission(session, {
+          client: db, facilityId, departmentId, logAttachmentId: attachment.id, operationalDateKey: day,
+          adHoc, occurredAt: at, now: at, values: [{ fieldKey: "count", valueNumber }],
+          ...(!adHoc && {
+            requirementKey: slot.requirementKey, cycleLabel: slot.cycleLabel,
+            windowStartLocal: slot.windowStartLocal, windowEndLocal: slot.windowEndLocal,
+          }),
+        });
+      };
+      const scheduledValue = 210 + rooms.length, eventValue = 310 + rooms.length;
+      const scheduled = await submit(scheduledValue, false);
+      const event = await submit(eventValue, true);
+      rooms.push({ id: room.id, name, parent, scheduledId: scheduled.id, scheduledValue, eventId: event.id, eventValue });
+    }
+  }
+  // This synthetic revision already existed on the service day. A revision made
+  // today would correctly be treated as unavailable history for that day.
+  await db.logAttachment.updateMany({
+    where: { facilityId, departmentId, catalogDefinitionId: form.id },
+    data: { createdAt: issuedAt, updatedAt: issuedAt },
+  });
+  return { day, end: addServiceDateKey(day, 1), formName: form.name, rooms };
+}
+
 async function main() {
   const url = process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL;
   const target = assertDisposableDatabaseUrl(url);
@@ -379,10 +447,11 @@ async function main() {
     });
     if (!slot?.windowStartsAt) throw new Error("Pilot dinner window did not resolve");
     const occurredAt = new Date(slot.windowStartsAt.getTime() + 30 * 60_000);
-    const reportRecord = await submitCanonicalLogSubmission({
+    const staffSession = {
       uid: staff.id, email: staff.email, name: "Pilot Staff", authKind: "user", authMethod: "PASSWORD",
       scopeKind: "facility", role: "STAFF", facilityId: facility.id, primaryDepartmentId: dietary.id, sessionVersion: 0,
-    }, {
+    };
+    const reportRecord = await submitCanonicalLogSubmission(staffSession, {
       client: db, facilityId: facility.id, departmentId: dietary.id, logAttachmentId: scheduled.id,
       operationalDateKey: reportDay, requirementKey: slot.requirementKey, cycleLabel: slot.cycleLabel,
       windowStartLocal: slot.windowStartLocal, windowEndLocal: slot.windowEndLocal,
@@ -392,6 +461,7 @@ async function main() {
         { fieldKey: "result", valueText: "PASS" },
       ],
     });
+    const roomHistory = await prepareRoomHistory(db, staffSession, facility.timezone, serviceDateKey, createLogAttachment);
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
@@ -409,6 +479,7 @@ async function main() {
           assignmentRoom: room,
           readingAttachmentId: reading.id,
           reportDay,
+          roomHistory,
           reportRecordId: reportRecord.id,
           reportFormName: chemical.name,
           serveryCount: serverys.length,
