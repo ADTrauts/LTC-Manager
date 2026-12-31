@@ -53,7 +53,7 @@ test("logout revokes the User without an endpoint, and the client does not gate 
   assert.doesNotMatch(logout, /releasePushEndpoint/);
   assert.doesNotMatch(logout, /endpoint &&/);
   assert.match(logout, /status: 503/);
-  assert.match(client, /const signedOut = await postLogout\(action, endpoint\)/);
+  assert.match(client, /const signedOut = await postLogout\(action, endpoint, pending\)/);
   assert.match(client, /status === 200 && body\?\.outcome === "revoked"/);
   assert.doesNotMatch(client, /opaqueredirect/);
   assert.doesNotMatch(client, /signedOutAlready/);

@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import type { AppJwtPayload } from "@/lib/auth";
 import { isAccountSession, userSessionKey } from "@/lib/auth";
+import { recordPinHandoffs, type PendingPinWork } from "@/lib/offline/space/pin-handoff";
 import { mayAuthenticateWithQuickPin } from "@/lib/credential-policy";
 import { resolveCurrentInternalFacilityRole } from "@/lib/facility-access/internal-facility-role";
 
@@ -377,8 +378,9 @@ async function validateEmployeeSession(
  * User, other Employees and the tablet's facility/unit are independent.
  */
 export async function endSignedOutPinCredential(
-  client: PrismaLike,
+  client: Prisma.TransactionClient,
   session: AppJwtPayload,
+  pending: PendingPinWork = [],
 ): Promise<"revoked" | "skipped"> {
   const version = session.sessionVersion;
   if (
@@ -394,7 +396,10 @@ export async function endSignedOutPinCredential(
     where: { ...where, sessionVersion: version },
     data: { sessionVersion: { increment: 1 } },
   });
-  if (result.count === 1) return "revoked";
+  if (result.count === 1) {
+    if (pending.length) await recordPinHandoffs(client, session, version, pending);
+    return "revoked";
+  }
 
   // A repeated request is safe only when the same employee has moved on.
   const current = await client.employee.findFirst({ where, select: { sessionVersion: true } });

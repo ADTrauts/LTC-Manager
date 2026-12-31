@@ -3,6 +3,7 @@
  * Permission is requested only inside enableBrowserAlerts, after the person presses Enable.
  */
 
+import type { PendingPinWork } from "@/lib/offline/space/pin-handoff";
 import { presentBrowserAlerts, type BrowserAlertPresentation, type BrowserPermissionState } from "@/lib/notifications/browser-alerts-state";
 
 const RELEASE_PATH = "/api/notifications/push-subscription/release";
@@ -165,13 +166,13 @@ export function browserLogoutAccepted(status: number, body: { outcome?: string }
   return status === 200 && body?.outcome === "revoked";
 }
 
-export async function postLogout(action: string, endpoint: string | null): Promise<boolean> {
+export async function postLogout(action: string, endpoint: string | null, pending?: PendingPinWork): Promise<boolean> {
   const response = await fetch(action, {
     method: "POST",
     credentials: "same-origin",
     redirect: "manual",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(endpoint ? { endpoint } : {}),
+    body: JSON.stringify({ ...(endpoint ? { endpoint } : {}), ...(pending?.length ? { pending } : {}) }),
   }).catch(() => null);
   if (!response) return false;
   const body = (await response.json().catch(() => null)) as { outcome?: string } | null;
@@ -183,14 +184,14 @@ export async function postLogout(action: string, endpoint: string | null): Promi
  * The browser endpoint is optional. A failed server revocation keeps the session.
  * Local unsubscribe runs after that success and cannot authorize the logout by itself.
  */
-export async function completeBrowserSignOut(action: string, nextPath: string): Promise<void> {
+export async function completeBrowserSignOut(action: string, nextPath: string, pending?: PendingPinWork): Promise<void> {
   let endpoint: string | null = null;
   try {
     endpoint = await readCurrentPushEndpoint();
   } catch {
     endpoint = null;
   }
-  const signedOut = await postLogout(action, endpoint);
+  const signedOut = await postLogout(action, endpoint, pending);
   if (!signedOut) {
     window.alert("Sign-out could not be confirmed. Keep this device with you and try again.");
     return;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { pendingPinWork, pinHandoff } from "@/lib/offline/space/pin-handoff";
 import type { FacilitySession } from "@/lib/auth";
 import { endSignedOutPinCredential, type PrismaLike, validateSessionAuthority } from "./session-version";
 
@@ -69,4 +70,64 @@ test("PIN sign-out does not report success after a storage failure", async () =>
   const stale = { employee: { updateMany: async () => ({ count: 0 }), findFirst: unavailable } };
   await assert.rejects(endSignedOutPinCredential(stale as unknown as PrismaLike, staff), /unavailable/);
   assert.equal((await validateSessionAuthority(staff, client)).valid, true);
+});
+
+const issuanceId = "c123456789012345678901234";
+const firstId = "cc661b5c-668d-429e-b731-ecacb7d1f71f";
+const secondId = "d535ab00-4732-44ae-86d0-981c6be3c53f";
+const queued = [{ issuanceId, commandIds: [firstId] }];
+
+test("PIN leave request accepts bounded identifiers only", () => {
+  assert.deepEqual(pendingPinWork(queued), queued);
+  for (const value of [
+    undefined, [...queued, ...queued], [{ ...queued[0], note: "not an ID" }],
+    [{ issuanceId, commandIds: ["unknown"] }], [{ issuanceId, commandIds: Array(201).fill(firstId) }],
+  ]) assert.deepEqual(pendingPinWork(value), []);
+});
+
+function pendingFixture() {
+  const { row, client } = fixture();
+  const session = { ...staff, activeUnitId: "unit-a" };
+  const issuance = {
+    id: issuanceId, actorEmployeeId: session.uid, actorUserId: null, actorRole: staff.role,
+    sessionVersion: 0, authMethod: staff.authMethod, facilityId: staff.facilityId,
+    deviceFacilityId: staff.facilityId, unitId: "unit-a", deviceBoundUnitId: "unit-a",
+    bundleVersion: "space/1", recoveryKeyEnvelope: { keyId: "keep" },
+  };
+  const tx = Object.assign({}, client, {
+    offlineBundleIssuance: {
+      findMany: async () => [issuance],
+      update: async ({ data }: { data: { recoveryKeyEnvelope: { keyId: string } } }) => {
+        issuance.recoveryKeyEnvelope = data.recoveryKeyEnvelope;
+        return issuance;
+      },
+    },
+  }) as unknown as PrismaLike;
+  return { tx, row, session, issuance };
+}
+
+test("ordinary PIN sign-out can carry forward only the original pending action IDs", async () => {
+  const { tx, row, session, issuance } = pendingFixture();
+  await endSignedOutPinCredential(tx, session, queued);
+  const grant = pinHandoff(issuance.recoveryKeyEnvelope);
+  assert.equal(grant?.version, 1);
+  assert.deepEqual(grant?.commandIds, [firstId]);
+  assert.equal(issuance.recoveryKeyEnvelope.keyId, "keep");
+  const wider = [{ issuanceId, commandIds: [firstId, secondId] }];
+  await endSignedOutPinCredential(tx, session, wider);
+  assert.deepEqual(pinHandoff(issuance.recoveryKeyEnvelope), grant);
+  await endSignedOutPinCredential(tx, { ...session, sessionVersion: row.sessionVersion }, wider);
+  assert.deepEqual(pinHandoff(issuance.recoveryKeyEnvelope), { ...grant, version: 2 });
+  assert.equal(issuance.sessionVersion, 0);
+});
+
+test("a reset, another unit, a different employee or a different role breaks continuity", async () => {
+  for (const change of [{ reset: true }, { deviceBoundUnitId: "unit-b" }, { actorEmployeeId: "employee-b" },
+      { actorRole: "MANAGER" }, { deviceFacilityId: "other" }, { authMethod: "PASSWORD" }]) {
+    const { tx, row, session, issuance } = pendingFixture();
+    if ("reset" in change) row.sessionVersion++;
+    else Object.assign(issuance, change);
+    await endSignedOutPinCredential(tx, { ...session, sessionVersion: row.sessionVersion }, queued);
+    assert.equal(pinHandoff(issuance.recoveryKeyEnvelope), null);
+  }
 });

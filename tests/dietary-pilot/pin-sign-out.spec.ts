@@ -8,14 +8,20 @@ import { demoPassword, ensureDeviceBoundAsAdmin, prisma, setNetworkOffline } fro
 
 type Fixture = { adminEmail: string; serviceDateKey: string; canonical: CanonicalOfflineFixture };
 
-async function leave(page: Page, unbind = false) {
+async function leave(page: Page, unbind = false, leavePending = false) {
   await page.getByTestId("account-menu-trigger").filter({ visible: true }).click();
   const panel = page.getByTestId("account-menu-panel").filter({ visible: true });
   await expect(panel).toBeVisible();
   const path = unbind ? "/api/auth/logout-full" : "/api/auth/logout";
   const [response] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === "POST"),
-    panel.getByTestId(unbind ? "account-menu-unbind" : "account-menu-sign-out").click(),
+    (async () => {
+      await panel.getByTestId(unbind ? "account-menu-unbind" : "account-menu-sign-out").click();
+      if (leavePending) {
+        await expect(page.getByTestId("pin-sign-out-warning")).toBeVisible();
+        await page.getByTestId("pin-sign-out-anyway").click();
+      }
+    })(),
   ]);
   expect(response.status()).toBe(200);
   // The menu navigates immediately after consuming the revocation JSON. A
@@ -117,7 +123,7 @@ test("shared tablet ends a PIN shift, retains the lock and lets only the admin u
   expect(dialogs).toEqual(["empty unbind"]);
 });
 
-test("pending PIN work stays private and recoverable for review after sign-out @ci-gate", async ({ page, context }) => {
+test("pending PIN work stays private and commits once after reviewed recovery @ci-gate", async ({ page, context }) => {
   page.setDefaultTimeout(25_000);
   const { fx, expected, enter, dialogs } = await startBoundShift(page);
   await expectCanonicalOfflinePreparation(page);
@@ -145,7 +151,7 @@ test("pending PIN work stays private and recoverable for review after sign-out @
   await page.getByRole("link", { name: "Return to live Space", exact: true }).click();
   await expect(page.getByTestId("account-menu-trigger").filter({ visible: true })).toBeVisible();
   await expect(result).toContainText("pending");
-  expect(await leave(page)).toMatchObject(expected);
+  expect(await leave(page, false, true)).toMatchObject(expected);
   await openCanonicalSpace(page, fx.canonical, fx.canonical.people.secondWorker.email);
   await expect(status).toContainText("No unlocked");
   await recovery.click();
@@ -162,26 +168,61 @@ test("pending PIN work stays private and recoverable for review after sign-out @
   await expect(result).toContainText("pending");
   await expect(page.getByTestId("space-assignment-complete")).toHaveCount(0);
 
-  // The earlier PIN version was revoked. Preserve this intent for review,
-  // never record a completion under the replacement credential.
+  // Review must submit the original identity. Reconciliation after a lost
+  // response and a second click must never create another completion.
   const db = prisma();
   try {
     const receipts = () => db.offlineSyncReceipt.findMany({ where: { issuanceId: queued.issuance } });
     expect(await receipts()).toHaveLength(0);
     const sync = page.getByTestId("space-offline-sync");
     await sync.click();
-    await expect(result).toContainText("conflict");
+    await expect(result).toContainText("committed");
     await sync.click();
     expect(await receipts()).toMatchObject([{
       clientCommandId: queued.command, actorEmployeeId: fx.canonical.people.worker.employeeId,
-      resultCategory: "CONFLICT_REVIEW_REQUIRED", authoritativeRecordId: null, serverAcceptedAt: null,
+      resultCategory: "ACCEPTED", authoritativeRecordId: queued.assignment, serverAcceptedAt: expect.any(Date),
     }]);
-    expect(await db.offlineConflict.count({ where: { clientCommandId: queued.command } })).toBe(1);
+    expect(await db.offlineConflict.count({ where: { clientCommandId: queued.command } })).toBe(0);
     const assignment = await db.operationalAssignment.findUniqueOrThrow({ where: { id: queued.assignment } });
-    expect(assignment.status).not.toBe("COMPLETED");
+    expect(assignment.status).toBe("COMPLETED");
   } finally {
     await db.$disconnect();
   }
   expect(await leave(page)).toMatchObject(expected);
+  expect(dialogs).toEqual([]);
+});
+
+test("PIN warning allows cancellation and explicit sync before leaving @ci-gate", async ({ page }) => {
+  page.setDefaultTimeout(25_000);
+  const { expected, pinVersion, dialogs } = await startBoundShift(page);
+  await expectCanonicalOfflinePreparation(page);
+  const version = await pinVersion();
+  const result = page.getByTestId("space-command-result");
+  await page.getByTestId("space-assignment-complete").click();
+  await expect(result).toContainText("pending");
+  await page.getByTestId("account-menu-trigger").filter({ visible: true }).click();
+  const leaveButton = page.getByTestId("account-menu-sign-out").filter({ visible: true });
+  const warning = page.getByTestId("pin-sign-out-warning");
+  await leaveButton.click();
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Work still needs review");
+  await expect(page.getByTestId("pin-sign-out-anyway")).toBeVisible();
+  expect(await warning.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+  })).toBe(true);
+  await page.getByTestId("pin-sign-out-cancel").click();
+  await expect(warning).toHaveCount(0);
+  await expect(result).toContainText("pending");
+  await leaveButton.click();
+  await page.getByTestId("pin-sign-out-review").click();
+  const sync = page.getByTestId("space-offline-sync");
+  await expect(sync).toBeFocused();
+  expect(await pinVersion()).toBe(version);
+  await expect(result).toContainText("pending");
+  await sync.click();
+  await expect(result).toContainText("committed");
+  expect(await leave(page)).toMatchObject(expected);
+  expect(await pinVersion()).toBe(version + 1);
   expect(dialogs).toEqual([]);
 });
