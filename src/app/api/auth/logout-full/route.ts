@@ -50,11 +50,14 @@ export async function POST(request: Request) {
     );
   }
 
-  const url = new URL(request.url);
-  const response = NextResponse.redirect(new URL("/login", url.origin), 303);
+  // AccountMenu needs explicit confirmation. Form submissions still navigate.
+  const wantsJson = (request.headers.get("content-type") ?? "").includes("application/json");
+  const response = wantsJson
+    ? NextResponse.json({ outcome: "revoked" })
+    : NextResponse.redirect(new URL("/login", request.url), 303);
   response.cookies.set(SESSION_COOKIE, "", { ...getCookieOptions(), maxAge: 0 });
   response.cookies.set(DEVICE_FACILITY_COOKIE, "", { ...getDeviceCookieOptions(), maxAge: 0 });
   response.cookies.set(DEVICE_UNIT_COOKIE, "", { ...getDeviceCookieOptions(), maxAge: 0 });
-  response.cookies.set(PROOF_COOKIE,"",{...proofCookieOptions(),maxAge:0});
+  response.cookies.set(PROOF_COOKIE, "", { ...proofCookieOptions(), maxAge: 0 });
   return response;
 }

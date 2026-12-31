@@ -372,6 +372,36 @@ async function validateEmployeeSession(
 }
 
 /**
+ * PIN credentials share one Employee version. Only advance the version that
+ * signed out. A delayed retry must never end a newer PIN sign-in. The linked
+ * User, other Employees and the tablet's facility/unit are independent.
+ */
+export async function endSignedOutPinCredential(
+  client: PrismaLike,
+  session: AppJwtPayload,
+): Promise<"revoked" | "skipped"> {
+  const version = session.sessionVersion;
+  if (
+    session.authKind !== "employee" || session.authMethod !== "QUICK_PIN" ||
+    session.scopeKind !== "facility" || !session.facilityId || !session.uid ||
+    version === undefined || !Number.isSafeInteger(version) || version < 0
+  ) {
+    return "skipped";
+  }
+
+  const where = { id: session.uid, facilityId: session.facilityId };
+  const result = await client.employee.updateMany({
+    where: { ...where, sessionVersion: version },
+    data: { sessionVersion: { increment: 1 } },
+  });
+  if (result.count === 1) return "revoked";
+
+  // A repeated request is safe only when the same employee has moved on.
+  const current = await client.employee.findFirst({ where, select: { sessionVersion: true } });
+  return current && current.sessionVersion > version ? "revoked" : "skipped";
+}
+
+/**
  * Invalidate every session issued for a user before this moment.
  *
  * Increments rather than assigns, so two concurrent revocations both take effect and neither can

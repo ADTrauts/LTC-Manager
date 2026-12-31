@@ -7,7 +7,7 @@ import type { AppJwtPayload } from "@/lib/auth";
 import { logoutClearsSession } from "@/lib/notifications/push-authorization";
 import { revokeAuthenticatedUserPush } from "@/lib/notifications/push-subscription";
 import { prisma } from "@/lib/prisma";
-import { endSignedOutUserCredential } from "@/lib/session-revocation";
+import { endSignedOutPinCredential, endSignedOutUserCredential } from "@/lib/session-revocation";
 
 function clearSessionCookies(response: NextResponse) {
   response.cookies.set(SESSION_COOKIE, "", {
@@ -37,7 +37,16 @@ export async function POST(request: Request) {
   }
   const userPresented = presented?.authKind === "user" ? presented : null;
   let outcome: "revoked" | "skipped" = "skipped";
-  if (userPresented) {
+  if (presented?.authKind === "employee") {
+    try {
+      outcome = await endSignedOutPinCredential(prisma, presented);
+    } catch {
+      return NextResponse.json(
+        { error: "PIN sign-out could not be confirmed. Try again.", outcome: "failed" },
+        { status: 503 },
+      );
+    }
+  } else if (userPresented) {
     try {
       await prisma.$transaction(async (tx) => {
         const push = await revokeAuthenticatedUserPush(tx, userPresented, new Date());
@@ -63,7 +72,7 @@ export async function POST(request: Request) {
   }
 
   // The account menu posts JSON and must be able to read the result.
-  // A 303 is opaque to that fetch, so it cannot prove the User was revoked.
+  // A 303 is opaque to that fetch, so it cannot confirm sign-out.
   // Cookies stay until revocation commits, including a no-JS form post.
   const wantsJson = (request.headers.get("content-type") ?? "").includes("application/json");
   if (!logoutClearsSession(outcome)) {
