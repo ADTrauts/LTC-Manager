@@ -152,7 +152,10 @@ export function CanonicalRangeReview({
                 {presentation.days.map((day) => (
                   <ReviewTableRow key={day.serviceDate}>
                     <ReviewCell>
-                      <Link href={day.href} className="font-medium hover:underline">
+                      <Link
+                        href={day.href}
+                        className="flex min-h-[44px] min-w-[44px] w-fit max-w-full items-center font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2"
+                      >
                         {day.serviceDateLabel}
                       </Link>
                     </ReviewCell>

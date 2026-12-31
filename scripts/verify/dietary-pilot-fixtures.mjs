@@ -7,6 +7,7 @@ import { pilotTimeZone, prepareTimelineLunchFixture } from "./timeline-lunch-fix
  */
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -368,12 +369,10 @@ async function main() {
       dailyWindows: [{ label: "Pilot dinner", startLocal: "16:00", endLocal: "18:00" }],
       effectiveFromKey: reportDay, effectiveToKey: reportDay,
     });
-    const { resolveLogRequirementsForAttachment } = await tsImport(
-      "../../src/lib/canonical-logs/resolve-log-requirements.ts", import.meta.url,
-    );
-    const { submitCanonicalLogSubmission } = await tsImport(
-      "../../src/lib/canonical-logs/submit-canonical-log.ts", import.meta.url,
-    );
+    // Use the runner's registered tsx loader so the submission's relative imports resolve from disk.
+    const loadModule = createRequire(import.meta.url);
+    const { resolveLogRequirementsForAttachment } = loadModule("../../src/lib/canonical-logs/resolve-log-requirements.ts");
+    const { submitCanonicalLogSubmission } = loadModule("../../src/lib/canonical-logs/submit-canonical-log.ts");
     const [slot] = resolveLogRequirementsForAttachment({
       attachment: scheduled, operationalDateKey: reportDay, facilityTimezone: facility.timezone,
       now, publishedCycles: [], existingRecords: [],
