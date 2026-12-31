@@ -9,6 +9,7 @@ import {
 
 const STATUS_VARIANT: Record<OperatingLocationStatusKey, StatusBadgeVariant> = {
   needs_attention: "blocked",
+  unverified: "neutral",
   in_progress: "in_progress",
   on_track: "ready",
 };
@@ -27,7 +28,9 @@ export function OperatingLocationRow({
   const facts = [
     location.staffing.label,
     location.currentOperation.label,
+    location.currentOperation.detail,
     location.keyTime?.summary,
+    location.workLabel,
   ].filter(Boolean);
   const description = [location.contextLabel, location.issueSummary].filter(Boolean).join(" · ");
 

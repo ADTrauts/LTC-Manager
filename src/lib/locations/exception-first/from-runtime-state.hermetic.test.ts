@@ -315,6 +315,60 @@ test("ready active room is quiet; idle programmed room stays after at-risk", () 
   assert.equal(idle.responsibleLabel, null);
 });
 
+test("staffing uncertainty replaces positive badges without hiding hours or a known exception", () => {
+  const room = emptyState({ cycle: "breakfast" });
+  const scenarios: Array<[RuntimeLocationState["coverage"], string]> = [
+    [{ availability: "no_published_expectations", planLifecycle: null, slots: [] }, "No staffing plan"],
+    [{ availability: "evaluated", planLifecycle: "MISSING", slots: [] }, "No staffing plan"],
+    [{ availability: "feature_disabled", planLifecycle: null, slots: [] }, "Staffing unavailable"],
+    [{ availability: "unavailable", planLifecycle: null, slots: [] }, "Staffing unavailable"],
+    [{ availability: "evaluated", planLifecycle: "DRAFT", slots: [] }, "Staffing unconfirmed"],
+  ];
+  for (const [coverage, expected] of scenarios) {
+    const card = presentExceptionFirstLocationCard(withRuntimeLocationAnswers({ ...room, coverage }));
+    assert.equal(card.badge.label, expected);
+    assert.equal(card.badge.variant, "neutral");
+    const html = renderToStaticMarkup(createElement(ExceptionFirstLocationCard, { card }));
+    assert.match(html, /Breakfast · 06:00–10:00/);
+    assert.doesNotMatch(html, /Ready|On time|Tracked work complete/);
+  }
+  const overdue = riskState();
+  overdue.coverage = { availability: "unavailable", planLifecycle: null, slots: [] };
+  const card = presentExceptionFirstLocationCard(overdue);
+  assert.equal(card.badge.label, "At risk");
+  assert.equal(card.responsibleLabel, "Staffing unavailable");
+  assert.match(card.wrongLabels.join(" "), /Breakfast start/);
+});
+
+test("scheduled hours survive idle time, and only finished tracked work earns completion", () => {
+  const present = (room: RuntimeLocationState) =>
+    presentExceptionFirstLocationCard(withRuntimeLocationAnswers(room));
+  const unscheduled = emptyState({ attached: false });
+  unscheduled.program.locationProgram.assets.push({ id: "sink", name: "Sink", code: null });
+  assert.equal(present(unscheduled).badge.label, "No service plan");
+  const room = emptyState({});
+  assert.equal(present(room).cycleLabel, "Breakfast · 06:00–10:00");
+  assert.equal(present(room).badge.label, "No work due");
+  room.evidence.requiredToday = 1;
+  room.evidence.completed = ["temperature"];
+  assert.equal(present(room).badge.label, "Tracked work complete");
+  const active = emptyState({ cycle: "breakfast" });
+  active.evidence = room.evidence;
+  assert.equal(present(active).badge.label, "No work due");
+  room.operation.upcoming = {
+    cycleStableKey: "lunch", label: "Lunch", startsAt: null, minutesUntil: 60,
+  };
+  assert.equal(present(room).badge.label, "No work due");
+  room.operation.upcoming = null;
+  room.evidence.needsReview = ["temperature"];
+  assert.notEqual(present(room).badge.label, "Tracked work complete");
+  room.evidence.needsReview = [];
+  room.coverage = { availability: "unavailable", planLifecycle: null, slots: [] };
+  const unknown = present(room);
+  assert.equal(unknown.badge.label, "Staffing unavailable");
+  assert.notEqual(unknown.evidenceLabel, "Tracked work complete");
+});
+
 test("board follows navigation hierarchy regardless of name, runtime load order, or status", () => {
   const board = presentExceptionFirstLocationBoard({
     spaceOrder: ["store-1", "retail-1", "kitchen-1", "terminal-1", "cafe-1"],

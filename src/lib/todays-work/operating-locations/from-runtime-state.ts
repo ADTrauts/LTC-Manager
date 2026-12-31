@@ -7,6 +7,7 @@
  * Neighborhood rows aggregate already-composed SPACE states.
  */
 
+import { locationWorkLabel, scheduledServiceHours } from "@/lib/locations/runtime-work-label";
 import type { OperationContext } from "@/lib/operations-center";
 import type { RunLocationKeyTimeView } from "@/lib/operational-cycles/present-run-operation";
 import {
@@ -15,6 +16,7 @@ import {
   type RuntimeException,
   type RuntimeLocationState,
 } from "@/lib/runtime-location-state";
+import { staffingCautionForRooms } from "@/lib/runtime-location-state/staffing-status";
 
 import {
   selectPrimaryKeyTime,
@@ -33,7 +35,7 @@ import type {
   SupervisorOperatingLocation,
 } from "./types";
 
-export const COVERAGE_UNAVAILABLE_LABEL = "Coverage unavailable";
+export const COVERAGE_UNAVAILABLE_LABEL = "Staffing unavailable";
 
 function contextLabelFor(
   location: SupervisorOperatingLocation,
@@ -74,117 +76,49 @@ export function presentCoverageFromRuntime(
   coverages: readonly RuntimeCoverageState[],
   spaceCount: number,
 ): OperatingLocationStaffing {
-  if (coverages.every((row) => row.availability === "feature_disabled")) {
+  const caution = spaceCount > coverages.length || coverages.length === 0
+    ? COVERAGE_UNAVAILABLE_LABEL
+    : staffingCautionForRooms(coverages.map((coverage) => ({ coverage })));
+  const applicable = coverages
+    .filter((row) => row.availability === "evaluated")
+    .map((row) => row.slots.filter((slot) => slot.state !== "NOT_APPLICABLE"))
+    .filter((slots) => slots.length > 0);
+  const slots = applicable.flat();
+  const risk = slots.some((slot) => slot.state === "UNCOVERED")
+    ? "uncovered"
+    : slots.some((slot) => slot.state === "AT_RISK")
+      ? "short"
+      : null;
+  const riskLabel = risk === "uncovered" ? "Uncovered" : "At risk";
+
+  // Never report a partial denominator as the whole neighborhood.
+  if (caution) {
     return {
-      kind: "unknown",
-      label: COVERAGE_UNAVAILABLE_LABEL,
+      kind: risk ?? "unknown",
+      label: risk ? `${riskLabel} · ${caution}` : caution,
       assignedCount: null,
       expectedCount: null,
     };
   }
-  if (
-    coverages.every(
-      (row) =>
-        row.availability === "no_published_expectations" ||
-        row.availability === "not_applicable" ||
-        (row.availability === "evaluated" && row.slots.length === 0),
-    )
-  ) {
+  if (!slots.length) {
     return {
-      kind: "unknown",
-      label: COVERAGE_UNAVAILABLE_LABEL,
+      kind: "not_applicable",
+      label: "Staffing not applicable",
       assignedCount: null,
       expectedCount: null,
     };
   }
 
-  const evaluated = coverages.filter((row) => row.availability === "evaluated");
-  const slots = evaluated.flatMap((row) =>
-    row.slots.filter((slot) => slot.state !== "NOT_APPLICABLE"),
-  );
   const assignedCount = slots.reduce((sum, slot) => sum + slot.filledCount, 0);
   const expectedCount = slots.reduce((sum, slot) => sum + slot.requiredCount, 0);
-  const hasUncovered = slots.some((slot) => slot.state === "UNCOVERED");
-  const hasAtRisk = slots.some((slot) => slot.state === "AT_RISK");
-  const notYet = slots.every(
-    (slot) => slot.state === "NOT_YET_ASSIGNED" || slot.state === "NOT_CONFIRMED",
-  );
-
-  if (spaceCount > 1) {
-    const requiredLocations = evaluated.filter((row) =>
-      row.slots.some((slot) => slot.state !== "NOT_APPLICABLE"),
-    ).length;
-    const coveredLocations = evaluated.filter((row) => {
-      const relevant = row.slots.filter((slot) => slot.state !== "NOT_APPLICABLE");
-      return (
-        relevant.length > 0 &&
-        relevant.every((slot) => slot.state === "COVERED")
-      );
-    }).length;
-    if (requiredLocations > 0) {
-      if (hasUncovered) {
-        return {
-          kind: "uncovered",
-          label: `${coveredLocations} of ${requiredLocations} location responsibilities covered`,
-          assignedCount,
-          expectedCount,
-        };
-      }
-      if (hasAtRisk) {
-        return {
-          kind: "short",
-          label: `${coveredLocations} of ${requiredLocations} location responsibilities covered`,
-          assignedCount,
-          expectedCount,
-        };
-      }
-      return {
-        kind: "covered",
-        label: `${coveredLocations} of ${requiredLocations} location responsibilities covered`,
-        assignedCount,
-        expectedCount,
-      };
-    }
-  }
-
-  if (notYet && expectedCount > 0) {
-    const confirmed = slots.some((slot) => slot.state === "NOT_CONFIRMED");
-    return {
-      kind: "unknown",
-      label: confirmed ? "Not confirmed" : "Not yet assigned",
-      assignedCount,
-      expectedCount,
-    };
-  }
-  if (hasUncovered) {
-    return {
-      kind: "uncovered",
-      label: "Uncovered",
-      assignedCount,
-      expectedCount,
-    };
-  }
-  if (hasAtRisk) {
-    return {
-      kind: "short",
-      label: "At risk",
-      assignedCount,
-      expectedCount,
-    };
-  }
-  if (expectedCount > 0 && assignedCount >= expectedCount) {
-    return {
-      kind: "covered",
-      label: `Covered · ${assignedCount} assigned`,
-      assignedCount,
-      expectedCount,
-    };
-  }
+  const covered = applicable.filter((row) => row.every((slot) => slot.state === "COVERED")).length;
   return {
-    kind: "unknown",
-    label: COVERAGE_UNAVAILABLE_LABEL,
-    assignedCount: assignedCount || null,
-    expectedCount: expectedCount || null,
+    kind: risk ?? "covered",
+    label: spaceCount > 1
+      ? `${covered} of ${applicable.length} location responsibilities covered`
+      : risk ? riskLabel : `Covered · ${assignedCount} assigned`,
+    assignedCount,
+    expectedCount,
   };
 }
 
@@ -207,14 +141,19 @@ export function aggregateOperationFromRuntime(
     ),
   ];
   if (labels.length === 0) {
-    return { label: null, detail: null, phaseCount: 0 };
+    const hours = states.map(scheduledServiceHours).filter(Boolean);
+    return { label: null, detail: [...new Set(hours)].join(" · ") || null, phaseCount: 0 };
   }
-  if (keys.length <= 1 && labels.length === 1) {
-    return { label: labels[0]!, detail: null, phaseCount: 1 };
-  }
+  const single = keys.length <= 1 && labels.length === 1;
+  const details = states.map((state) => {
+    const current = state.operation.current;
+    const hours = scheduledServiceHours(state);
+    if (!current) return hours;
+    return single ? hours : [current.hierarchyLabel ?? current.label, hours].filter(Boolean).join(" ");
+  });
   return {
-    label: `${labels.length} active phases`,
-    detail: labels.join(" · "),
+    label: single ? labels[0]! : `${labels.length} active phases`,
+    detail: [...new Set(details.filter(Boolean))].join(" · ") || null,
     phaseCount: labels.length,
   };
 }
@@ -282,11 +221,19 @@ function derivedStatusFromRuntime(
   states: readonly RuntimeLocationState[],
   exceptions: readonly RuntimeException[],
   keyTime: OperatingLocationKeyTime | null,
+  staffing: OperatingLocationStaffing,
+  workLabel: string | null,
 ): OperatingLocationStatusKey {
-  if (exceptions.length > 0) return "needs_attention";
+  if (
+    exceptions.length > 0 || states.some((state) => state.answers.pace === "at_risk") ||
+    staffing.kind === "short" || staffing.kind === "uncovered"
+  ) {
+    return "needs_attention";
+  }
+  if (staffing.kind === "unknown" || workLabel === "No service plan") return "unverified";
   const dueNow =
     keyTime?.statusKey === "due" ||
-    states.some((state) => state.evidence.dueNow.length > 0);
+    states.some((state) => state.evidence.dueNow.length > 0 || state.evidence.needsReview.length > 0);
   if (dueNow) return "in_progress";
   return "on_track";
 }
@@ -313,7 +260,7 @@ export function projectOperatingLocationFromRuntime(input: {
   const location = { ...input.location, rooms };
   const staffing = presentCoverageFromRuntime(
     input.states.map((state) => state.coverage),
-    input.states.length,
+    location.rooms.length,
   );
   const currentOperation = aggregateOperationFromRuntime(input.states);
   const views: RoomOperationView[] = input.states.map((state) => ({
@@ -349,7 +296,8 @@ export function projectOperatingLocationFromRuntime(input: {
   const keyTime = selectPrimaryKeyTime(views);
   const issues = issuesFromRuntime(input.states);
   const exceptions = input.states.flatMap((state) => state.exceptions);
-  const derivedStatus = derivedStatusFromRuntime(input.states, exceptions, keyTime);
+  const workLabel = input.states.length === rooms.length ? locationWorkLabel(input.states) : null;
+  const derivedStatus = derivedStatusFromRuntime(input.states, exceptions, keyTime, staffing, workLabel);
 
   return {
     location,
@@ -358,6 +306,7 @@ export function projectOperatingLocationFromRuntime(input: {
     href: hrefFor(location),
     staffing,
     currentOperation,
+    workLabel,
     keyTime,
     issues,
     derivedStatus,

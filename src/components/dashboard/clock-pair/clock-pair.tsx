@@ -33,7 +33,8 @@ export type ClockTimelineActions = {
 
 export type ClockShiftStatus = {
   pace: string;
-  paceTone: "late" | "ok";
+  paceTone: "late" | "attention" | "ok";
+  staffingCaution?: string;
   firstOpen: string | null;
   planned: string | null;
 };
@@ -252,6 +253,7 @@ export function ClockTimelineCard({
         onClose={closeDetail}
         onFocusConsumed={() => setDetailFocus(null)}
         title={title}
+        staffingCaution={shiftStatus?.staffingCaution}
       />
     );
   }
@@ -332,6 +334,7 @@ export function ClockTimelineCard({
           <span>
             Operating Rhythm <b data-tone={shiftStatus.paceTone}>{shiftStatus.pace}</b>
           </span>
+          {shiftStatus.staffingCaution ? <span><b data-tone="attention">{shiftStatus.staffingCaution}</b></span> : null}
           {shiftStatus.firstOpen ? (
             <span>
               First open <strong>{shiftStatus.firstOpen}</strong>
@@ -535,7 +538,7 @@ export function ClockAttentionCard({
     >
       <div className="blockTop">
         <CardTitle href={headerHref}>Needs attention</CardTitle>
-        {view.state === "ready" ? <span className="count">{view.total}</span> : null}
+        {view.state === "ready" && view.total > 0 ? <span className="count">{view.total}</span> : null}
         <div className="push" />
         {view.items.length > 0 ? (
           <button type="button" className="text actLink" data-intent="view-all" onClick={(event) => openList(event.currentTarget)}>

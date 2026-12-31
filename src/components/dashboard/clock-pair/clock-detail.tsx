@@ -196,6 +196,7 @@ export function ClockDetailSurface({
   onClose,
   onFocusConsumed,
   title = "Today's timeline",
+  staffingCaution,
 }: {
   clock: DashboardClockOverview;
   detail: DashboardClockDetail;
@@ -208,6 +209,7 @@ export function ClockDetailSurface({
   onClose: () => void;
   onFocusConsumed?: () => void;
   title?: string;
+  staffingCaution?: string;
 }) {
   const saved = storageState(storageKey);
   const [mode, setMode] = useState<Mode>(explicitRequest ? initialMode : saved?.mode ?? initialMode);
@@ -345,6 +347,7 @@ export function ClockDetailSurface({
         </div>
       </div>
 
+      {staffingCaution ? <div className="ritem"><b data-tone="attention">{staffingCaution}</b></div> : null}
       <div className="summary" aria-label="Service overview">
         {liveGroup ? (
           <button type="button" className="stat nowstat" onClick={(event) => openSheet(activeSpaceId && roomActionable(liveGroup, activeSpaceId) ? roomSheet(liveGroup, activeSpaceId, false, "all") : { kind: "group", groupId: liveGroup.id, filter: "all" }, event.currentTarget)}>
@@ -381,11 +384,10 @@ export function ClockDetailSurface({
           </button>
         ) : (
           <div className="stat">
-            <span className="badgeIcon green"><Ico name="tick" /></span>
+            <span className="badgeIcon slate"><Ico name="info" /></span>
             <span className="statBody">
               <span className="cap">Service alerts</span>
-              <strong>All clear</strong>
-              <small>No open service issues</small>
+              <strong>None reported</strong>
             </span>
           </div>
         )}

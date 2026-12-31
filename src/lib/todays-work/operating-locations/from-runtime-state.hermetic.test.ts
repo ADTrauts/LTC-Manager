@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { OperatingLocationWalkList } from "@/components/todays-work/operating-location-board";
+import { WalkListSummaryCards } from "@/components/todays-work/walk-list-summary";
+
 import { emptyLocationProgram } from "@/lib/department-administration/location-program";
 import type { RuntimeCoverageState, RuntimeLocationState } from "@/lib/runtime-location-state";
 import { DEFERRED_READINESS, withRuntimeLocationAnswers } from "@/lib/runtime-location-state";
@@ -62,7 +68,7 @@ function state(partial: {
             source: "coverage" as const,
             state: "UNCOVERED",
             location,
-            operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: "SERVERY" },
+            operationalContext: { cycleStableKey: "breakfast" },
             label: "Server uncovered",
             href: null,
           },
@@ -74,7 +80,7 @@ function state(partial: {
             source: "evidence" as const,
             state: "OVERDUE",
             location,
-            operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: "SERVERY" },
+            operationalContext: { cycleStableKey: "breakfast" },
             label: "Food Temperature overdue",
             href: null,
           },
@@ -86,7 +92,7 @@ function state(partial: {
             source: "asset_issue" as const,
             state: "SERVICE_AT_RISK",
             location,
-            operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: "SERVERY" },
+            operationalContext: { cycleStableKey: "breakfast" },
             label: "Hot well at risk",
             href: "/asset-issues/x",
           },
@@ -115,15 +121,6 @@ function state(partial: {
         spaceId: partial.spaceId,
         name: partial.spaceId,
       }),
-      operationalType: {
-        state: "assigned",
-        key: "SERVERY",
-        name: "Servery",
-        id: "ot",
-        profileId: "p1",
-        profileVersion: 1,
-        profileStatus: "ACTIVE",
-      },
       cycleSetRef: null,
       coverageExpectationRefs: [],
       logAttachmentRefs: [],
@@ -216,7 +213,7 @@ const neighborhood: SupervisorOperatingLocation = {
   ],
 };
 
-test("OA disabled presents Coverage unavailable, not Uncovered", () => {
+test("OA disabled presents Staffing unavailable, not Uncovered", () => {
   const staffing = presentCoverageFromRuntime(
     [
       {
@@ -245,6 +242,8 @@ test("standalone card projects a single SPACE state", () => {
     states: [state({ spaceId: "space-a", cycle: "breakfast" })],
   });
   assert.equal(row.currentOperation.label, "Breakfast");
+  assert.equal(row.currentOperation.detail, "06:00–10:00");
+  assert.equal(row.workLabel, "No work due");
   assert.equal(row.staffing.kind, "covered");
   assert.equal(row.derivedStatus, "on_track");
 });
@@ -325,4 +324,79 @@ test("exception-first board sort: uncovered before on-track, facility order with
   });
   assert.equal(board.locations[0]?.displayName, "Problem");
   assert.equal(board.locations[1]?.displayName, "Healthy");
+});
+
+test("Rounds with incomplete staffing never report a covered neighborhood or an all-clear", () => {
+  const scenarios: Array<[RuntimeCoverageState | null, string]> = [
+    [{ availability: "no_published_expectations", planLifecycle: null, slots: [] }, "No staffing plan"],
+    [{ ...coverage("NOT_YET_ASSIGNED"), planLifecycle: "MISSING" }, "No staffing plan"],
+    [coverage("NOT_CONFIRMED"), "Staffing unconfirmed"],
+    [coverage("NOT_YET_ASSIGNED"), "Staffing unconfirmed"],
+    [{ availability: "unavailable", planLifecycle: null, slots: [] }, "Staffing unavailable"],
+    [null, "Staffing unavailable"],
+  ];
+  for (const [unknown, expected] of scenarios) {
+    const states = [
+      state({ spaceId: "space-a", cycle: "breakfast" }),
+      state({ spaceId: "space-b", cycle: "breakfast" }),
+    ];
+    if (unknown) states.push(state({ spaceId: "space-c", cycle: "breakfast", coverage: unknown }));
+    const board = projectOperatingLocationBoardFromRuntime({ locations: [neighborhood], states });
+    const row = board.locations[0]!;
+    assert.equal(row.staffing.kind, "unknown");
+    assert.equal(row.staffing.label, expected);
+    assert.equal(row.staffing.assignedCount, null);
+    assert.equal(row.derivedStatus, "unverified");
+    assert.equal(board.summary.unverified, 1);
+    assert.equal(board.summary.onTrack, 0);
+    const html = renderToStaticMarkup(createElement(OperatingLocationWalkList, { locations: board.locations }));
+    assert.match(html, /06:00–10:00/);
+    assert.ok(html.includes(expected));
+    assert.doesNotMatch(html, /on track|covered|complete/i);
+    const summary = renderToStaticMarkup(createElement(WalkListSummaryCards, { summary: board.summary }));
+    assert.match(summary, /Unverified/);
+  }
+});
+
+test("a partial staffing check preserves confirmed shortages and excludes inapplicable rooms", () => {
+  const disabled: RuntimeCoverageState = { availability: "feature_disabled", planLifecycle: null, slots: [] };
+  const row = projectOperatingLocationFromRuntime({
+    location: neighborhood,
+    states: [
+      state({ spaceId: "space-a", cycle: "breakfast", coverage: disabled }),
+      state({ spaceId: "space-b", cycle: "breakfast", coverage: coverage("UNCOVERED") }),
+    ],
+  });
+  assert.equal(row.derivedStatus, "needs_attention");
+  assert.equal(row.staffing.kind, "uncovered");
+  assert.equal(row.staffing.label, "Uncovered · Staffing unavailable");
+  const irrelevant: RuntimeCoverageState = { availability: "not_applicable", planLifecycle: null, slots: [] };
+  assert.equal(presentCoverageFromRuntime([irrelevant], 1).kind, "not_applicable");
+  assert.equal(presentCoverageFromRuntime([coverage("COVERED"), irrelevant], 2).kind, "covered");
+
+  const mixed = coverage("COVERED");
+  mixed.slots.push({ ...coverage("NOT_CONFIRMED").slots[0]!, filledCount: 1 });
+  assert.equal(presentCoverageFromRuntime([mixed], 1).kind, "unknown");
+});
+
+test("Rounds distinguish an absent service plan from finished checks", () => {
+  const location = { ...neighborhood, rooms: [neighborhood.rooms[0]!] };
+  const room = state({ spaceId: "space-a" });
+  const present = () => projectOperatingLocationFromRuntime({ location, states: [room] });
+  assert.equal(present().workLabel, "No service plan");
+  assert.equal(present().derivedStatus, "unverified");
+  room.program.cycleSetRef = {
+    departmentId: "dept-1", publishedOn: "2026-08-16",
+    cycleRefs: [{ stableKey: "breakfast", version: 1, label: "Breakfast" }],
+  };
+  assert.equal(present().workLabel, "No work due");
+  room.milestones.items.push({
+    kind: "KEY_TIME", canonical: true, statusKey: "completed_on_time", cycleStableKey: "breakfast",
+    label: "Breakfast start",
+    timing: { configured: "07:00", adjusted: null, expectedToday: "07:00", actual: "07:00", recordedAt: null },
+  });
+  assert.equal(present().workLabel, "Tracked work complete");
+  room.milestones.items[0]!.statusKey = "due";
+  assert.equal(present().workLabel, null);
+  assert.notEqual(present().derivedStatus, "on_track");
 });

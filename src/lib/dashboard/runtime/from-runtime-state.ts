@@ -6,6 +6,7 @@
  */
 
 import type { RuntimeException, RuntimeLocationState } from "@/lib/runtime-location-state";
+import { staffingCautionForRooms } from "@/lib/runtime-location-state/staffing-status";
 import { formatClock, spaceWorkspaceAnchorId } from "@/lib/unit-workspace/space";
 
 import {
@@ -74,11 +75,15 @@ function presentCoverage(states: readonly RuntimeLocationState[]): DashboardCove
     };
   }
 
-  if (disabled.length > 0 && evaluated.length > 0) {
+  const caution = staffingCautionForRooms(states);
+  if (caution) {
+    const summary = disabled.length > 0 ? `${disabled.length} coverage unavailable` : caution;
     return {
-      availability: "mixed",
-      unavailable: false,
-      summary: `${evaluated.length} ${evaluated.length === 1 ? "location" : "locations"} evaluated · ${disabled.length} coverage unavailable`,
+      availability: evaluated.length ? "mixed" : "none",
+      unavailable: evaluated.length === 0,
+      summary: evaluated.length > 0
+        ? `${evaluated.length} ${evaluated.length === 1 ? "location" : "locations"} evaluated · ${summary}`
+        : summary,
       evaluatedCount: evaluated.length,
       uncoveredSlotCount,
       atRiskSlotCount,

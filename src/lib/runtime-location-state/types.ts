@@ -101,6 +101,7 @@ export type RuntimeCurrentOperation = {
 
 export type RuntimeCoverageAvailability =
   | "evaluated"
+  | "unavailable"
   | "feature_disabled"
   | "no_published_expectations"
   | "not_applicable";

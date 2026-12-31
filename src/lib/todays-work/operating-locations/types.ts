@@ -10,7 +10,7 @@ import type { RunLocationKeyTimeView } from "@/lib/operational-cycles/present-ru
 
 export type OperatingLocationKind = "NEIGHBORHOOD" | "STANDALONE_ROOM" | "LEGACY_UNIT";
 
-export type OperatingLocationStatusKey = "needs_attention" | "in_progress" | "on_track";
+export type OperatingLocationStatusKey = "needs_attention" | "unverified" | "in_progress" | "on_track";
 
 export type UnderlyingOperatingRoom = {
   spaceId: string;
@@ -34,6 +34,7 @@ export type SupervisorOperatingLocation = {
 
 export type OperatingLocationStaffingKind =
   | "unknown"
+  | "not_applicable"
   | "assigned_only"
   | "covered"
   | "short"
@@ -83,6 +84,7 @@ export type OperatingLocationStatus = {
   href: string;
   staffing: OperatingLocationStaffing;
   currentOperation: OperatingLocationCurrentOperation;
+  workLabel?: string | null;
   keyTime: OperatingLocationKeyTime | null;
   issues: readonly OperatingLocationIssue[];
   derivedStatus: OperatingLocationStatusKey;
@@ -95,6 +97,7 @@ export type OperatingLocationStatus = {
 export type OperatingLocationBoardSummary = {
   total: number;
   needsAttention: number;
+  unverified?: number;
   inProgress: number;
   onTrack: number;
 };

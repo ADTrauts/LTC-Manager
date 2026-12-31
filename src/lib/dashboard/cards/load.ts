@@ -1,4 +1,5 @@
 import { hasAtLeastRole } from "@/lib/access";
+import { staffingCautionForRooms } from "@/lib/runtime-location-state/staffing-status";
 import type { SupervisorAssetExceptionItem } from "@/lib/asset-operations/load-runtime-assets";
 import { projectWorkOrder } from "@/lib/timeline";
 import { workOrderPriorityAuthorityLabel, workOrderStatusAuthorityLabel } from "@/lib/asset-operations/work-order-semantics";
@@ -179,7 +180,7 @@ async function coverageInput(input: CardLoadInput) {
   const { facts, viewer } = input;
   const places = teamPlaces(viewer);
   const [states, callOffResults, coverageResults] = await Promise.all([
-    facts.runtimeLocations(),
+    safe(() => facts.runtimeLocations(), []),
     Promise.all(facts.departmentIds.map((id) => readSource(() => facts.callOffs(id)))),
     Promise.all(facts.departmentIds.map((id) => readSource(() => facts.dailyCoverage(id)))),
   ]);
@@ -221,46 +222,45 @@ export async function loadCallOffs(input: CardLoadInput): Promise<CardResult<Das
     states = null;
   }
   if (places && !states) return { state: "unavailable", reason: "error" };
-  if (states && places) callOffs = callOffs.map((row) => callOffsForPlaces(row, states!, places));
+  const scoped = states?.filter(({ identity: { location } }) =>
+    input.facts.departmentIds.includes(location.departmentId) && (!places || places.has(location.spaceId)),
+  );
+  if (scoped && places) callOffs = callOffs.map((row) => callOffsForPlaces(row, scoped, places));
+  // An unverified room cannot establish that no absences belong to this Team.
+  const incomplete = !scoped || staffingCautionForRooms(scoped) !== null ||
+    (places !== null && new Set(scoped.map(state => state.identity.location.spaceId)).size < places.size);
   return presentCallOffs({
     callOffs,
-    unavailable: results.some((row) => !row.ok) || states === null,
-    unresolvedShiftIds: states ? unresolvedCallOffShiftIds(states, places) : null,
+    unavailable: results.some((row) => !row.ok) || incomplete,
+    unresolvedShiftIds: scoped ? unresolvedCallOffShiftIds(scoped, places) : null,
   });
 }
 
-export async function loadShiftNow(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
+async function shiftNowInput(input: CardLoadInput) {
   const departmentId = departmentIdInScope(input.viewer);
-  if (!departmentId) return quiet("Nothing is in service right now.");
-  const [presentation, states] = await Promise.all([
+  if (!departmentId) return { presentation: null, states: [] };
+  const [presentation, runtime] = await Promise.all([
     input.facts.runPresentation(departmentId),
-    input.facts.runtimeLocations(),
+    readSource(() => input.facts.runtimeLocations()),
   ]);
-  if (!presentation) return { state: "unavailable", reason: "error" };
-  return presentShiftNow({
-    presentation,
-    states: states.filter((state) => state.identity.location.departmentId === departmentId),
-    mode: "full",
-  }) as CardResult<DashboardReadyModel>;
+  const places = teamPlaces(input.viewer);
+  const states = runtime.ok ? runtime.value.filter(({ identity: { location } }) =>
+    location.departmentId === departmentId && (!places || places.has(location.spaceId)),
+  ) : [];
+  return { presentation, states, staffingUnavailable: !runtime.ok };
+}
+
+export async function loadShiftNow(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
+  return presentShiftNow({ ...(await shiftNowInput(input)), mode: "full" }) as CardResult<DashboardReadyModel>;
 }
 
 export async function loadShiftNowSummary(input: CardLoadInput): Promise<CardResult<DashboardSummaryModel>> {
-  const departmentId = departmentIdInScope(input.viewer);
-  if (!departmentId) return { state: "ready", model: { metrics: [{ label: "Operating Rhythm", value: "On track", tone: "ok" }] }, attention: [] };
-  const [presentation, states] = await Promise.all([
-    input.facts.runPresentation(departmentId),
-    input.facts.runtimeLocations(),
-  ]);
-  return presentShiftNow({
-    presentation,
-    states: states.filter((state) => state.identity.location.departmentId === departmentId),
-    mode: "summary",
-  }) as CardResult<DashboardSummaryModel>;
+  return presentShiftNow({ ...(await shiftNowInput(input)), mode: "summary" }) as CardResult<DashboardSummaryModel>;
 }
 
 export async function loadTimeline(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
   const departmentId = departmentIdInScope(input.viewer);
-  if (!departmentId) return quiet("Nothing is left on today's rhythm.");
+  if (!departmentId) return { state: "unavailable", reason: "error" };
   const [presentation, cycleSummary] = await Promise.all([
     input.facts.runPresentation(departmentId),
     input.facts.cycleSummary(departmentId),
@@ -270,7 +270,7 @@ export async function loadTimeline(input: CardLoadInput): Promise<CardResult<Das
 
 export async function loadTimelineSummary(input: CardLoadInput): Promise<CardResult<DashboardSummaryModel>> {
   const departmentId = departmentIdInScope(input.viewer);
-  if (!departmentId) return { state: "ready", model: { metrics: [{ label: "Operating Rhythm", value: "On track", tone: "ok" }] }, attention: [] };
+  if (!departmentId) return { state: "unavailable", reason: "error" };
   const [presentation, cycleSummary] = await Promise.all([
     input.facts.runPresentation(departmentId),
     input.facts.cycleSummary(departmentId),
@@ -653,7 +653,10 @@ export async function loadAttention(input: CardLoadInput): Promise<CardResult<Da
       ? { ...item, title: `Department · ${item.title}` }
       : item,
   );
-  const presented = presentAttention(scopedAttention);
+  const scopedStates = states.filter(({ identity: { location } }) =>
+    facts.departmentIds.includes(location.departmentId) && (!places || places.has(location.spaceId)),
+  );
+  const presented = presentAttention(scopedAttention, staffingCautionForRooms(scopedStates));
   if (maintenanceReadFailed && presented.state !== "ready") return { state: "unavailable", reason: "error" };
   const withMaintenance = maintenanceReadFailed && presented.state === "ready" && !presented.model.lines.some((line) => line.id === "maintenance-incomplete")
     ? {
@@ -764,7 +767,7 @@ function teamLocations<T extends { location: { rooms: readonly { spaceId: string
 
 export async function loadRounds(input: CardLoadInput): Promise<CardResult<DashboardReadyModel>> {
   const departmentId = departmentIdInScope(input.viewer);
-  if (!departmentId) return quiet("Every location on the walk is on track.");
+  if (!departmentId) return quiet("No rounds due.");
   const board = await input.facts.operatingBoard(departmentId);
   return presentRounds(teamLocations(input.viewer, board.walkLocations));
 }
@@ -861,6 +864,7 @@ export async function loadGlance(input: CardLoadInput): Promise<CardResult<Dashb
         operatorName: operator?.operatorName ?? null,
         attention: attentionFromRuntimeLocations(states).filter((item) => item.departmentId === departmentId).length,
         coverageGaps: attentionFromCoverage({ departmentId, states, callDowns: null }).length,
+        staffingCaution: staffingCautionForRooms(states.filter((state) => state.identity.location.departmentId === departmentId)),
         overdueRecords: attentionFromRecords({
           departmentId,
           engine: capability?.has.has("records.canonical") ? "CANONICAL" : "LEGACY",

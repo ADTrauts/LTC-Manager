@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { ClockAttentionCard, ClockPairShell, ClockTimelineCard } from "./clock-pair";
 import { referenceClock } from "./reference-fixture";
+import { DashboardClockShiftNow } from "./clock-slots";
 
 const intents: string[] = [];
 
@@ -133,7 +134,7 @@ test("the supervisor clock keeps Shift now identity and the pace line", () => {
         lockedPeriodId={sample.selectedPeriodId}
         title="Shift now"
         cardId="shift_now"
-        shiftStatus={{ pace: "Late", paceTone: "late", firstOpen: "Service started", planned: "12:00 PM" }}
+        shiftStatus={{ pace: "Late", paceTone: "late", staffingCaution: "Staffing unavailable", firstOpen: "Service started", planned: "12:00 PM" }}
       />
       <ClockAttentionCard view={sample.attention} size="M" rows="1" />
     </ClockPairShell>,
@@ -143,7 +144,29 @@ test("the supervisor clock keeps Shift now identity and the pace line", () => {
   assert.equal(html.includes("Today's timeline"), false);
   assert.equal(html.includes("dashboard-card-timeline"), false);
   assert.match(html, /Operating Rhythm/);
+  assert.match(html, /data-tone="attention">Staffing unavailable/);
   assert.match(html, /First open/);
   assert.match(html, /Service started/);
   assert.match(html, /planned 12:00 PM/);
+});
+
+test("a completed shift still shows the known service window", async () => {
+  const { clock } = referenceClock("complete");
+  const card = await DashboardClockShiftNow({
+    viewer: { scope: { kind: "DEPARTMENT", departmentId: clock.departmentId } },
+    facts: { runPresentation: async () => ({ dashboardClock: clock, dashboardClockDetail: null }) },
+    eligible: {
+      card: {
+        id: "shift_now",
+        load: async () => ({ state: "quiet", message: "Tracked Key Points complete." }),
+      },
+    },
+    size: "L",
+    rows: 1,
+    storageKey: null,
+    faultCardId: null,
+  } as unknown as Parameters<typeof DashboardClockShiftNow>[0]);
+  const html = renderToStaticMarkup(<ClockPairShell>{card}</ClockPairShell>);
+  assert.match(html, /Tracked Key Points complete/);
+  assert.ok(html.includes(clock.periods.find((row) => row.id === clock.focusedPeriodId)!.windowLabel));
 });

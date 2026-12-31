@@ -5,7 +5,9 @@
  * Projection tree. Click-through is the existing location workspace.
  */
 
+import { locationWorkLabel, scheduledServiceHours } from "@/lib/locations/runtime-work-label";
 import type { RuntimeLocationState } from "@/lib/runtime-location-state";
+import { staffingCaution } from "@/lib/runtime-location-state/staffing-status";
 
 import { explainLocationRisk } from "./explain-risk";
 import {
@@ -39,18 +41,19 @@ function formatNext(state: RuntimeLocationState): string | null {
 
 function formatCycle(state: RuntimeLocationState): string | null {
   const open = state.answers.cycle.open;
-  if (!open) return null;
-  if (open.window.start && open.window.end) {
-    return `${open.label} · ${open.window.start}–${open.window.end}`;
-  }
-  return open.label;
+  const hours = scheduledServiceHours(state);
+  if (!open) return hours;
+  return hours ? `${open.label} · ${hours}` : open.label;
 }
 
-function formatResponsible(state: RuntimeLocationState): string | null {
-  const need = state.answers.responsible.need[0];
+function formatResponsible(state: RuntimeLocationState, caution: string | null): string | null {
+  const needs = state.answers.responsible.need;
+  const need = caution
+    ? needs.find((row) => row.state === "UNCOVERED" || row.state === "AT_RISK")
+    : needs[0];
   if (need) {
     const line = `${need.teamName} · ${need.filledCount} of ${need.requiredCount}`;
-    const extra = state.answers.responsible.need.length - 1;
+    const extra = needs.length - 1;
     return extra > 0 ? `${line} · +${extra} more` : line;
   }
   const teams = state.answers.responsible.teams.map((team) => team.name);
@@ -67,12 +70,22 @@ function formatEvidence(state: RuntimeLocationState): string | null {
   return null;
 }
 
-function paceBadge(state: RuntimeLocationState): ExceptionFirstPaceBadge {
+function paceBadge(
+  state: RuntimeLocationState,
+  caution: string | null,
+  work: string | null,
+): ExceptionFirstPaceBadge {
   if (state.answers.happening.state === "unprogrammed") {
     return { variant: "neutral", label: "Not programmed", prominence: "default" };
   }
   if (state.answers.pace === "at_risk") {
     return { variant: "warning", label: "At risk", prominence: "default" };
+  }
+  if (caution) {
+    return { variant: "neutral", label: caution, prominence: "default" };
+  }
+  if (work && state.answers.responsible.need.length === 0) {
+    return { variant: "neutral", label: work, prominence: "default" };
   }
   if (state.answers.pace === "on_time") {
     return { variant: "in_progress", label: "On time", prominence: "default" };
@@ -103,6 +116,13 @@ export function presentExceptionFirstLocationCard(
 ): ExceptionFirstLocationCardView {
   const answers = state.answers;
   const wrongLabels = answers.wrong.map((row) => row.label);
+  const caution = staffingCaution(state.coverage);
+  const work = answers.happening.state === "unprogrammed" ? null : locationWorkLabel([state]);
+  const badge = paceBadge(state, caution, work);
+  const responsible = [
+    formatResponsible(state, caution),
+    badge.label === caution ? null : caution,
+  ].filter(Boolean);
   return {
     spaceId: state.identity.location.spaceId,
     href: workspaceHref(state),
@@ -111,13 +131,13 @@ export function presentExceptionFirstLocationCard(
     emphasized: answers.pace === "at_risk",
     pace: answers.pace,
     happeningState: answers.happening.state,
-    badge: paceBadge(state),
+    badge,
     happeningLabel: answers.happening.label,
     cycleLabel: formatCycle(state),
-    responsibleLabel: formatResponsible(state),
+    responsibleLabel: responsible.join(" · ") || null,
     wrongLabels: wrongLabels.slice(0, EXCEPTION_FIRST_WRONG_LIMIT),
     moreWrongCount: Math.max(0, wrongLabels.length - EXCEPTION_FIRST_WRONG_LIMIT),
-    evidenceLabel: formatEvidence(state),
+    evidenceLabel: formatEvidence(state) ?? (badge.label === work ? null : work),
     nextLabel: formatNext(state),
   };
 }

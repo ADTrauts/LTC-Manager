@@ -18,7 +18,7 @@ import {
   loadLocationsView,
   presentExceptionFirstLocationBoard,
 } from "@/lib/locations";
-import { loadRuntimeLocationStates } from "@/lib/runtime-location-state";
+import { loadDisplayLocationStates as loadRuntimeLocationStates } from "@/lib/runtime-location-state";
 
 function lensSummaryLabel(view: {
   lensMode: "DEPARTMENT" | "FACILITY";

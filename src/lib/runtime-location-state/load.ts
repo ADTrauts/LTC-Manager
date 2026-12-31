@@ -21,11 +21,28 @@ export type LoadedRuntimeLocationStates = {
 export async function loadRuntimeLocationStates(
   input: LoadRuntimeLocationStatesInput,
 ): Promise<LoadedRuntimeLocationStates> {
-  const prefetched = await prefetchRuntimeLocationInputs(input);
-  return {
-    states: composeRuntimeLocationStates(prefetched),
-    stats: prefetched.stats,
-  };
+  return loadBatch(input, "required");
+}
+
+/** Dashboard and Locations can display service facts even without staffing. */
+export async function loadDisplayLocationStates(
+  input: LoadRuntimeLocationStatesInput,
+): Promise<LoadedRuntimeLocationStates> {
+  return loadBatch(input, "display");
+}
+
+async function loadBatch(
+  input: LoadRuntimeLocationStatesInput,
+  staffingPolicy: "required" | "display",
+): Promise<LoadedRuntimeLocationStates> {
+  const prefetched = await prefetchRuntimeLocationInputs(input, staffingPolicy);
+  const states = composeRuntimeLocationStates(prefetched);
+  if (prefetched.staffingReadFailed) {
+    for (const state of states) {
+      state.coverage = { availability: "unavailable", planLifecycle: null, slots: [] };
+    }
+  }
+  return { states, stats: prefetched.stats };
 }
 
 export async function loadRuntimeLocationState(

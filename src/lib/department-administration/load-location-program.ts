@@ -15,6 +15,7 @@ import {
   toServiceDateKey,
 } from "@/lib/operational-time";
 import { prisma } from "@/lib/prisma";
+import type { CoverageTemplateVersionRow } from "@/lib/scheduling/coverage-expectations";
 import { selectRuntimeCoverageTemplates } from "@/lib/scheduling/coverage-expectations";
 
 import type { DepartmentActionableLocation } from "./department-locations";
@@ -52,6 +53,7 @@ type ProgramRoomInput = {
 };
 
 async function loadProgramsForDepartmentRooms(input: {
+  coverageTemplates?: readonly CoverageTemplateVersionRow[];
   facilityId: string;
   department: { id: string; name: string };
   rooms: readonly ProgramRoomInput[];
@@ -119,7 +121,7 @@ async function loadProgramsForDepartmentRooms(input: {
           select: { id: true, name: true, assetCode: true, spaceId: true },
         })
       : Promise.resolve([]),
-    prisma.operationalAssignmentTemplate.findMany({
+    input.coverageTemplates ?? prisma.operationalAssignmentTemplate.findMany({
       where: {
         facilityId: input.facilityId,
         departmentId: input.department.id,
@@ -329,6 +331,7 @@ export async function loadLocationPrograms(input: {
 }
 
 export async function loadLocationProgramsForRuntimeSpaces(input: {
+  coverageTemplatesByDepartmentId?: ReadonlyMap<string, readonly CoverageTemplateVersionRow[]>;
   facilityId: string;
   spaces: readonly RuntimeProgramSpaceRow[];
   operationalDateKey: string;
@@ -372,6 +375,7 @@ export async function loadLocationProgramsForRuntimeSpaces(input: {
     departmentIds.map((departmentId) => {
       const rooms = byDepartment.get(departmentId) ?? [];
       return loadProgramsForDepartmentRooms({
+        coverageTemplates: input.coverageTemplatesByDepartmentId?.get(departmentId),
         facilityId: input.facilityId,
         department: {
           id: departmentId,

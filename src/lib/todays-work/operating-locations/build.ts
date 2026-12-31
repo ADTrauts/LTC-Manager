@@ -35,8 +35,9 @@ export type OperatingLocationStaffingInput = {
 
 const STATUS_RANK: Record<OperatingLocationStatusKey, number> = {
   needs_attention: 0,
-  in_progress: 1,
-  on_track: 2,
+  unverified: 1,
+  in_progress: 2,
+  on_track: 3,
 };
 
 export function presentStaffingFact(input: OperatingLocationStaffingInput): OperatingLocationStaffing {
@@ -435,14 +436,17 @@ export function summarizeOperatingLocationBoard(
   let needsAttention = 0;
   let inProgress = 0;
   let onTrack = 0;
+  let unverified = 0;
   for (const location of locations) {
     if (location.derivedStatus === "needs_attention") needsAttention += 1;
     else if (location.derivedStatus === "in_progress") inProgress += 1;
-    else onTrack += 1;
+    else if (location.derivedStatus === "on_track") onTrack += 1;
+    else unverified += 1;
   }
   return {
     total: locations.length,
     needsAttention,
+    unverified,
     inProgress,
     onTrack,
   };
@@ -463,7 +467,7 @@ export function sortOperatingLocationsForBoard(
   });
 }
 
-/** Walk List: Needs Attention, then In Progress, then On Track. Facility order within a status. */
+/** Walk List: Needs Attention, then Unverified, then In Progress, then On Track. Facility order within a status. */
 export function sortOperatingLocationsForWalk(
   locations: readonly OperatingLocationStatus[],
 ): OperatingLocationStatus[] {
@@ -539,8 +543,7 @@ export function buildOperatingLocationBoard(input: {
 
 function walkStatusFromDerived(status: OperatingLocationStatusKey): WalkListStatus {
   if (status === "needs_attention") return "blocked";
-  if (status === "in_progress") return "in_progress";
-  return "ready";
+  return status === "on_track" ? "ready" : "in_progress";
 }
 
 export function operatingLocationsToWalkItems(
@@ -548,10 +551,12 @@ export function operatingLocationsToWalkItems(
 ): WalkListItem[] {
   return locations.map((row) => {
     const singleRoom = row.location.rooms.length === 1 ? row.location.rooms[0] : null;
+    const verification = row.derivedStatus === "unverified"
+      ? row.workLabel ?? row.staffing.label
+      : null;
     const reason =
-      row.issueSummary ??
-      (row.keyTime?.summary ??
-        (row.derivedStatus === "on_track" ? "On track" : "Needs a closer look"));
+      row.issueSummary ?? verification ?? row.keyTime?.summary ??
+      (row.derivedStatus === "on_track" ? "On track" : "Needs a closer look");
     return {
       unitId: row.location.unitId,
       unitName: row.displayName,
@@ -584,7 +589,7 @@ export function operatingBoardToWalkList(
       ...summary,
       ready: board.summary.onTrack,
       blocked: board.summary.needsAttention,
-      inProgress: board.summary.inProgress,
+      inProgress: board.summary.inProgress + (board.summary.unverified ?? 0),
       total: board.summary.total,
     },
     operationContext,
@@ -594,6 +599,7 @@ export function operatingBoardToWalkList(
 
 export function operatingLocationStatusLabel(status: OperatingLocationStatusKey): string {
   if (status === "needs_attention") return "Needs Attention";
+  if (status === "unverified") return "Unverified";
   if (status === "in_progress") return "In Progress";
   return "On Track";
 }

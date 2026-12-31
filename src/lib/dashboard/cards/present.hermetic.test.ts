@@ -17,6 +17,7 @@ import {
   presentPm,
   presentRecords,
   presentShiftNow,
+  presentTimeline,
 } from "./present";
 
 const FN = "dept-fn";
@@ -92,6 +93,7 @@ test("coverage counts gaps and keeps names off the summary", () => {
   assert.equal(full.state, "ready");
   if (full.state !== "ready") return;
   assert.equal(full.model.metrics[0]?.value, 1);
+  assert.ok("lines" in full.model);
   assert.equal(full.model.lines.some((row) => row.title === "Ada Lovelace"), true);
 
   const counted = presentCoverage({
@@ -124,8 +126,8 @@ test("call-offs name who is out, and a covered day is quiet", () => {
   assert.equal(presentCallOffs({ callOffs: [callOff(null)] }).state, "quiet");
 });
 
-test("shift now reports the rhythm as on track or late", () => {
-  const onTrack = presentShiftNow({
+test("shift now distinguishes no due Key Points from late work", () => {
+  const noDue = presentShiftNow({
     presentation: {
       currentOperations: [{ cycleLabel: "Breakfast", phaseLabel: "Service", windowLabel: null, parentLabel: "Breakfast", phases: [], cycleStableKeys: [] }],
       nextOperation: null,
@@ -135,8 +137,8 @@ test("shift now reports the rhythm as on track or late", () => {
     states: [],
     mode: "summary",
   });
-  assert.equal(onTrack.state, "ready");
-  if (onTrack.state === "ready") assert.equal(onTrack.model.metrics[0]?.value, "On track");
+  assert.equal(noDue.state, "ready");
+  if (noDue.state === "ready") assert.equal(noDue.model.metrics[0]?.value, "No Key Points due");
 
   const late = presentShiftNow({
     presentation: {
@@ -168,6 +170,7 @@ test("shift now skips an informational NONE marker when choosing First open", ()
   });
   assert.equal(result.state, "ready");
   if (result.state === "ready") {
+    assert.ok("lines" in result.model);
     assert.equal(result.model.lines[0]?.title, "Lunch due");
     assert.equal(result.model.lines[0]?.detail, "1:15 PM");
   }
@@ -187,7 +190,10 @@ test("an informational marker alone cannot be First open", () => {
     mode: "full",
   });
   assert.equal(result.state, "ready");
-  if (result.state === "ready") assert.equal(result.model.lines.length, 0);
+  if (result.state === "ready") {
+    assert.ok("lines" in result.model);
+    assert.equal(result.model.lines.length, 0);
+  }
 });
 
 test("records summary is counts, and a clear day is quiet", () => {
@@ -289,4 +295,56 @@ test("shortcuts drop legacy actions, and view mode drops write actions", () => {
   assert.equal(manage.includes("report-issue"), true);
   const view = selectShortcuts(viewer("VIEW")).map((action) => action.id);
   assert.equal(view.includes("report-issue"), false);
+});
+
+test("unverified staffing never becomes a quiet card or a verified zero", () => {
+  for (const [availability, expected] of [
+    ["feature_disabled", "Staffing unavailable"],
+    ["unavailable", "Staffing unavailable"],
+    ["no_published_expectations", "No staffing plan"],
+  ] as const) {
+    const room = { ...location("a", false), coverage: { availability, planLifecycle: null, slots: [] } };
+    for (const mode of ["full", "summary"] as const) {
+      const result = presentCoverage({ ...coverageBase, states: [room], callOffs: [], mode });
+      assert.equal(result.state, "ready");
+      assert.ok(result.model.metrics.some((row) => row.value === expected && row.tone === "attention"));
+      assert.ok(!result.model.metrics.some((row) => row.value === 0));
+    }
+    const gap = location("b", true);
+    const mixed = presentCoverage({ ...coverageBase, states: [room, gap], callOffs: [], mode: "full" });
+    assert.equal(mixed.state, "ready");
+    assert.equal(mixed.model.metrics[0]?.value, 1);
+    assert.ok("lines" in mixed.model && mixed.model.lines.some((row) => row.title === expected));
+    const team = presentCoverage({ ...coverageBase, team: true, places: new Set(["b"]), states: [room, gap], callOffs: [], mode: "summary" });
+    assert.equal(team.state, "ready");
+    assert.ok(!team.model.metrics.some((row) => row.value === expected));
+  }
+});
+
+test("service timing distinguishes a missing plan, no due work, and completed tracked Key Points", () => {
+  const base = {
+    provenance: "NEW_PERIOD_KEY_TIME",
+    currentOperations: [],
+    nextOperation: null,
+    overdueIncompleteCount: 0,
+    configuration: "configured",
+    keyTimeSummaries: [],
+  } as const;
+  const marker = { label: "Service", dueLabel: "1 PM", total: 1, completed: 1, overdue: 0 };
+  for (const [patch, expected] of [
+    [{ configuration: "not_configured" }, "No service plan."],
+    [{ keyTimeSummaries: [{ ...marker, occurrenceTracking: "NONE" }] }, "No Key Points due."],
+    [{ keyTimeSummaries: [{ ...marker, completed: 0, total: 0 }] }, "No Key Points due."],
+    [{ keyTimeSummaries: [{ ...marker, occurrenceTracking: "REQUIRED" }] }, "Tracked Key Points complete."],
+  ] as const) {
+    const presentation = { ...base, ...patch } as unknown as Parameters<typeof presentTimeline>[0]["presentation"];
+    for (const card of [
+      presentTimeline({ presentation, summary: null, mode: "full" }),
+      presentShiftNow({ presentation, states: [], mode: "full" }),
+    ]) {
+      assert.equal(card.state, "quiet");
+      assert.equal(card.message, expected);
+    }
+  }
+  assert.equal(presentTimeline({ presentation: null, summary: null, mode: "summary" }).state, "unavailable");
 });

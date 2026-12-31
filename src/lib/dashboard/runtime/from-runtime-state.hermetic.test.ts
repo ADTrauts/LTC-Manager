@@ -100,15 +100,6 @@ function state(partial: {
         partial.name ?? partial.spaceId,
         assigned,
       ),
-      operationalType: {
-        state: assigned ? "assigned" : "unassigned",
-        key: assigned ? "SERVERY" : null,
-        name: assigned ? "Servery" : null,
-        id: assigned ? "ot" : null,
-        profileId: assigned ? "p1" : null,
-        profileVersion: assigned ? 1 : null,
-        profileStatus: assigned ? "ACTIVE" : null,
-      },
       cycleSetRef: null,
       coverageExpectationRefs: [],
       logAttachmentRefs: [],
@@ -261,7 +252,7 @@ test("coverage gap becomes an intervention with SPACE identity and #coverage", (
           source: "coverage",
           state: "UNCOVERED",
           location: location("servery", "unit-ct"),
-          operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: "SERVERY" },
+          operationalContext: { cycleStableKey: "breakfast" },
           label: "SERVER uncovered",
           href: null,
         },
@@ -310,7 +301,7 @@ test("overdue evidence counts and links without LogAssignment math", () => {
           source: "evidence",
           state: "OVERDUE",
           location: location("servery"),
-          operationalContext: { cycleStableKey: "breakfast", operationalTypeKey: "SERVERY" },
+          operationalContext: { cycleStableKey: "breakfast" },
           label: "Food Temperature overdue",
           href: null,
         },
@@ -343,7 +334,7 @@ test("asset impact counts only explicit operational issues", () => {
           source: "asset_issue",
           state: "EQUIPMENT_UNAVAILABLE",
           location: location("kitchen"),
-          operationalContext: { cycleStableKey: null, operationalTypeKey: "KITCHEN" },
+          operationalContext: { cycleStableKey: null },
           label: "Refrigerator unavailable",
           href: "/asset-issues/iss-1",
         },
@@ -385,4 +376,13 @@ test("adapter does not query or recalculate domain truth", () => {
   assert.equal(src.includes("loadRuntimeLocationState"), false);
   assert.match(src, /state\.answers/);
   assert.doesNotMatch(src, /presentLandingNeighborhood/);
+});
+
+test("a failed staffing read cannot hide an evaluated gap or imply all coverage was checked", () => {
+  const failed = state({ spaceId: "a", coverageAvailability: "unavailable" });
+  const mixed = presentDashboardWorkspace([failed, state({ spaceId: "b", slots: [slot("UNCOVERED")] })]);
+  assert.equal(mixed.coverage.availability, "mixed");
+  assert.equal(mixed.coverage.uncoveredSlotCount, 1);
+  assert.match(mixed.coverage.summary, /Staffing unavailable/);
+  assert.equal(presentDashboardWorkspace([failed]).coverage.unavailable, true);
 });
