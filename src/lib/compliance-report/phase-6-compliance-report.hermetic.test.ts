@@ -83,7 +83,17 @@ test("cooler packet counts scheduled checks without the recheck", async () => {
         record: record("r3", 55, true, 1, "Food moved to another cooler."),
         followUps: [
           {
+            id: "first-recheck",
+            followsRecordId: "r3",
+            valueNumber: 45,
+            occurredAt: null,
+            recordedAt: "2026-10-15T10:45:00.000Z",
+            recordedByLabel: "Jane Smith",
+            outOfStandard: true,
+          },
+          {
             id: "recheck",
+            followsRecordId: "first-recheck",
             valueNumber: 38,
             occurredAt: null,
             recordedAt: "2026-10-15T11:00:00.000Z",
@@ -120,6 +130,7 @@ test("cooler packet counts scheduled checks without the recheck", async () => {
   assert.match(pdf, /Completed 3/);
   assert.match(pdf, /Missed 1/);
   assert.match(pdf, /Food moved to another cooler/);
+  assert.match(pdf, /Recheck: 45/);
   assert.match(pdf, /Recheck: 38/);
   assert.match(pdf, /cooler.jpg/);
   const book = await readBook(await renderComplianceWorkbook(report));
@@ -129,6 +140,10 @@ test("cooler packet counts scheduled checks without the recheck", async () => {
   const csv = renderComplianceCsv(report, "slots");
   assert.match(csv, /NOT_COMPLETE/);
   assert.match(csv, /,55,/);
+  assert.match(csv, /45\|38/);
+  for (const sheet of ["Records", "Exceptions"]) {
+    assert.ok(book.getWorksheet(sheet)?.getSheetValues().flat().includes("45, 38"), sheet);
+  }
   assert.equal(complianceReportFilename({
     facilityName: "Terrace View",
     templateName: "Cooler Temperature Log",

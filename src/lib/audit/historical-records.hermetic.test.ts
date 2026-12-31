@@ -664,6 +664,65 @@ for (const uncertain of [false, true]) {
   });
 }
 
+for (const uncertain of [false, true]) {
+  test(`a failed recheck and its passing recheck stay on the original check, uncertain = ${uncertain}`, () => {
+    const attachment = segment({ id: "att-2C", effectiveFrom: new Date("2026-09-01") });
+    const key = audit({ segments: [attachment] }).slots[0]!.requirementKey;
+    const original = record(key, {
+      logAttachmentId: attachment.id, attachmentStableKey: attachment.stableKey, departmentId: "dietary",
+      valueNumber: 55, outOfStandard: true, status: "COMPLETED_WITH_CORRECTIVE_ACTION",
+    });
+    const failed = record("followup|rec-2C|1", {
+      id: "first", followsRecordId: original.id, logRequirementKey: null, logAttachmentId: attachment.id,
+      valueNumber: 45, unit: "°F", outOfStandard: true, status: "COMPLETED_WITH_CORRECTIVE_ACTION",
+      occurredAt: "2026-09-14T16:30:00Z", recordedAt: "2026-09-14T16:32:00Z",
+    });
+    const passed = record("followup|first|2", {
+      id: "second", followsRecordId: failed.id, logRequirementKey: null, logAttachmentId: attachment.id,
+      valueNumber: 36, unit: "°F", operationalDateKey: "2026-09-15",
+      occurredAt: "2026-09-15T04:01:00Z", recordedAt: "2026-09-15T04:03:00Z",
+    });
+    if (uncertain) attachment.updatedAt = new Date("2026-09-15T16:00:00Z");
+    const input = { segments: [attachment], records: [passed, failed, original, passed] };
+    const rows = audit({ ...input, toDateKey: "2026-09-15" }).slots;
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.slotState, uncertain ? "UNAVAILABLE" : "COMPLETE_WITH_CORRECTIVE_ACTION");
+    assert.equal(rows[0]?.record?.id, original.id);
+    assert.deepEqual(rows[0]?.followUps.map((r) => [r.id, r.followsRecordId, r.outOfStandard, followUpReading(r)]), [
+      ["first", original.id, true, "45 °F"], ["second", failed.id, false, "36 °F"],
+    ]);
+    assert.equal(rows[1]?.slotState, "NOT_COMPLETE");
+    assert.equal(rows[1]?.record, null);
+    assert.deepEqual(rows[1]?.followUps, []);
+    const [header, recordLine] = auditRecordsToCsv(rows).split("\n");
+    const column = (name: string) => recordLine!.split(",")[header!.split(",").indexOf(name)];
+    assert.equal(column("followUp"), "45|36");
+    assert.equal(column("followUpIds"), "first|second");
+    assert.equal(column("followUpUnits"), "°F|°F");
+    assert.deepEqual(audit(input).slots[0]?.followUps.map((r) => r.id), ["first"]);
+  });
+}
+
+test("rechecks cannot bridge missing, out-of-scope, or mismatched links", () => {
+  const original = record(audit().slots[0]!.requirementKey, { logAttachmentId: "att-2C" });
+  const first = record("followup|rec-2C|1", {
+    id: "first", followsRecordId: original.id, logRequirementKey: null, logAttachmentId: "att-2C",
+  });
+  const second = record("followup|first|2", {
+    id: "second", followsRecordId: first.id, logRequirementKey: null, logAttachmentId: "att-2C",
+  });
+  for (const excluded of [
+    { ...first, followsRecordId: "missing" },
+    { ...first, operationalDateKey: "2026-09-15" },
+    { ...first, departmentId: "evs" },
+    { ...first, logAttachmentId: "att-2D" },
+    { ...first, attachmentStableKey: "cooler-2D" },
+    { ...first, spaceId: "2D" },
+  ]) {
+    assert.deepEqual(audit({ records: [original, excluded, second] }).slots[0]?.followUps, []);
+  }
+});
+
 test("recheck lookup excludes dates outside the report, other departments and unrelated parents", () => {
   const parent = record(audit().slots[0]!.requirementKey, { departmentId: "dietary" });
   const follow = record("followup|rec-2C|1", {

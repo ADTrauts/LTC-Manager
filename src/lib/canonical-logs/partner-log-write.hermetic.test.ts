@@ -514,13 +514,66 @@ test("a Partner correction keeps repeated findings and their history and only re
   assert.deepEqual(deleted, []);
   assert.equal(corrections.length, 0);
   await correctPartnerCanonicalLog(input);
-  assert.deepEqual(deleted, [{ recordId: "food-rec", groupKey: "" }]);
+  assert.deepEqual(deleted, [{
+    recordId: "food-rec", groupKey: "", fieldType: { notIn: ["PHOTO", "FILE", "SIGNATURE"] },
+  }]);
   assert.equal(updates[0]!.outOfStandard, true);
   assert.equal(updates[0]!.status, "COMPLETED_WITH_CORRECTIVE_ACTION");
   assert.equal("correctiveActionAt" in updates[0]!, false);
   const prior = corrections[0]!.previousValuesJson as { values: unknown[] };
   assert.deepEqual(prior.values, [row]);
 });
+
+for (const kind of ["PHOTO", "FILE", "SIGNATURE"]) {
+  test(`Partner scalar correction preserves the original ${kind} and requires matching saved proof`, async () => {
+    const { client, evidence, corrections, updates } = world();
+    const deleted: unknown[] = [];
+    const saved = { fieldKey: "proof", kind };
+    const attachments: Array<typeof saved> = [];
+    Object.assign(client, {
+      operationalEvidenceAttachment: {
+        findMany: async ({ where }: { where: unknown }) => {
+          assert.deepEqual(where, { recordId: "food-rec", facilityId: "terrace" });
+          return attachments;
+        },
+      },
+      operationalEvidenceFieldValue: { deleteMany: async ({ where }: { where: unknown }) => deleted.push(where) },
+    });
+    const record = evidence[0]!;
+    const note = { ...record.templateSnapshotJson.fields[0]!, isRequired: true };
+    const proof = { ...note, fieldKey: "proof", fieldType: kind, label: "Proof", displaySequence: 2 };
+    const value = {
+      fieldKey: "proof", fieldType: kind, label: "Proof", groupKey: "", rowKey: "", rowSequence: 0,
+      valueText: kind === "SIGNATURE" ? "Signature" : "saved.png", valueDateTime: null,
+      valueNumber: null, valueBoolean: null, valueSelections: [], outOfStandard: false,
+    };
+    Object.assign(record, { templateSnapshotJson: { fields: [note, proof] }, values: [value] });
+    const input = {
+      client, context: context({ effectiveRole: "PARTNER_MANAGER" }), actorLabel: "Manager",
+      recordId: "food-rec", reason: "Fix note", values: [{ fieldKey: "note", valueText: "Verified" }],
+    };
+    // A display value alone, the wrong field, or a different kind of evidence cannot satisfy the rule.
+    await assert.rejects(correctPartnerCanonicalLog(input), /"Proof" is required/);
+    attachments.push({ ...saved, fieldKey: "other" }, { ...saved, kind: kind === "PHOTO" ? "FILE" : "PHOTO" });
+    await assert.rejects(correctPartnerCanonicalLog(input), /"Proof" is required/);
+    attachments.push(saved);
+    await assert.rejects(correctPartnerCanonicalLog({
+      ...input, values: [...input.values, { fieldKey: "proof", valueText: "replacement.png" }],
+    }), /read-only/);
+    await assert.rejects(correctPartnerCanonicalLog({ ...input, values: [] }), /"Note" is required/);
+    assert.deepEqual([corrections.length, updates.length, deleted.length], [0, 0, 0]);
+
+    await correctPartnerCanonicalLog(input);
+    assert.equal(corrections.length, 1);
+    assert.deepEqual((corrections[0]!.previousValuesJson as { values: unknown[] }).values, [value]);
+    assert.deepEqual(deleted, [{
+      recordId: "food-rec", groupKey: "", fieldType: { notIn: ["PHOTO", "FILE", "SIGNATURE"] },
+    }]);
+    assert.equal("attachments" in updates[0]!, false);
+    const created = (updates[0]!.values as { create: Array<{ fieldKey: string; valueText: string }> }).create;
+    assert.deepEqual(created.map((item) => [item.fieldKey, item.valueText]), [["note", "Verified"]]);
+  });
+}
 
 test("Partner correction uses typed scalar answers and pinned choices, never formatted display text or rows", () => {
   const value = {

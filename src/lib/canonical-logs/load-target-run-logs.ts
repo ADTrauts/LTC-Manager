@@ -6,9 +6,9 @@
 
 import { readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
-import {
-  vendorPeriodIdOnDate, whereForOperationPeriod, withOperatorPeriod, type OperatorPeriodRow,
-} from "@/lib/department-authority/operator-period";
+import { withOperatorPeriod } from "@/lib/department-authority/operator-period";
+import { targetHistoryPeriod } from "@/lib/audit/record-history-scope";
+export { targetHistoryPeriod };
 import { attachmentHistoryReliability, catalogDefinitionForHistory } from "@/lib/operational-review/historical-attachment";
 import type { ReviewAttachmentSegmentFact } from "@/lib/operational-review/types";
 import type { LogAttachmentTargetKind, PrismaClient } from "@prisma/client";
@@ -210,27 +210,6 @@ async function targetExists(
         }),
       );
   }
-}
-
-/** Waivers have no operator stamp. Scope both their dates and the evidence stamp. */
-export function targetHistoryPeriod(
-  dates: readonly string[],
-  today: string,
-  facilityOrganizationId: string | null,
-  periods: readonly OperatorPeriodRow[],
-) {
-  if (!facilityOrganizationId) return { dates, period: {} };
-  const vendorOn = (day: string) => vendorPeriodIdOnDate({
-    facilityOrganizationId, periods, serviceDate: facilityLocalDateToServiceDate(day),
-  });
-  const vendorPeriodId = vendorOn(today);
-  return {
-    dates: dates.filter((day) => vendorOn(day) === vendorPeriodId),
-    period: whereForOperationPeriod({
-      vendorPeriodId,
-      facilityPeriodIds: periods.filter((p) => p.organizationId === facilityOrganizationId).map((p) => p.id),
-    }),
-  };
 }
 
 export async function loadTargetRunLogs(input: {

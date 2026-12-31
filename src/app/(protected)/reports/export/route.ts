@@ -8,6 +8,7 @@ import { renderComplianceWorkbook } from "@/lib/compliance-report/render-complia
 import { contentDisposition, complianceReportFilename } from "@/lib/compliance-report/report-filename";
 import { PDF_REPORT_MAX_DAYS, type ComplianceCsvMode, type ComplianceReportFormat } from "@/lib/compliance-report/types";
 import { getEvidenceMediaStore } from "@/lib/canonical-logs/evidence-media";
+import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
 import { isFacilityAdministratorRole } from "@/lib/facility-admin";
 import { resolveDepartmentMembershipIds } from "@/lib/employee-membership";
 import { getSession } from "@/lib/auth";
@@ -72,6 +73,10 @@ export async function GET(request: Request): Promise<Response> {
     memberDepartmentIds: members,
   });
   if (!access.ok) return new Response(access.message, { status: access.status });
+  const visibility = admin ? null : await loadDepartmentVisibility(prisma, session, session.facilityId);
+  if (visibility && access.departmentIds.some((id) => !visibility.complianceDepartmentIds.has(id))) {
+    return new Response("You cannot export this department.", { status: 403 });
+  }
 
   const facility = await prisma.facility.findFirst({
     where: { id: session.facilityId },
@@ -86,6 +91,7 @@ export async function GET(request: Request): Promise<Response> {
         fromDateKey: from,
         toDateKey: to,
         catalogStableKey: definition,
+        viewerRole: session.role,
       }),
     ),
   );

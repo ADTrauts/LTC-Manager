@@ -110,6 +110,7 @@ export type AuditRecordSlot = {
   } | null;
   followUps: Array<{
     id: string;
+    followsRecordId?: string | null;
     answerSummary?: string;
     valueNumber: number | null;
     unit?: string;
@@ -188,6 +189,8 @@ export type AuditOperationalRecordsInput = {
   records: readonly AuditRecordFact[];
   waivers: readonly AuditWaiverFact[];
   publishedCyclesByDate?: Readonly<Record<string, readonly PublishedCycleForLogs[]>>;
+  /** Scope unstamped expected windows to their operator, including dates without evidence. */
+  includesServiceDate?: (day: string) => boolean;
   /** Dates whose expectation came from legacy logs, not LogAttachment segments. */
   legacyLogDates?: readonly string[];
 };
@@ -256,8 +259,35 @@ function recordMatchesSlot(record: AuditRecordFact, requirementKey: string): boo
   return record.requirementKey === requirementKey || record.logRequirementKey === requirementKey;
 }
 
+/** A failed recheck may itself be rechecked. Follow only links inside the report
+ * and this assignment. Keep the original check as the sole scheduled completion. */
+function linkedRechecks(
+  record: AuditRecordFact | null,
+  segment: LogExpectationHistorySegment,
+  byParent: ReadonlyMap<string, readonly AuditRecordFact[]>,
+): AuditRecordFact[] {
+  if (!record || !byParent.has(record.id)) return [];
+  const seen = new Set([record.id]);
+  const parents = [record.id];
+  const readings: AuditRecordFact[] = [];
+  for (let i = 0; i < parents.length; i++) {
+    for (const child of byParent.get(parents[i]!) ?? []) {
+      if (seen.has(child.id)) continue;
+      if (child.logAttachmentId != null && child.logAttachmentId !== segment.id) continue;
+      if (child.attachmentStableKey != null && child.attachmentStableKey !== segment.stableKey) continue;
+      if (segment.targetKind === "SPACE" && child.spaceId != null && child.spaceId !== segment.spaceId) continue;
+      seen.add(child.id);
+      readings.push(child);
+      parents.push(child.id);
+    }
+  }
+  // A stable sort retains parent-before-child order when timestamps tie.
+  const time = (row: AuditRecordFact) => row.occurredAt ?? row.recordedAt ?? row.operationalDateKey;
+  return readings.sort((a, b) => time(a).localeCompare(time(b)));
+}
+
 export function auditOperationalRecords(input: AuditOperationalRecordsInput): AuditRecordResult {
-  const keys = dateKeys(input.fromDateKey, input.toDateKey);
+  const keys = dateKeys(input.fromDateKey, input.toDateKey).filter((day) => input.includesServiceDate?.(day) ?? true);
   const segments = input.segments.filter((segment) => segment.departmentId === input.departmentId);
   const lineages = new Map<string, LogExpectationHistorySegment[]>();
   for (const segment of segments) {
@@ -272,11 +302,11 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
   const slots: AuditRecordSlot[] = [];
   const canonicalDates = new Set<string>();
   const seenRequirementKeys = new Set<string>();
-  // A recheck can fall on a later service date. Only its direct parent receives
-  // it, within the authorized report interval, even if the schedule is uncertain.
+  // Index only authorized dates and departments. A missing parent breaks the chain.
   const followUpsByParent = new Map<string, AuditRecordFact[]>();
   for (const row of input.records) {
     if (!row.followsRecordId) continue;
+    if (input.includesServiceDate && !input.includesServiceDate(row.operationalDateKey)) continue;
     if (row.departmentId != null && row.departmentId !== input.departmentId) continue;
     if (row.operationalDateKey < input.fromDateKey || row.operationalDateKey > input.toDateKey) continue;
     const group = followUpsByParent.get(row.followsRecordId) ?? [];
@@ -314,7 +344,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver: null,
             waiverAllowed: false,
-            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
+            followUps: linkedRechecks(record, segment, followUpsByParent),
             spaceId: segment.targetKind === "SPACE" ? segment.spaceId : null,
             cycleStableKey: null,
             windowStartLocal: null,
@@ -392,7 +422,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
             record,
             waiver,
             waiverAllowed: waiverBySegment.get(segment.id) === true,
-            followUps: record ? followUpsByParent.get(record.id) ?? [] : [],
+            followUps: linkedRechecks(record, segment, followUpsByParent),
             spaceId: target.spaceId,
             slotLabel: bound.cycleLabel?.trim() || bound.cycleStableKey || "",
             cycleStableKey: bound.cycleStableKey,
@@ -413,7 +443,7 @@ export function auditOperationalRecords(input: AuditOperationalRecordsInput): Au
   });
 
   const legacyDates = (input.legacyLogDates ?? []).filter(
-    (date) => date >= input.fromDateKey && date <= input.toDateKey && !canonicalDates.has(date),
+    (date) => date >= input.fromDateKey && date <= input.toDateKey && !canonicalDates.has(date) && (input.includesServiceDate?.(date) ?? true),
   );
 
   return { fromDateKey: input.fromDateKey, toDateKey: input.toDateKey, slots, legacyDates };
@@ -567,6 +597,7 @@ function auditSlot(args: {
       : null,
     followUps: args.followUps.map((row) => ({
       id: row.id,
+      followsRecordId: row.followsRecordId,
       answerSummary: recheckAnswerSummary(row),
       valueNumber: row.valueNumber,
       unit: row.unit,

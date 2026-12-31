@@ -4,6 +4,8 @@
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import type { AppRole } from "@/lib/access";
+import { loadRecordHistoryScope } from "@/lib/audit/record-history-scope";
 
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { readOperationalEvidence } from "@/lib/operational-review/evidence-snapshot";
@@ -53,6 +55,7 @@ export async function loadOperationalReviewDayFacts(input: {
   omitFacilityWideFacts?: boolean;
   /** A complete department audit supplies the Records domain for this request. */
   recordsProvided?: boolean;
+  viewerRole?: AppRole;
 }): Promise<OperationalReviewDayFacts> {
   if (input.omitFacilityWideFacts && !input.departmentId) {
     throw new Error("Partner Review requires one Department.");
@@ -113,6 +116,10 @@ export async function loadOperationalReviewDayFacts(input: {
   }
 
   const departmentIds = departments.map((row) => row.id);
+  const history = input.recordsProvided ? null : await loadRecordHistoryScope(input.client, {
+    facilityId: input.facilityId, departmentIds, todayKey, dates: [input.serviceDate],
+    viewerRole: input.omitFacilityWideFacts ? undefined : input.viewerRole,
+  });
   const visibleSpaceIds = new Set(spaces.map((row) => row.id));
   // Failure of any required source invalidates the timing batch. Never infer
   // missed service from the other two reads. Preserve unrelated report domains.
@@ -145,6 +152,7 @@ export async function loadOperationalReviewDayFacts(input: {
     }),
     input.recordsProvided ? { rows: [], unavailable: false } : readOperationalEvidence(() => input.client.operationalEvidenceRecord.findMany({
       where: {
+        ...history?.evidenceWhere,
         facilityId: input.facilityId,
         operationalDate: serviceDate,
         ...(input.departmentId ? { departmentId: input.departmentId } : {}),
@@ -625,6 +633,7 @@ export async function loadOperationalReviewDayFacts(input: {
 
   const waiverRows = input.recordsProvided ? [] : await input.client.operationalRecordWaiver.findMany({
     where: {
+      ...history?.waiverWhere,
       facilityId: input.facilityId,
       operationalDate: serviceDate,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
@@ -673,7 +682,7 @@ export async function loadOperationalReviewDayFacts(input: {
             ? unit.departmentResponsibilities.map((row) => row.departmentId)
             : undefined,
         })),
-    attachmentSegments,
+    attachmentSegments: history ? attachmentSegments.filter((row) => history.includes(row.departmentId, input.serviceDate)) : attachmentSegments,
     evidenceRecords,
     waivers: waiverRows.map((row) => ({
       departmentId: row.departmentId,

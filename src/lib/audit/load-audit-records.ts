@@ -6,6 +6,9 @@
 
 import type { OperationalEvidenceFieldValue, Prisma, PrismaClient } from "@prisma/client";
 
+import type { AppRole } from "@/lib/access";
+import { loadRecordHistoryScope } from "@/lib/audit/record-history-scope";
+import { enumerateServiceDateKeys } from "@/lib/canonical-logs/expectation-history";
 import { serializeEvidenceFieldForCsv, formatEvidenceFieldDisplay } from "@/lib/canonical-logs/evidence-field-display";
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { loadPublishedCyclesForLogsDateRange } from "@/lib/canonical-logs/load-published-cycles-for-logs";
@@ -30,6 +33,7 @@ export async function loadAuditOperationalRecords(
   input: {
     facilityId: string;
     departmentId: string;
+    viewerRole?: AppRole;
     fromDateKey: string;
     toDateKey: string;
     catalogStableKey?: string | null;
@@ -44,6 +48,12 @@ export async function loadAuditOperationalRecords(
   const startDate = facilityLocalDateToServiceDate(input.fromDateKey);
   const endExclusive = facilityLocalDateToServiceDate(shiftDate(input.toDateKey, 1));
 
+  const scope = await loadRecordHistoryScope(client, {
+    facilityId: input.facilityId, departmentIds: [input.departmentId], todayKey,
+    dates: enumerateServiceDateKeys(input.fromDateKey, input.toDateKey),
+    viewerRole: input.viewerRole,
+  });
+
   const [attachments, records, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
     client.logAttachment.findMany({
       where: { facilityId: input.facilityId, departmentId: input.departmentId },
@@ -56,6 +66,7 @@ export async function loadAuditOperationalRecords(
     }),
     client.operationalEvidenceRecord.findMany({
       where: {
+        ...scope?.evidenceWhere,
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         operationalDate: { gte: startDate, lt: endExclusive },
@@ -67,6 +78,7 @@ export async function loadAuditOperationalRecords(
     }),
     client.operationalRecordWaiver.findMany({
       where: {
+        ...scope?.waiverWhere,
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         operationalDate: { gte: startDate, lt: endExclusive },
@@ -148,6 +160,7 @@ export async function loadAuditOperationalRecords(
     facilityTimezone: timezone,
     departmentId: input.departmentId,
     publishedCyclesByDate,
+    includesServiceDate: scope ? (day) => scope.includes(input.departmentId, day) : undefined,
     catalogStableKey: input.catalogStableKey,
     segments: mapReviewAttachmentSegments(attachments).map((segment) => ({
       ...segment,
@@ -375,6 +388,7 @@ export async function loadDepartmentReportRecords(
   input: {
     facilityId: string;
     departmentId: string;
+    viewerRole?: AppRole;
     fromDateKey: string;
     toDateKey: string;
     now: Date;

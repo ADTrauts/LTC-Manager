@@ -8,6 +8,10 @@ import { CanonicalEvidenceFieldControl } from "@/components/canonical-logs/canon
 import { formAnswersToValues } from "@/lib/canonical-logs/evidence-rules";
 import type { CorrectionField } from "@/lib/canonical-logs/load-run-log-record";
 
+function isSavedEvidence(field: CorrectionField) {
+  return ["PHOTO", "FILE", "SIGNATURE"].includes(field.fieldType);
+}
+
 export function PartnerLogCorrectionForm({
   recordId,
   fields,
@@ -35,7 +39,7 @@ export function PartnerLogCorrectionForm({
       setError("A correction reason is required.");
       return;
     }
-    const payload = formAnswersToValues(fields, values, selections);
+    const payload = formAnswersToValues(fields.filter((field) => !isSavedEvidence(field)), values, selections);
     if (payload.some((value) => value.valueNumber != null && !Number.isFinite(value.valueNumber))) {
       setError("Enter a valid number for each measurement.");
       return;
@@ -67,7 +71,7 @@ export function PartnerLogCorrectionForm({
       {fields.map((field) => (
         <fieldset key={field.fieldKey} className="space-y-1 text-sm" disabled={pending}>
           <legend className="font-medium">{field.label}</legend>
-          {["PHOTO", "FILE", "SIGNATURE"].includes(field.fieldType) ? (
+          {isSavedEvidence(field) ? (
             <p className="text-xs text-zinc-600">Saved evidence is read-only.</p>
           ) : (
             <CanonicalEvidenceFieldControl

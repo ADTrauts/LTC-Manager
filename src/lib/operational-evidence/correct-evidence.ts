@@ -1,5 +1,6 @@
 import { operationPeriodWhere, withOperatorPeriod } from "@/lib/department-authority/operator-period";
 import { scoreInspectionSnapshotJson, inspectionFailureMarksOutOfStandard } from "@/lib/canonical-logs/inspection-score";
+import { EVIDENCE_MEDIA_KINDS, isEvidenceMediaFieldType } from "@/lib/canonical-logs/evidence-media";
 import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
 import type { OperationalEvidenceRecordStatus, Prisma, PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
@@ -221,9 +222,26 @@ async function applyCorrection(
       ? input.correctiveActionText?.trim() || null
       : existing.correctiveActionText;
 
+  // Corrections can change which evidence is required. Only the original record's
+  // accepted attachments can satisfy those rules, never a submitted filename.
+  const mediaFields = fields.filter((field) => isEvidenceMediaFieldType(field.fieldType));
+  if (input.values.some((value) => mediaFields.some((field) => field.fieldKey === value.fieldKey))) {
+    throw new Error("Saved evidence is read-only.");
+  }
+  const attachments = mediaFields.length
+    ? await client.operationalEvidenceAttachment.findMany({
+        where: { facilityId: existing.facilityId, recordId: existing.id },
+        select: { fieldKey: true, kind: true },
+      })
+    : [];
+  const providedMediaFieldKeys = mediaFields
+    .filter((field) => attachments.some((item) => item.fieldKey === field.fieldKey && item.kind === field.fieldType))
+    .map((field) => field.fieldKey);
+
   const validation = validateEvidenceSubmission({
     fields,
     values: input.values,
+    providedMediaFieldKeys,
     correctiveActionText,
     rules: snapshotRules(existing.templateSnapshotJson),
   });
@@ -240,7 +258,9 @@ async function applyCorrection(
     const column = group?.columns.find((c) => c.columnKey === value.fieldKey);
     return column?.correctiveActionRequired || (!column && Boolean(existing.correctiveActionText));
   })) throw new Error("Corrective action is required for a saved repeated reading.");
-  const visibleFields = fields.filter((field) => validation.visibleFieldKeys.includes(field.fieldKey));
+  const visibleFields = fields.filter(
+    (field) => !isEvidenceMediaFieldType(field.fieldType) && validation.visibleFieldKeys.includes(field.fieldKey),
+  );
   const visibleValues = validation.normalizedValues.filter((value) => validation.visibleFieldKeys.includes(value.fieldKey));
   const score = scoreInspectionSnapshotJson({
     templateSnapshotJson: existing.templateSnapshotJson, values: visibleValues,
@@ -272,7 +292,7 @@ async function applyCorrection(
   });
 
   await client.operationalEvidenceFieldValue.deleteMany({
-    where: { recordId: existing.id, groupKey: "" },
+    where: { recordId: existing.id, groupKey: "", fieldType: { notIn: [...EVIDENCE_MEDIA_KINDS] } },
   });
 
   const updated = await client.operationalEvidenceRecord.update({

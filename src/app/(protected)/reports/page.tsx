@@ -96,6 +96,9 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const end = params.end?.trim() || "";
   const rangeMode = Boolean(start && end && start !== end);
   const deptNav = await resolveActiveDepartmentForShell(session, await cookies());
+  if (!deptNav.activeDepartmentId && !deptNav.showAllDepartmentNav) {
+    return <p role="alert">Select a department you can review to open Reports.</p>;
+  }
   const spaceId = params.spaceId?.trim() || null;
   const definition = params.definition?.trim() || "";
   const assetId = params.assetId?.trim() || null;
@@ -199,6 +202,7 @@ async function renderRangeReport(input: {
     startServiceDate: input.start,
     endServiceDate: input.end,
     includeRecordAudit: true,
+    viewerRole: input.session.role,
     departmentId,
     now,
   });
@@ -295,6 +299,7 @@ async function renderDayReport(input: {
     facilityId,
     serviceDate: input.serviceDate,
     includeRecordAudit: true,
+    viewerRole: input.session.role,
     departmentId: requestedDepartmentId,
     now,
   });

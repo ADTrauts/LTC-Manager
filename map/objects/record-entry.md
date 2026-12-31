@@ -34,4 +34,6 @@ Pending verification on the integrated Records revision. The last verified revis
 
 **Integration checks.** The [canonical writer](../../src/lib/canonical-logs/submit-canonical-log.ts) stamps the effective operator for a new entry and limits retries and linked originals by operator. The [staffing action](../../src/app/%28protected%29/staffing/logs/actions.ts) offers an existing-record link only after the Log Book detail check. Verify signed supervisor and staff sessions separately.
 
+**Corrections with saved evidence.** A correction can change a reading and retain its photo, signature or file. The [writer](../../src/lib/operational-evidence/correct-evidence.ts) checks the saved attachment against the record, facility, field and kind. A typed filename cannot satisfy a required photo. See the [partner correction cases](../../src/lib/canonical-logs/partner-log-write.hermetic.test.ts).
+
 **Completed links.** The [Run loader](../../src/lib/canonical-logs/load-run-requirements.ts) keeps a shared check complete while scoping its saved link and revision to Log Book access. The [target loader](../../src/lib/canonical-logs/load-target-run-logs.ts) applies the same visibility to the history grid and related observations. Verify both sides with the [Run tests](../../src/lib/canonical-logs/phase-4b-run-ux.hermetic.test.ts).
