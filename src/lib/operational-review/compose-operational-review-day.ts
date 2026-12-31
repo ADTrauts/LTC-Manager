@@ -70,6 +70,7 @@ function reviewOccurrence(slot: AuditRecordSlot): ReviewEvidenceOccurrence {
   return {
     // Audit already distinguishes the current equipment name from the saved place.
     equipmentLabel: slot.assetId ? slot.placeLabel?.trim() || "Equipment" : undefined,
+    catalogLabel: slot.catalogLabel,
     formLabel: slot.definitionLabel,
     spaceId: slot.spaceId,
     parentUnitId: slot.unitId,
@@ -231,6 +232,7 @@ export function composeOperationalReviewDay(
           attachmentId: slot.attachmentId,
           attachmentStableKey: slot.attachmentStableKey,
           catalogStableKey: slot.catalogStableKey,
+          catalogLabel: historical.catalogDefinition.name,
           catalogVersion: slot.catalogVersion,
           slotLabel: slot.slotLabel,
           cycleStableKey: slot.cycleStableKey,

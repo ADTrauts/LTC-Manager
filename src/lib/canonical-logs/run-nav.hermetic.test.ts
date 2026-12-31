@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { platformNavItemsForRole } from "@/lib/route-registry";
 
-import { applyCanonicalLogsNavRewrite, applyRunLogsNav } from "./run-nav";
+import { applyCanonicalLogsNavRewrite, applyRunLogsNav, staffLogsLandingHref } from "./run-nav";
 
 test("canonical RUN nav hides Legacy Logs and keeps due Logs plus Log Book", () => {
   const items = applyCanonicalLogsNavRewrite(
@@ -126,4 +126,28 @@ test("canonical RUN nav keeps today's Logs for roles that cannot open Log Book",
       { href: "/staffing/logs", label: "Logs" },
     ],
   );
+});
+
+test("staff signing in by email without a unit land on the same due Logs as the menu", () => {
+  for (const role of ["STAFF", "LEAD_TEAM_MEMBER"] as const) {
+    const session = { role, authKind: "user", authMethod: "PASSWORD" } as const;
+    const href = staffLogsLandingHref(session, true);
+    assert.equal(href, "/staffing/logs");
+    const nav = applyRunLogsNav([{ href: "/logs" }], {
+      capabilityEnabled: true,
+      activeDepartmentId: "dietary",
+      departmentUsesCanonical: true,
+      canViewLogBook: false,
+    });
+    assert.deepEqual(nav.map((item) => item.href), [href]);
+  }
+});
+
+test("the staff shortcut preserves unit, PIN, disabled and supervisor landing paths", () => {
+  const staff = { role: "STAFF", authKind: "user", authMethod: "PASSWORD" } as const;
+  assert.equal(staffLogsLandingHref(staff, false), null);
+  assert.equal(staffLogsLandingHref({ ...staff, activeUnitId: "cedar" }, true), null);
+  assert.equal(staffLogsLandingHref({ ...staff, authMethod: "QUICK_PIN" }, true), null);
+  assert.equal(staffLogsLandingHref({ ...staff, authKind: "employee", authMethod: "QUICK_PIN" }, true), null);
+  assert.equal(staffLogsLandingHref({ ...staff, role: "SUPERVISOR" }, true), null);
 });

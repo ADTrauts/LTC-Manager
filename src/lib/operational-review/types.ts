@@ -68,6 +68,8 @@ export type ReviewLocationEntry = {
 export type ReviewEvidenceOccurrence = {
   /** Display only. A scoped equipment name does not assign this check to a room. */
   equipmentLabel?: string;
+  /** The form across assignments. formLabel may be an assignment-specific name. */
+  catalogLabel?: string;
   formLabel?: string;
   spaceId: string | null;
   parentUnitId: string | null;

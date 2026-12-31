@@ -245,6 +245,12 @@ export async function resolveLogBookDepartment(
   return requested && dept?.id !== requested ? null : dept;
 }
 
+/** Use the saved service day even if a record was entered after midnight or reopened later. */
+export function logBookDayHref(departmentId: string, serviceDay: string): string {
+  const params = new URLSearchParams({ department: departmentId, from: serviceDay, to: serviceDay });
+  return `/staffing/log-book?${params}`;
+}
+
 type BookScope = { facilityId: string; departmentId: string; todayKey: string };
 export function logBookQuery(params: URLSearchParams, scope: BookScope) {
   const read = (key: string) => params.get(key)?.trim() || null;

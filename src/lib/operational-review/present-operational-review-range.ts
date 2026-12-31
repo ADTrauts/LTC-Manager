@@ -22,6 +22,7 @@ import {
   incompletePreventiveChecks,
   preventiveMaintenanceSummary,
   presentOperationalReviewDay,
+  reviewCatalogLabel,
   reviewRequirementLabel,
   workOrderActivityLabel,
   type LocationFilterOption,
@@ -276,7 +277,8 @@ export function presentOperationalReviewRange(
   const byTemplate = new Map<
     string,
     {
-      label: string;
+      catalogLabel: string | null;
+      formLabel: string | null;
       states: Array<NonNullable<ReturnType<typeof occurrenceFromReviewEvidenceState>>>;
       scoreSum: number;
       scored: number;
@@ -287,13 +289,19 @@ export function presentOperationalReviewRange(
     for (const row of day.evidence.occurrences) {
       const state = occurrenceFromReviewEvidenceState(row.state);
       if (!state) continue;
+      const formLabel = row.formLabel?.trim() || null;
       const current = byTemplate.get(row.catalogStableKey) ?? {
-        label: row.slotLabel || row.catalogStableKey,
+        catalogLabel: null,
+        formLabel,
         states: [],
         scoreSum: 0,
         scored: 0,
         failed: 0,
       };
+      // Match the Scheduled form filter across targets. An assignment alias is
+      // only a safe fallback if it describes every check in this group.
+      current.catalogLabel = row.catalogLabel?.trim() || current.catalogLabel;
+      if (current.formLabel !== formLabel) current.formLabel = null;
       current.states.push(state);
       if (occurrenceContributesInspectionScore(state) && row.inspection?.percentage != null) {
         current.scoreSum += row.inspection.percentage;
@@ -303,16 +311,25 @@ export function presentOperationalReviewRange(
       byTemplate.set(row.catalogStableKey, current);
     }
   }
-  for (const [key, row] of [...byTemplate.entries()].sort((a, b) => a[1].label.localeCompare(b[1].label))) {
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  const templates = [...byTemplate].flatMap(([key, row]) => {
     const summary = summarizeOperationalOccurrences(row.states);
-    if (summary.expected === 0) continue;
+    if (summary.expected === 0) return [];
+    const name = row.catalogLabel || row.formLabel || reviewCatalogLabel(key) || "Unnamed form";
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+    return [{ key, row, name, summary }];
+  });
+  for (const { key, row, name, summary } of templates.sort((a, b) => a.name.localeCompare(b.name))) {
+    const label = duplicates.has(name) ? `${name} · ${key}` : name;
     const average = row.scored === 0 ? "" : ` · average ${Math.round((row.scoreSum / row.scored) * 10) / 10}%`;
     const failed = row.failed > 0 ? ` · failed ${row.failed}` : "";
     summaryItems.push({
       id: `template-${key}`,
-      name: row.label,
+      name: label,
       count: summary.completed,
-      label: formatOccurrenceSummaryLine(row.label, summary, `${average}${failed}`),
+      label: formatOccurrenceSummaryLine(label, summary, `${average}${failed}`),
     });
   }
   if (totals.evidenceMissed > 0) {

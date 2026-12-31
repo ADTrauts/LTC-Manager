@@ -11,6 +11,7 @@ import { getSession } from "@/lib/auth";
 import { loadRunLogRecordView } from "@/lib/canonical-logs/load-run-log-record";
 import { loadRecordFlag } from "@/lib/explanations/load-record-review";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
+import { logBookDayHref } from "@/lib/operational-evidence/log-book";
 import { prisma } from "@/lib/prisma";
 
 type Props = {
@@ -63,7 +64,10 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
               Back to Logs
             </Link>
             {hasAtLeastRole(session.role, "SUPERVISOR") && session.authMethod !== "QUICK_PIN" ? (
-              <Link href="/staffing/log-book" className="underline-offset-2 hover:underline">
+              <Link
+                href={logBookDayHref(view.departmentId, view.operationalDateKey)}
+                className="underline-offset-2 hover:underline"
+              >
                 Log Book
               </Link>
             ) : null}

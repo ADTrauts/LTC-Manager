@@ -881,6 +881,58 @@ test("an equipment record keeps the saved place even when the current equipment 
   assert.equal(completed[0]?.recordId, "saved");
 });
 
+function rangeWithSlots(slots: AuditRecordSlot[], spaceId?: string) {
+  const date = slots[0]!.serviceDate;
+  const day = composeOperationalReviewDay(facts({ serviceDate: date }), {
+    fromDateKey: date, toDateKey: date, legacyDates: [], slots,
+  });
+  return presentOperationalReviewRange(composeOperationalReviewRange({
+    days: [day], startServiceDate: date, endServiceDate: date, todayKey: "2026-12-15",
+  }), { spaceId });
+}
+
+test("range counts use form names across windows and targets while day details keep assignment names", () => {
+  const kitchen = {
+    ...sharedSlot("COMPLETE"), slotLabel: "Breakfast",
+    catalogLabel: "Cooler Temperature Log", definitionLabel: "Kitchen reading",
+  };
+  const secondRoom: AuditRecordSlot = {
+    ...kitchen, spaceId: "space-2", attachmentStableKey: "att-2", requirementKey: "second",
+    definitionLabel: "Pantry reading", slotLabel: "Dinner", slotState: "NOT_COMPLETE",
+  };
+  const chemical = {
+    ...kitchen, catalogStableKey: "custom_1", catalogLabel: "Chemical Dishwasher Log",
+    attachmentStableKey: "att-3", requirementKey: "chemical", definitionLabel: "Sanitizer (ppm)",
+  };
+  const slots = [kitchen, secondRoom, chemical];
+  const report = rangeWithSlots(slots);
+  const forms = report.summaryItems.filter((item) => item.id.startsWith("template-"));
+  assert.deepEqual(forms.map((item) => [item.name, item.count]), [
+    ["Chemical Dishwasher Log", 1], ["Cooler Temperature Log", 1],
+  ]);
+  assert.match(forms[1]!.label, /^Cooler Temperature Log: completed 1\/2 · missed 1/);
+  assert.equal(report.evidenceEvaluated, "2 of 3 expected evidence items completed");
+  assert.equal(report.presentedDays[0]!.evidence.attention[0]?.requirementLabel, "Pantry reading · Dinner");
+  const filtered = rangeWithSlots(slots, "space-2");
+  assert.equal(filtered.evidenceEvaluated, "0 of 1 expected evidence items completed");
+  assert.deepEqual(filtered.summaryItems.filter((item) => item.id.startsWith("template-")).map((item) => item.name),
+    ["Cooler Temperature Log"]);
+});
+
+test("older slots use a shared form name or readable key and distinguish same-name forms", () => {
+  const first = { ...sharedSlot("COMPLETE"), definitionLabel: "Cold check", slotLabel: "Morning" };
+  const second = { ...first, requirementKey: "two", definitionLabel: "Evening check" };
+  const name = (slots: AuditRecordSlot[]) =>
+    rangeWithSlots(slots).summaryItems.filter((item) => item.id.startsWith("template-")).map((item) => item.name);
+  assert.deepEqual(name([first]), ["Cold check"]);
+  assert.deepEqual(name([{ ...first, definitionLabel: " " }]), ["Cooler Temperature"]);
+  assert.deepEqual(name([first, second]), ["Cooler Temperature"]);
+  assert.deepEqual(name([second, first]), ["Cooler Temperature"]);
+  assert.deepEqual(name([first, { ...second, catalogStableKey: "freezer", definitionLabel: "Cold check" }]), [
+    "Cold check · cooler_temperature", "Cold check · freezer",
+  ]);
+});
+
 function sharedSlot(slotState: AuditRecordSlot["slotState"]): AuditRecordSlot {
   return {
     serviceDate: "2026-12-14",

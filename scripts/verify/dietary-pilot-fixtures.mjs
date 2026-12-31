@@ -350,10 +350,48 @@ async function main() {
       where: { stableKey: "low_temp_chemical_dishwasher_log", status: "PUBLISHED", ownerKind: "VSSYL" },
       orderBy: { version: "desc" },
     });
-    const reading = await createLogAttachment(db, {
+    const dishwasher = {
       facilityId: facility.id, departmentId: dietary.id, catalogDefinitionId: chemical.id,
-      target: { kind: "ASSET", assetId: machine.id }, timingMode: "AD_HOC", allowAdHoc: true,
-      localDisplayLabel: "Sanitizer concentration (ppm)", effectiveFromKey: serviceDateKey,
+      target: { kind: "ASSET", assetId: machine.id }, localDisplayLabel: "Sanitizer concentration (ppm)",
+    };
+    const reading = await createLogAttachment(db, {
+      ...dishwasher, timingMode: "AD_HOC", allowAdHoc: true, effectiveFromKey: serviceDateKey,
+    });
+
+    // Reports show scheduled checks only. Close yesterday's assignment before today's
+    // as-needed successor so the historical reading creates no work for other tests.
+    const priorDay = new Date(serviceDate);
+    priorDay.setUTCDate(priorDay.getUTCDate() - 1);
+    const reportDay = toServiceDateKey(priorDay);
+    const scheduled = await createLogAttachment(db, {
+      ...dishwasher, timingMode: "DAILY_WINDOWS", allowAdHoc: false,
+      dailyWindows: [{ label: "Pilot dinner", startLocal: "16:00", endLocal: "18:00" }],
+      effectiveFromKey: reportDay, effectiveToKey: reportDay,
+    });
+    const { resolveLogRequirementsForAttachment } = await tsImport(
+      "../../src/lib/canonical-logs/resolve-log-requirements.ts", import.meta.url,
+    );
+    const { submitCanonicalLogSubmission } = await tsImport(
+      "../../src/lib/canonical-logs/submit-canonical-log.ts", import.meta.url,
+    );
+    const [slot] = resolveLogRequirementsForAttachment({
+      attachment: scheduled, operationalDateKey: reportDay, facilityTimezone: facility.timezone,
+      now, publishedCycles: [], existingRecords: [],
+    });
+    if (!slot?.windowStartsAt) throw new Error("Pilot dinner window did not resolve");
+    const occurredAt = new Date(slot.windowStartsAt.getTime() + 30 * 60_000);
+    const reportRecord = await submitCanonicalLogSubmission({
+      uid: staff.id, email: staff.email, name: "Pilot Staff", authKind: "user", authMethod: "PASSWORD",
+      scopeKind: "facility", role: "STAFF", facilityId: facility.id, primaryDepartmentId: dietary.id, sessionVersion: 0,
+    }, {
+      client: db, facilityId: facility.id, departmentId: dietary.id, logAttachmentId: scheduled.id,
+      operationalDateKey: reportDay, requirementKey: slot.requirementKey, cycleLabel: slot.cycleLabel,
+      windowStartLocal: slot.windowStartLocal, windowEndLocal: slot.windowEndLocal,
+      occurredAt, now: occurredAt,
+      values: [
+        { fieldKey: "sanitizer_concentration", valueNumber: 120 },
+        { fieldKey: "result", valueText: "PASS" },
+      ],
     });
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
@@ -371,6 +409,9 @@ async function main() {
           serveryUnitName: primaryServery.name,
           assignmentRoom: room,
           readingAttachmentId: reading.id,
+          reportDay,
+          reportRecordId: reportRecord.id,
+          reportFormName: chemical.name,
           serveryCount: serverys.length,
           supervisorEmail: supervisor.email,
           gmEmail: gm.email,

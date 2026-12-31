@@ -16,7 +16,15 @@ async function logIn(page: Page, email: string) {
     data: { email, password }, maxRedirects: 0,
   });
   expect(response.status()).toBe(200);
-  await page.goto("/staffing/logs");
+  return (await response.json()).redirectPath as string;
+}
+
+async function openStaffLanding(page: Page, email: string) {
+  // Exercise the password landing returned by the server, without skipping over /logs.
+  const landing = await logIn(page, email);
+  expect(landing).toBe("/logs");
+  await page.goto(landing);
+  await expect(page).toHaveURL(/\/staffing\/logs(?:\?|$)/);
   await expect(page.getByTestId("canonical-run-logs-page")).toBeVisible();
 }
 
@@ -62,7 +70,7 @@ test("@ci-gate Records tablet shares a saved reading with a supervisor and prote
   const fixture = JSON.parse(readFileSync(process.env.DIETARY_PILOT_FIXTURE_PATH!, "utf8"));
   const { staffEmail, supervisorEmail, readingAttachmentId, assignmentRoom } = fixture;
   await page.setViewportSize(portrait);
-  await logIn(page, staffEmail);
+  await openStaffLanding(page, staffEmail);
   const logs = page.getByTestId("canonical-run-logs-page");
   await expect(logs.getByRole("link", { name: "Log Book" })).toHaveCount(0);
   await expect(logs.getByRole("link", { name: "Catalog" })).toHaveCount(0);
@@ -73,6 +81,8 @@ test("@ci-gate Records tablet shares a saved reading with a supervisor and prote
 
   await context.clearCookies();
   await logIn(page, supervisorEmail);
+  await page.goto("/staffing/logs");
+  await expect(logs).toBeVisible();
   await expect(logs.getByRole("link", { name: "Catalog" })).toHaveCount(0);
   await logs.getByRole("link", { name: "Log Book", exact: true }).tap();
   await expect(page.getByRole("heading", { name: "Log Book", exact: true })).toBeVisible();
@@ -98,11 +108,50 @@ test("@ci-gate Records tablet shares a saved reading with a supervisor and prote
   const colleaguePath = await enterReading(page, readingAttachmentId, 125);
 
   await context.clearCookies();
-  await logIn(page, staffEmail);
+  await openStaffLanding(page, staffEmail);
   await page.goto(ownPath);
   await expect(page.getByTestId("canonical-log-record")).toContainText("115 ppm");
   await page.goto(colleaguePath);
   await expect(page.locator("body")).not.toContainText("Application error");
   await expect(page.getByTestId("canonical-log-record")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("125 ppm");
+});
+
+test("@ci-gate Records tablet keeps the reported service day through Log Book", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "tablet", "Exercises the touch-enabled tablet project");
+  const fixture = JSON.parse(readFileSync(process.env.DIETARY_PILOT_FIXTURE_PATH!, "utf8"));
+  const { timelineManagerEmail, departmentId, reportDay, serviceDateKey, reportRecordId, reportFormName } = fixture;
+  await logIn(page, timelineManagerEmail);
+  await page.setViewportSize(portrait);
+  await page.goto(`/reports?start=${reportDay}&end=${serviceDateKey}`);
+  const totals = page.getByTestId("review-range-summary");
+  await expect(totals.getByText(reportFormName, { exact: true })).toBeVisible();
+  await expect(totals).not.toContainText("Pilot dinner");
+
+  for (const viewport of [landscape, portrait]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/reports?date=${reportDay}`);
+    await page.locator("summary").filter({ hasText: /^Completed records/ }).tap();
+    const row = page.getByRole("row").filter({ hasText: "Pilot chemical dishwasher" });
+    await expect(row).toContainText("Pilot dinner");
+    await row.locator("summary").filter({ hasText: "View" }).tap();
+    const open = row.getByRole("link", { name: "Open Log Book record" });
+    await expect(open).toHaveAttribute("href", "/staffing/logs/records/" + reportRecordId);
+    await fitsTablet(page, viewport.width);
+    const box = await open.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    await open.tap();
+    const record = page.getByTestId("canonical-log-record");
+    await expect(record).toContainText("120 ppm");
+    await record.getByRole("link", { name: "Log Book", exact: true }).tap();
+    const item = page.getByTestId("log-book-row-" + reportRecordId);
+    await expect(item).toContainText("120 ppm");
+    expect(new URL(page.url()).searchParams.get("department")).toBe(departmentId);
+    await page.reload();
+    await expect(page.getByLabel("From", { exact: true })).toHaveValue(reportDay);
+    await expect(page.getByLabel("To", { exact: true })).toHaveValue(reportDay);
+    await expect(item).toContainText("120 ppm");
+    await fitsTablet(page, viewport.width);
+  }
 });

@@ -80,11 +80,12 @@ function EvidenceTable({
                   {row.recordedAtLabel ? <p>Recorded at {row.recordedAtLabel}</p> : null}
                   {row.recordedLater ? <p>Recorded later</p> : null}
                   {row.recordHref ? (
-                    <p>
-                      <Link href={row.recordHref} className="underline underline-offset-2">
-                        Open Log Book record
-                      </Link>
-                    </p>
+                    <Link
+                      href={row.recordHref}
+                      className="flex min-h-[44px] min-w-[44px] w-fit max-w-full items-center justify-center rounded-md border border-zinc-300 bg-white px-2 py-1 text-center font-medium text-zinc-800 underline underline-offset-2 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2"
+                    >
+                      Open Log Book record
+                    </Link>
                   ) : null}
                 </div>
               </details>

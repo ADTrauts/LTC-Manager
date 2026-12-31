@@ -1,5 +1,5 @@
 import { equipmentRoomAtSubmission } from "../canonical-logs/submit-canonical-log";
-import { canOpenDepartmentBook, equipmentRoomLabel, eventPredicate, eventRegisterCsv, logBookQuery, savedRoomPredicate } from "./log-book";
+import { canOpenDepartmentBook, equipmentRoomLabel, eventPredicate, eventRegisterCsv, logBookDayHref, logBookQuery, savedRoomPredicate } from "./log-book";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -217,6 +217,20 @@ test("department event exports require a password supervisor and separate rechec
       { attachmentStableKey: { not: null }, logRequirementKey: null },
     ],
   });
+});
+
+test("a saved record opens its Log Book department and service day even after midnight", () => {
+  const departmentId = "south & north";
+  const savedDay = "2026-12-29";
+  const href = new URL(logBookDayHref(departmentId, savedDay), "https://example.test");
+  assert.equal(href.pathname, "/staffing/log-book");
+  const scope = { facilityId: "f", departmentId, todayKey: "2026-12-30" };
+  const result = logBookQuery(href.searchParams, scope);
+  assert.ok(result);
+  assert.equal(result.filters.departmentId, departmentId);
+  assert.equal(result.filters.dateFromKey, savedDay);
+  assert.equal(result.filters.dateToKey, savedDay);
+  assert.equal(logBookQuery(href.searchParams, { ...scope, departmentId: "other" }), null);
 });
 
 test("event paging pins dates, room, equipment, form and department without copying page into CSV", () => {

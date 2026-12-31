@@ -11,6 +11,8 @@
  * `/staffing/templates` is not the canonical Build surface (`/build/logs` is).
  */
 
+import type { FacilitySession } from "@/lib/auth";
+
 export type CanonicalLogsNavRewriteOptions = {
   /** When false, STAFF keep a Logs tab and Log Book is omitted. Default true. */
   canViewLogBook?: boolean;
@@ -20,6 +22,19 @@ const LEGACY_LOGS_HREF = "/logs";
 const DUE_LOGS_HREF = "/staffing/logs";
 const LOG_BOOK_HREF = "/staffing/log-book";
 const PHASE_9C_TEMPLATES_HREF = "/staffing/templates";
+
+/**
+ * Email sign-in uses /logs as the floor home when there is no selected unit.
+ * The destination still resolves the visible Department and its Records engine.
+ */
+export function staffLogsLandingHref(
+  session: Pick<FacilitySession, "role" | "authKind" | "authMethod" | "activeUnitId">,
+  capabilityEnabled: boolean,
+): string | null {
+  if (!capabilityEnabled || session.authKind !== "user" || session.authMethod !== "PASSWORD") return null;
+  if (session.activeUnitId || (session.role !== "STAFF" && session.role !== "LEAD_TEAM_MEMBER")) return null;
+  return DUE_LOGS_HREF;
+}
 
 function withHrefLabel<T extends { href: string }>(template: T, href: string, label: string): T {
   return { ...template, href, ...("label" in template ? { label } : {}) } as T;

@@ -551,7 +551,7 @@ function facilityDateKeyOfInstant(iso: string, timezone: string): string {
   }).format(new Date(iso));
 }
 
-function humanizeKey(value: string): string {
+export function reviewCatalogLabel(value: string): string {
   return value
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (char) => char.toUpperCase())
@@ -673,7 +673,7 @@ export { milestoneVarianceLabel } from "@/lib/operational-review/milestone-varia
 export function reviewRequirementLabel(row: ReviewEvidenceOccurrence): string {
   const form = row.formLabel?.trim();
   const slot = row.slotLabel.trim();
-  if (!form) return slot || humanizeKey(row.catalogStableKey);
+  if (!form) return slot || reviewCatalogLabel(row.catalogStableKey);
   return slot && slot !== form ? `${form} · ${slot}` : form;
 }
 

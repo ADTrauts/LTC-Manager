@@ -8,7 +8,7 @@ import { notFound, redirect } from "next/navigation";
 import { PageHeader, StatusBadge } from "@/components/design-system";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
-import { canOpenDepartmentBook, logBookQuery, resolveLogBookDepartment, savedLogTargetLabel } from "@/lib/operational-evidence/log-book";
+import { canOpenDepartmentBook, logBookDayHref, logBookQuery, resolveLogBookDepartment, savedLogTargetLabel } from "@/lib/operational-evidence/log-book";
 import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
 import { loadEvidenceRecordDetail } from "@/lib/operational-evidence";
 import { loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
@@ -67,7 +67,7 @@ export default async function EvidenceLogBookRecordPage({
   }) : null;
   const backHref = back
     ? `/staffing/log-book?${back.query.toString()}&page=${back.page}`
-    : `/staffing/log-book?department=${encodeURIComponent(department.id)}&from=${date}&to=${date}`;
+    : logBookDayHref(department.id, date);
   const snapshotRaw =
     record.templateSnapshotJson && typeof record.templateSnapshotJson === "object"
       ? (record.templateSnapshotJson as Record<string, unknown>)

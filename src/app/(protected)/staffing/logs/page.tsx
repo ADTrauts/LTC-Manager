@@ -14,6 +14,7 @@ import {
   resolveStaffingOperationalDepartment,
 } from "@/lib/department-operations";
 import { departmentUsesCanonicalRecords } from "@/lib/canonical-logs/record-engine-store";
+import { staffLogsLandingHref } from "@/lib/canonical-logs/run-nav";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { prisma } from "@/lib/prisma";
 
@@ -26,7 +27,8 @@ export default async function CanonicalRunLogsPage() {
 
   const cookieStore = await cookies();
   const deptNav = await resolveActiveDepartmentForShell(session, cookieStore);
-  if (!isCanonicalLogsEnabled()) {
+  const logsEnabled = isCanonicalLogsEnabled();
+  if (!logsEnabled) {
     redirect("/staffing/log-book");
   }
 
@@ -60,18 +62,22 @@ export default async function CanonicalRunLogsPage() {
   }
   if (
     !facilityWide &&
-    !(await departmentUsesCanonicalRecords({
+    (!departmentId || !(await departmentUsesCanonicalRecords({
       facilityId: session.facilityId,
       departmentId,
-    }))
+    })))
   ) {
-    redirect("/logs");
-  }
-
-  if (!facilityWide && !departmentId) {
+    // Only unit and PIN sessions still stop at /logs. Forwarded sessions must
+    // terminate here when access or the department engine is unavailable.
+    if (!hasAtLeastRole(session.role, "SUPERVISOR") && !staffLogsLandingHref(session, logsEnabled)) {
+      redirect("/logs");
+    }
+    const message = departmentId
+      ? "Logs are unavailable for this department. Ask your supervisor where to record work."
+      : "No department available for Logs.";
     return (
       <section className="mx-auto max-w-3xl space-y-3">
-        <PageHeader title="Logs" subtitle="No department available for Logs." compact />
+        <PageHeader title="Logs" subtitle={message} compact />
       </section>
     );
   }
