@@ -173,6 +173,81 @@ async function prepareRoomHistory(db, session, facilityTimezone, serviceDate, cr
   return { day, end: addServiceDateKey(day, 1), formName: form.name, rooms };
 }
 
+// The two filters each exclude a real reading. A recheck in tomorrow's window
+// belongs to today's pending record and must leave that later check unanswered.
+async function prepareEquipmentHistory(db, session, facilityTimezone, serviceDate, createLogAttachment, unitId, spaceId) {
+  const loadModule = createRequire(import.meta.url);
+  const { resolveLogRequirementsForAttachment } = loadModule("../../src/lib/canonical-logs/resolve-log-requirements.ts");
+  const { submitCanonicalLogSubmission } = loadModule("../../src/lib/canonical-logs/submit-canonical-log.ts");
+  const { addServiceDateKey } = loadModule("../../src/lib/operational-review/service-date-range.ts");
+  const { facilityId, primaryDepartmentId: departmentId } = session;
+  const day = addServiceDateKey(serviceDate, -8);
+  const nextDay = addServiceDateKey(day, 1);
+  const issuedAt = serviceDateUtc(addServiceDateKey(day, -1));
+  const cooler = (name, assetCode) => db.asset.create({
+    data: { unitId, spaceId, departmentId, assetCode, name, equipmentType: "COOLER" },
+  });
+  const form = (name, stableKey) => db.catalogLogDefinition.create({
+    data: {
+      stableKey, name, status: "PUBLISHED", purposeType: "LOG",
+      fields: { create: {
+        fieldKey: "temperature", label: "Temperature", fieldType: "NUMBER", displaySequence: 1, unitLabel: "F",
+        maxNumber: 41, correctiveActionTrigger: true, correctiveActionRequired: false,
+      } },
+    },
+  });
+  const target = await cooler("Lighthouse cooler", "PILOT-2B-1");
+  const other = await cooler("Harbor cooler", "PILOT-2B-2");
+  const check = await form("Pilot cooler check", "pilot_cooler_check");
+  const alternate = await form("Pilot backup thermometer", "pilot_backup_thermometer");
+  const assign = (asset, definition, end) => createLogAttachment(db, {
+    facilityId, departmentId, catalogDefinitionId: definition.id, target: { kind: "ASSET", assetId: asset.id },
+    timingMode: "DAILY_WINDOWS", allowAdHoc: false, effectiveFromKey: day, effectiveToKey: end,
+    dailyWindows: [{ label: "Lunch", startLocal: "11:00", endLocal: "12:00" }],
+  });
+  const primary = await assign(target, check, nextDay);
+  const otherAsset = await assign(other, check, day);
+  const otherForm = await assign(target, alternate, day);
+  // The disposable revisions predate both service days, just like the room fixture.
+  await db.logAttachment.updateMany({
+    where: { facilityId, departmentId, id: { in: [primary.id, otherAsset.id, otherForm.id] } },
+    data: { createdAt: issuedAt, updatedAt: issuedAt },
+  });
+  const submit = (attachment, operationalDateKey, valueNumber, followsRecordId) => {
+    const [slot] = resolveLogRequirementsForAttachment({
+      attachment, operationalDateKey, facilityTimezone, now: serviceDateUtc(serviceDate),
+      publishedCycles: [], existingRecords: [],
+    });
+    if (!slot?.windowStartsAt) throw new Error("Pilot equipment check did not resolve.");
+    const at = new Date(slot.windowStartsAt.getTime() + 15 * 60_000);
+    return submitCanonicalLogSubmission(session, {
+      client: db, facilityId, departmentId, logAttachmentId: attachment.id, operationalDateKey,
+      occurredAt: at, now: at, values: [{ fieldKey: "temperature", valueNumber }],
+      ...(followsRecordId ? { followsRecordId } : {
+        requirementKey: slot.requirementKey, cycleLabel: slot.cycleLabel,
+        windowStartLocal: slot.windowStartLocal, windowEndLocal: slot.windowEndLocal,
+      }),
+    });
+  };
+  const value = 55, otherValue = 37, otherFormValue = 36, recheckValue = 38;
+  const pending = await submit(primary, day, value);
+  const neighbor = await submit(otherAsset, day, otherValue);
+  const backup = await submit(otherForm, day, otherFormValue);
+  const recheck = await submit(primary, nextDay, recheckValue, pending.id);
+  if (pending.status !== "NEEDS_REVIEW" || !pending.outOfStandard ||
+      [neighbor, backup, recheck].some(row => row.status !== "COMPLETED") ||
+      recheck.followsRecordId !== pending.id || recheck.logRequirementKey !== null) {
+    throw new Error("Expected one pending reading, two passing controls and a linked recheck.");
+  }
+  return {
+    day, nextDay, assetId: target.id, assetName: target.name + " · " + target.assetCode, assetLabel: target.name,
+    formKey: check.stableKey, formName: check.name, recordId: pending.id, value, recheckId: recheck.id, recheckValue,
+    otherAssetId: other.id, otherAssetName: other.name + " · " + other.assetCode, otherAssetLabel: other.name,
+    otherRecordId: neighbor.id, otherValue, otherFormName: alternate.name, otherFormKey: alternate.stableKey,
+    otherFormRecordId: backup.id, otherFormValue,
+  };
+}
+
 async function main() {
   const url = process.env.VERIFY_DATABASE_URL || process.env.DATABASE_URL;
   const target = assertDisposableDatabaseUrl(url);
@@ -462,6 +537,9 @@ async function main() {
       ],
     });
     const roomHistory = await prepareRoomHistory(db, staffSession, facility.timezone, serviceDateKey, createLogAttachment);
+    const equipmentHistory = await prepareEquipmentHistory(
+      db, staffSession, facility.timezone, serviceDateKey, createLogAttachment, room.unitId, room.id,
+    );
     mkdirSync(ARTIFACT_DIR, { recursive: true });
     writeFileSync(
       FIXTURE_PATH,
@@ -480,6 +558,7 @@ async function main() {
           readingAttachmentId: reading.id,
           reportDay,
           roomHistory,
+          equipmentHistory,
           reportRecordId: reportRecord.id,
           reportFormName: chemical.name,
           serveryCount: serverys.length,
