@@ -118,6 +118,7 @@ test("shared tablet ends a PIN shift, retains the lock and lets only the admin u
 });
 
 test("pending PIN work stays private and recoverable for review after sign-out @ci-gate", async ({ page, context }) => {
+  page.setDefaultTimeout(25_000);
   const { fx, expected, enter, dialogs } = await startBoundShift(page);
   await expectCanonicalOfflinePreparation(page);
   const status = page.getByTestId("space-offline-status");
@@ -138,6 +139,12 @@ test("pending PIN work stays private and recoverable for review after sign-out @
     const [command] = (await store.read(row)).commands;
     return { issuance: row.id as string, command: command.id as string, assignment: command.target as string };
   });
+  // Reconnecting keeps the offline-only view until the worker explicitly
+  // returns to the live Space. That is where the account menu is available.
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await page.getByRole("link", { name: "Return to live Space", exact: true }).click();
+  await expect(page.getByTestId("account-menu-trigger").filter({ visible: true })).toBeVisible();
+  await expect(result).toContainText("pending");
   expect(await leave(page)).toMatchObject(expected);
   await openCanonicalSpace(page, fx.canonical, fx.canonical.people.secondWorker.email);
   await expect(status).toContainText("No unlocked");
@@ -149,6 +156,7 @@ test("pending PIN work stays private and recoverable for review after sign-out @
 
   await enter();
   await recovery.click();
+  await expect(actions.filter({ hasText: queued.issuance })).toBeVisible();
   await actions.filter({ hasText: queued.issuance }).click();
   await expect(status).toContainText("intent review only");
   await expect(result).toContainText("pending");
