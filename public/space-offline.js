@@ -211,3 +211,56 @@ function enterOffline() {
 }
 window.addEventListener('offline', enterOffline);
 enterOffline();
+
+function deviceActor() {
+    const menu = document.querySelector('[data-device-actor]');
+    if (menu) return menu.dataset.deviceActor;
+    const identity = document.querySelector('[data-space-identity]')?.dataset.spaceIdentity;
+    if (identity && identity !== 'signed-out') return identity.split(':').slice(0, 2).join(':');
+    if (document.querySelector('[data-space-offline-fallback]')) {
+        return JSON.parse(sessionStorage.getItem(store.PREFIX + 'context') || 'null')?.actorRef;
+    }
+}
+
+// Never submit logout or clear a shared cookie here. Another tab may have
+// signed in since this page was opened. Seal only this tab's offline keys.
+function leaveDevice() {
+    try {
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith(store.PREFIX)) sessionStorage.removeItem(key);
+        }
+    } finally {
+        window.dispatchEvent(new CustomEvent('space-offline-locked', { detail: 'Sign in again to review saved work.' }));
+        location.replace('/login');
+    }
+}
+
+let checkingDevice = false;
+async function checkDevice() {
+    if (!navigator.onLine || document.hidden || checkingDevice) return;
+    checkingDevice = true;
+    try {
+        const actor = deviceActor();
+        if (!actor) return;
+        const response = await fetch('/api/auth/devices?status=1', {
+            credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000),
+        });
+        if (!response.headers.get('content-type')?.includes('application/json')) return;
+        const result = await response.json();
+        if (actor !== deviceActor()) return;
+        if (response.status === 401 || (response.ok && result.actorRef && actor !== result.actorRef)) {
+            leaveDevice();
+        }
+    } catch {
+        // Loss of connectivity does not imply revocation. The lease guard remains active.
+    } finally {
+        checkingDevice = false;
+    }
+}
+window.addEventListener('online', checkDevice);
+window.addEventListener('vssyl-recheck-device', checkDevice);
+window.addEventListener('pageshow', event => {
+    if (event.persisted || document.querySelector('[data-space-offline-fallback]')) void checkDevice();
+});
+document.addEventListener('visibilitychange', checkDevice);
+setInterval(checkDevice, 60000);

@@ -34,7 +34,7 @@ export async function enterPartnerFacilityAction(formData: FormData): Promise<vo
     where: { id: session.uid },
     select: { id: true, email: true, displayName: true, sessionVersion: true },
   });
-  if (!user?.email) {
+  if (!user?.email || user.sessionVersion !== session.sessionVersion) {
     redirect("/login");
   }
 
@@ -61,6 +61,8 @@ export async function enterPartnerFacilityAction(formData: FormData): Promise<vo
     partnerOrganizationId: authorization.partnerOrganizationId,
     facilityPartnerOrganizationId: authorization.facilityPartnerOrganizationId,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: session.deviceSessionId,
+    deviceExpiresAt: session.exp,
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, getCookieOptions());

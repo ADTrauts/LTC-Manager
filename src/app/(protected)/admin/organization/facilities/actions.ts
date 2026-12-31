@@ -120,7 +120,7 @@ export async function setUserActiveFacilityAction(formData: FormData) {
         role: { select: { key: true } },
       },
     });
-    if (user?.role) {
+    if (user?.role && user.sessionVersion === session.sessionVersion) {
       const token = await createSessionToken({
         uid: actorUserId,
         authKind: "user",
@@ -130,6 +130,8 @@ export async function setUserActiveFacilityAction(formData: FormData) {
         facilityId: switchResult.facilityId,
         primaryDepartmentId: switchResult.primaryDepartmentId,
         sessionVersion: user.sessionVersion,
+        deviceSessionId: session.deviceSessionId,
+        deviceExpiresAt: session.exp,
       });
       jar.set(SESSION_COOKIE, token, getCookieOptions());
       jar.set(DEVICE_FACILITY_COOKIE, switchResult.facilityId, getDeviceCookieOptions());

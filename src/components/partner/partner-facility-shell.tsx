@@ -120,7 +120,7 @@ export async function PartnerFacilityShell({
         }
         brand={<ShellBrandBlock href={homeHref} />}
         workspace={workspaceNode()}
-        account={<GlobalUserMenu menuLabel={session.name} currentContext={null} compactTrigger />}
+        account={<GlobalUserMenu deviceActor={`user:${session.uid}`} menuLabel={session.name} currentContext={null} compactTrigger />}
       />
       <div className="mx-auto flex min-h-0 w-full flex-1 overflow-hidden">
         <WorkspaceShellRail department={departmentNode()} destinations={destinationsNode()} />

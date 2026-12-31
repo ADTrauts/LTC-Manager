@@ -1707,6 +1707,15 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
 
   // ── Authenticated APIs, authorization completed in the handler ────────────
   {
+    pattern: "/api/auth/devices",
+    match: "EXACT",
+    surface: "API",
+    access: { kind: "HANDLER_AUTHORIZED_API" },
+    module: "account",
+    requiresDownstreamAuthorization: true,
+    notes: "Only list and revoke the signed-in identity's own browser sessions.",
+  },
+  {
     pattern: "/api/auth/session",
     match: "EXACT",
     surface: "API",

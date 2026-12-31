@@ -6,8 +6,9 @@ import { getCookieOptions, SESSION_COOKIE, userSessionKey, verifySessionToken } 
 import type { AppJwtPayload } from "@/lib/auth";
 import { logoutClearsSession } from "@/lib/notifications/push-authorization";
 import { revokeAuthenticatedUserPush } from "@/lib/notifications/push-subscription";
+import { endDeviceSession } from "@/lib/session-revocation/device-sessions";
 import { prisma } from "@/lib/prisma";
-import { endSignedOutUserCredential } from "@/lib/session-revocation";
+import { endSignedOutPinCredential, endSignedOutUserCredential } from "@/lib/session-revocation";
 
 function clearSessionCookies(response: NextResponse) {
   response.cookies.set(SESSION_COOKIE, "", {
@@ -37,13 +38,24 @@ export async function POST(request: Request) {
   }
   const userPresented = presented?.authKind === "user" ? presented : null;
   let outcome: "revoked" | "skipped" = "skipped";
-  if (userPresented) {
+  if (presented?.authKind === "employee") {
+    try {
+      const pin = presented;
+      outcome = await prisma.$transaction(tx => endSignedOutPinCredential(tx, pin));
+    } catch {
+      return NextResponse.json(
+        { error: "PIN sign-out could not be confirmed. Try again.", outcome: "failed" },
+        { status: 503 },
+      );
+    }
+  } else if (userPresented) {
     try {
       await prisma.$transaction(async (tx) => {
         const push = await revokeAuthenticatedUserPush(tx, userPresented, new Date());
         if (push !== "revoked") {
           throw new Error("push_not_revoked");
         }
+        if (await endDeviceSession(tx, userPresented) !== "revoked") throw new Error("device_not_revoked");
         await endSignedOutUserCredential(tx, {
           userId: userPresented.uid,
           jti: userSessionKey(userPresented),
@@ -63,7 +75,7 @@ export async function POST(request: Request) {
   }
 
   // The account menu posts JSON and must be able to read the result.
-  // A 303 is opaque to that fetch, so it cannot prove the User was revoked.
+  // A 303 is opaque to that fetch, so it cannot confirm sign-out.
   // Cookies stay until revocation commits, including a no-JS form post.
   const wantsJson = (request.headers.get("content-type") ?? "").includes("application/json");
   if (!logoutClearsSession(outcome)) {

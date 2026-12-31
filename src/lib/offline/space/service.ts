@@ -17,7 +17,8 @@ import { facilityLocalDateToServiceDate, getFacilityServiceDate, toServiceDateKe
 import { confirmedRollback, importTransaction } from "@/lib/setup-imports/transaction";
 import { actorRefForSession } from "@/lib/offline/resolve-milestone-actor";
 import { LIMITS, PROTOCOL, type SpaceScope, type SpaceBundle, type SpaceCommand, type Outcome, type Target } from "./contract";
-import { escrowKey, openEscrow, readCredentialProof } from "./keys";
+import { needsPinReview, pinMetadata } from "./pin-handoff";
+import { escrowKey as wrapKey, openEscrow, readCredentialProof } from "./keys";
 type Tx = Prisma.TransactionClient;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 function normalize(v: unknown): unknown { if (v instanceof Date)
@@ -158,6 +159,11 @@ export async function prepareSpace(db: PrismaClient, s: FacilitySession, scope: 
         const bundle: SpaceBundle = { protocol: PROTOCOL, issuanceId: row.id, scope, actorRef: actorRefForSession(s), sessionVersion: s.sessionVersion!, operationalDate: c.operationalDate, issuedAt: now.toISOString(), expiresAt: new Date(c.until).toISOString(), label: c.space.name, timezone: c.facility.timezone, targets: c.targets, reviewDigest: digest({ scope, targets: c.targets, issuedAt: now.toISOString() }) };
         if (Buffer.byteLength(JSON.stringify(bundle)) > LIMITS.bundleBytes)
             fail("Offline bundle exceeds 512 KiB.");
+        // Keep the browser login reference on the server, outside the public manifest.
+        const escrowKey = (key: Buffer, context: string) => ({
+            ...wrapKey(key, context),
+            ...(s.authKind === "employee" ? { pinLogin: s.deviceSessionId } : {}),
+        });
         const key = randomBytes(32);
         await tx.offlineBundleIssuance.update({ where: { id: row.id }, data: { spaceManifest: json(bundle), recoveryKeyEnvelope: json(escrowKey(key, aad(row))) } });
         await authorize(tx, s, scope, device, new Date());
@@ -182,8 +188,15 @@ export async function recoverSpace(db: PrismaClient, s: FacilitySession, id: str
         if (reviewDigest !== bundle.reviewDigest || !readCredentialProof(proof, actorRefForSession(s), s.sessionVersion!, +(current.recoveryAfter || current.issuedAt)))
             fail("Authenticate again online and explicitly review this issuance before recovery.");
         await authorize(tx, s, bundle.scope, device, new Date(), bundle.operationalDate, receiptAssignmentId);
-        await tx.offlineBundleIssuance.update({ where: { id }, data: { recoveryAfter: new Date() } });
-        return { bundle, key: openEscrow(current.recoveryKeyEnvelope, aad(current)).toString("base64"), reviewOnly: Boolean(completionReceipt) || +current.offlineAuthorizedUntil <= Date.now() };
+        const envelope = current.recoveryKeyEnvelope;
+        const meta = pinMetadata(envelope);
+        const changed = current.sessionVersion !== s.sessionVersion || needsPinReview(envelope, s);
+        // Bind review to this issuance, the fresh proof and this particular PIN login.
+        const reviewed = changed && current.sessionVersion === s.sessionVersion && meta && s.deviceSessionId
+            ? { ...meta, pinReview: digest({ id, proof, login: s.deviceSessionId }) } : undefined;
+        await tx.offlineBundleIssuance.update({ where: { id }, data: { recoveryAfter: new Date(),
+            ...(reviewed ? { recoveryKeyEnvelope: reviewed } : {}) } });
+        return { bundle, key: openEscrow(envelope, aad(current)).toString("base64"), reviewOnly: changed || Boolean(completionReceipt) || +current.offlineAuthorizedUntil <= Date.now() };
     }, options);
 }
 function result(id: string, status: Outcome["status"], message: string, recordId?: string): Outcome { return { id, status, message, ...(recordId ? { recordId } : {}) }; }
@@ -222,6 +235,13 @@ export async function syncSpace(db: PrismaClient, s: FacilitySession, commands: 
                 const target = bundle.targets.find(t => t.id === cmd.target && t.kind === cmd.kind);
                 if (!target || target.baseline !== cmd.baseline || !target.available)
                     fail("Target was not authorized in this issuance.");
+                if (s.sessionVersion === issuance.sessionVersion && needsPinReview(issuance.recoveryKeyEnvelope, s)) {
+                    const meta = pinMetadata(issuance.recoveryKeyEnvelope);
+                    if (!reviewedExpired || meta?.pinReview !== digest({ id: issuance.id, proof, login: s.deviceSessionId }) ||
+                        !readCredentialProof(proof, actorRefForSession(s), s.sessionVersion!, +issuance.issuedAt)) {
+                        return result(cmd.id, "failed", "Sign in with your PIN and review this saved action again.");
+                    }
+                }
                 const expired = +issuance.offlineAuthorizedUntil <= Date.now();
                 if (expired && (!reviewedExpired || !readCredentialProof(proof, actorRefForSession(s), s.sessionVersion!, +issuance.issuedAt)))
                     fail("Expired intent requires fresh same-actor online authentication and explicit review.");

@@ -52,6 +52,8 @@ export async function remintCurrentUserSession(
     const minted = await enterAccount(db, {
       userId: input.session.uid,
       sessionVersion: input.session.sessionVersion,
+      deviceSessionId: input.session.deviceSessionId,
+      deviceExpiresAt: input.session.exp,
     });
     return { token: minted.token, kind: "account", fallbackToAccount: false };
   }
@@ -62,6 +64,8 @@ export async function remintCurrentUserSession(
       contextKey,
       now: input.now,
       sessionVersion: input.session.sessionVersion,
+      deviceSessionId: input.session.deviceSessionId,
+      deviceExpiresAt: input.session.exp,
     });
     return toWorkspaceResult(entered, false);
   } catch (error) {
@@ -69,6 +73,8 @@ export async function remintCurrentUserSession(
       const minted = await enterAccount(db, {
         userId: input.session.uid,
         sessionVersion: input.session.sessionVersion,
+        deviceSessionId: input.session.deviceSessionId,
+        deviceExpiresAt: input.session.exp,
       });
       return { token: minted.token, kind: "account", fallbackToAccount: true };
     }

@@ -13,6 +13,8 @@ import {
 } from "@/lib/auth";
 import { HARBOR_WORK_COOKIE } from "@/lib/harbor-console/session";
 import { prisma } from "@/lib/prisma";
+import { deviceRevoked } from "@/lib/session-revocation/device-sessions";
+import { findRevokedUserSession } from "@/lib/session-revocation/session-version";
 
 export type AuthenticatedUserScopeKind =
   | "account"
@@ -134,7 +136,8 @@ export async function readAuthenticatedUserIdentity(): Promise<UserIdentityRead>
   if (!user.isActive) {
     return { ok: false, reason: "USER_INACTIVE" };
   }
-  if (user.sessionVersion !== session.sessionVersion) {
+  if (user.sessionVersion !== session.sessionVersion ||
+      await deviceRevoked(prisma, session) || await findRevokedUserSession(prisma, session)) {
     return { ok: false, reason: "SESSION_VERSION_STALE" };
   }
 

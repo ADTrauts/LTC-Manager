@@ -192,11 +192,13 @@ export async function completeBrowserSignOut(action: string, nextPath: string): 
   }
   const signedOut = await postLogout(action, endpoint);
   if (!signedOut) {
-    window.alert("Sign out did not complete. Browser alerts are still tied to this account. Stay signed in and try again.");
+    window.alert("Sign-out could not be confirmed. Keep this device with you and try again.");
     return;
   }
-  await unsubscribeCurrentPush();
-  window.location.assign(nextPath);
+  // A browser push lookup can fail even after the server has ended the
+  // session. The old shift must still leave the screen in that case.
+  await unsubscribeCurrentPush().catch(() => false);
+  window.location.replace(nextPath);
 }
 
 async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {

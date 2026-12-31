@@ -18,7 +18,7 @@ async function fixture(roleKey: RoleKey = "FACILITY_ADMINISTRATOR") {
   const facility = await db.facility.create({ data: { organizationId: org.id, displayName: "Onboarding Transition Test", timezone: "America/New_York", onboardingCurrentStep: "locations" } });
   const actor = await db.user.create({ data: { email: `${id}@example.com`, displayName: "Setup Administrator", facilityId: facility.id, roleId: role.id } });
   await db.userFacilityAccess.create({ data: { userId: actor.id, facilityId: facility.id, rolePeriods: { create: { roleKey, startsAt: new Date("2020-01-01") } } } });
-  const token = await new SignJWT({ uid: actor.id, authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", role: roleKey, facilityId: facility.id, name: actor.displayName, email: actor.email, sessionVersion: 0 }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
+  const token = await new SignJWT({ deviceSessionId: randomUUID(), uid: actor.id, authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", role: roleKey, facilityId: facility.id, name: actor.displayName, email: actor.email, sessionVersion: 0 }).setProtectedHeader({ alg: "HS256" }).setJti(randomUUID()).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
   return { facility, token };
 }
 for (const width of [1280, 768]) test(`journey acknowledgement grants no operation at ${width}px`, async ({ page, context }) => {

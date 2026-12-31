@@ -33,9 +33,9 @@ export function pushSendAuthorization(input: {
 }
 
 /**
- * The account menu may treat logout as finished only after User-wide push
- * revocation commits. A missing session stays signed in. A redirect alone
- * is not that commit.
+ * Require a confirmed server sign-out. Users also need push revocation.
+ * PIN sessions belong to Employees and cannot own a push subscription.
+ * A redirect or missing credential alone cannot confirm either action.
  */
 export function logoutClearsSession(outcome: "revoked" | "skipped"): boolean {
   return outcome === "revoked";

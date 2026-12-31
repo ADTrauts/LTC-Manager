@@ -25,9 +25,19 @@ export async function confirmSetupManagerInvitation(body: unknown) {
   try {
     const accepted = await acceptSetupManagerInvitation(prisma, { ...parsed.data, rawToken: parsed.data.token, authenticatedUserId: session?.authKind === "user" ? session.uid : null, passwordHash });
     const user = await prisma.user.findUniqueOrThrow({ where: { id: accepted.userId }, select: { sessionVersion: true } });
-    const landing = await enterGrantedContext(prisma, { userId: accepted.userId, contextKey: internalFacilityContextKey(accepted.facilityId), sessionVersion: user.sessionVersion });
+    const continuing = existing?.passwordHash ? session : null;
+    if (continuing && (continuing.uid !== accepted.userId || continuing.sessionVersion !== user.sessionVersion)) {
+      return NextResponse.json({ error: "Sign in again to access your facility." }, { status: 401 });
+    }
+    const landing = await enterGrantedContext(prisma, {
+      userId: accepted.userId,
+      contextKey: internalFacilityContextKey(accepted.facilityId),
+      sessionVersion: user.sessionVersion,
+      deviceSessionId: continuing?.deviceSessionId,
+      deviceExpiresAt: continuing?.exp,
+    });
     const response = NextResponse.json({ ok: true, nextPath: landing.redirectPath });
-    applyAuthenticatedUserLandingCookies(response.cookies, landing);
+    await applyAuthenticatedUserLandingCookies(response.cookies, landing);
     return response;
   } catch (error) {
     return NextResponse.json({ error: error instanceof SetupInvitationError ? error.message : "Could not accept this invitation. Sign in to check your access before retrying." }, { status: 400 });

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
+import { MyDevices } from "@/components/my-devices";
 import { AppIcons } from "@/lib/design-system";
 import { FOCUS_RING_CLASS } from "@/lib/design-system/focus";
 import { completeBrowserSignOut } from "@/lib/notifications/browser-push-client";
@@ -64,10 +65,12 @@ export function GlobalUserNavLinks({
 export function GlobalUserMenu({
   menuLabel,
   currentContext,
+  deviceActor,
   compactTrigger = false,
 }: {
   menuLabel: string;
   currentContext: GlobalUserMenuCurrentContext | null;
+  deviceActor?: string;
   compactTrigger?: boolean;
 }) {
   const rootRef = useRef<HTMLDetailsElement>(null);
@@ -87,7 +90,7 @@ export function GlobalUserMenu({
     }
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || rootRef.current?.querySelector("dialog[open]")) return;
       setOpen(false);
     }
 
@@ -102,6 +105,7 @@ export function GlobalUserMenu({
   return (
     <details
       ref={rootRef}
+      data-device-actor={deviceActor}
       open={open}
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
@@ -129,6 +133,7 @@ export function GlobalUserMenu({
         <CurrentContextHeader currentContext={currentContext} />
         {currentContext ? <div className="mx-3 my-1 border-t border-zinc-100" role="separator" /> : null}
         <GlobalUserNavLinks onNavigate={() => setOpen(false)} />
+        {open ? <MyDevices key={deviceActor} actor={deviceActor} /> : null}
         <form
           action="/api/auth/logout"
           method="post"

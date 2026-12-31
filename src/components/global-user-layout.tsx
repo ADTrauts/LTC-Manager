@@ -88,6 +88,7 @@ export async function GlobalUserLayout({ children }: { children: ReactNode }) {
         }
         account={
           <AccountMenu
+            deviceActor={`user:${session.uid}`}
             showUnbind={Boolean(
               facilitySession && hasAtLeastRole(facilitySession.role, "FACILITY_ADMINISTRATOR"),
             )}

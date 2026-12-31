@@ -22,8 +22,8 @@ async function setup() {
   const employee = await db.employee.create({ data: { facilityId: facility.id, firstName: "Jane", lastName: "Doe", roleType: "STAFF", status: "OFF", phone: "555-1234", unionMember: true, pinDigest: `browser-${id}`, sessionVersion: 5, workStations: { create: { station: "COOK" } } } });
   const unchanged = await db.employee.create({ data: { facilityId: facility.id, firstName: "John", lastName: "Doe", roleType: "STAFF", phone: "555-2000" } });
   const blocked = await db.employee.create({ data: { facilityId: facility.id, firstName: "Pat", lastName: "Green", roleType: "STAFF", phone: "555-3000" } });
-  const token = await new SignJWT({ uid: actor.id, authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", role: "MANAGER", facilityId: facility.id, name: actor.displayName, email: actor.email, sessionVersion: 0 })
-    .setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
+  const token = await new SignJWT({ deviceSessionId: randomUUID(), uid: actor.id, authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", role: "MANAGER", facilityId: facility.id, name: actor.displayName, email: actor.email, sessionVersion: 0 })
+    .setProtectedHeader({ alg: "HS256" }).setJti(randomUUID()).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
   return { actor, facility, employee, unchanged, blocked, token };
 }
 

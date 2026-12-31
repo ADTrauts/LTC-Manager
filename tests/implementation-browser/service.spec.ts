@@ -11,7 +11,7 @@ const url=process.env.ONBOARDING_TEST_DATABASE_URL;if(url)assertDisposableDataba
 test.skip(!url,"Requires explicit isolated database and matching production build.");
 const db=new PrismaClient({datasources:{db:{url}}});const baseURL=process.env.ONBOARDING_BROWSER_BASE_URL||"http://127.0.0.1:55476";
 test.afterAll(async()=>db.$disconnect());
-async function sign(session: Record<string,unknown>){return new SignJWT(session).setProtectedHeader({alg:"HS256"}).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));}
+async function sign(session: Record<string,unknown>){return new SignJWT({ ...session, deviceSessionId: randomUUID() }).setProtectedHeader({alg:"HS256"}).setJti(randomUUID()).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));}
 async function fixture(roleKey:RoleKey="FACILITY_ADMINISTRATOR"){
   const id=randomUUID();for(const key of Object.values(RoleKey))await db.role.upsert({where:{key},create:{key,name:key},update:{}});
   const role=await db.role.findUniqueOrThrow({where:{key:roleKey}});

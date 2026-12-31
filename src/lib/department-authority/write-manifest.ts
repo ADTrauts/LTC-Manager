@@ -595,6 +595,7 @@ export const WRITE_MANIFEST: WriteManifest = {
   [`${APP}/api/auth/employee-link/accept/route.ts`]: { POST: AUTH_SYSTEM },
   [`${APP}/api/auth/login/route.ts`]: { POST: AUTH_SYSTEM },
   [`${APP}/api/auth/logout-full/route.ts`]: { POST: AUTH_SYSTEM },
+  [`${APP}/api/auth/devices/route.ts`]: { POST: AUTH_SYSTEM },
   [`${APP}/api/auth/logout/route.ts`]: { POST: AUTH_SYSTEM },
   [`${APP}/api/auth/organization-claim/accept/route.ts`]: { POST: AUTH_SYSTEM },
   [`${APP}/api/auth/organization-member-invitation/accept/route.ts`]: { POST: AUTH_SYSTEM },

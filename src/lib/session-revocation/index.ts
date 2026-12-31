@@ -2,6 +2,7 @@ export {
   INITIAL_SESSION_VERSION,
   revokeEmployeeSessions,
   revokeEmployeeSessionsMany,
+  endSignedOutPinCredential,
   endSignedOutUserCredential,
   findRevokedUserSession,
   revokeUserSessions,

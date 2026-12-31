@@ -199,7 +199,7 @@ export async function POST(request: Request) {
         userId: created.user.id,
       });
       const response = NextResponse.json({ ok: true, nextPath: ONBOARDING_ENTRY_PATH });
-      applyAuthenticatedUserLandingCookies(response.cookies, landing);
+      await applyAuthenticatedUserLandingCookies(response.cookies, landing);
       return response;
     } catch (error) {
       if (error instanceof PostAuthRoutingError) {

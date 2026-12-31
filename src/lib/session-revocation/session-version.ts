@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import type { AppJwtPayload } from "@/lib/auth";
 import { isAccountSession, userSessionKey } from "@/lib/auth";
+import { deviceRevoked, endDeviceSession } from "./device-sessions";
 import { mayAuthenticateWithQuickPin } from "@/lib/credential-policy";
 import { resolveCurrentInternalFacilityRole } from "@/lib/facility-access/internal-facility-role";
 
@@ -127,6 +128,9 @@ export async function validateSessionAuthority(
     return { valid: false, reason: "FACILITY_ACCESS_REVOKED" };
   }
 
+  if (await deviceRevoked(client, session)) {
+    return { valid: false, reason: "SESSION_REVOKED" };
+  }
   return session.authKind === "employee"
     ? validateEmployeeSession(session, client)
     : validateUserSession(session, client);
@@ -136,10 +140,8 @@ async function validateUserSession(
   session: AppJwtPayload,
   client: PrismaLike,
 ): Promise<SessionValidation> {
-  const result = await validateUserSessionAuthority(session, client);
-  if (!result.valid) return result;
   const revoked = await findRevokedUserSession(client, session);
-  return revoked ?? result;
+  return revoked ?? validateUserSessionAuthority(session, client);
 }
 
 async function validateUserSessionAuthority(
@@ -369,6 +371,16 @@ async function validateEmployeeSession(
     // still works here, they just no longer carry that department's authority.
     effectiveDepartmentId: claimed && departmentIds.has(claimed) ? claimed : null,
   };
+}
+
+/** Ordinary PIN logout ends just this browser login, including its reminted tokens. */
+export async function endSignedOutPinCredential(
+  client: Prisma.TransactionClient,
+  session: AppJwtPayload,
+): Promise<"revoked" | "skipped"> {
+  if (session.authKind !== "employee" || session.authMethod !== "QUICK_PIN" ||
+      session.scopeKind !== "facility" || !session.facilityId) return "skipped";
+  return endDeviceSession(client, session);
 }
 
 /**

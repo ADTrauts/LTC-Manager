@@ -4,5 +4,5 @@ import { getSession } from "@/lib/auth";
 
 export async function GET() {
   const session = await getSession();
-  return NextResponse.json({ session });
+  return NextResponse.json({ session: session ? { ...session, deviceSessionId: undefined, jti: undefined } : null });
 }

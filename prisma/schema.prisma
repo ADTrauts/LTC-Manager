@@ -6024,3 +6024,22 @@ model DepartmentCalendarDecision {
   @@unique([departmentId, serviceDate, number], map: "calendar_decision_edition")
   @@index([facilityId, occurrenceId], map: "calendar_decision_source")
 }
+
+/// A browser login can span several signed workspace tokens. Public row IDs
+/// are distinct from the session keys carried inside those tokens.
+model DeviceSession {
+  id             String    @id @default(uuid()) @db.Uuid
+  sessionKey     String    @unique @db.Uuid
+  actorRef       String
+  sessionVersion Int
+  label          String
+  unitId         String?
+  signedInAt     DateTime  @default(now())
+  lastActiveAt   DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  acknowledgedAt DateTime?
+
+  @@index([actorRef, sessionVersion, expiresAt])
+  @@index([expiresAt])
+}

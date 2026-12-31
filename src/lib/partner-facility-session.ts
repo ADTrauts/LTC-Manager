@@ -6,6 +6,8 @@ import {
   verifySessionToken,
   type PartnerFacilitySession,
 } from "@/lib/auth";
+import { deviceRevoked } from "@/lib/session-revocation/device-sessions";
+import { findRevokedUserSession } from "@/lib/session-revocation/session-version";
 import { getCurrentOrganizationRole } from "@/lib/organization-membership";
 import {
   resolveFacilityAuthorization,
@@ -127,6 +129,10 @@ export async function completePartnerFacilityTransition(
     return { outcome: "clear", reason: "IDENTITY" };
   }
 
+  if (await deviceRevoked(db, payload) || await findRevokedUserSession(db, payload)) {
+    return { outcome: "clear", reason: "IDENTITY" };
+  }
+
   const exit = await resolvePartnerFacilityExit(db, payload);
   if (exit.action === "login") {
     const partnership = await db.facilityPartnerOrganization.findFirst({
@@ -145,6 +151,8 @@ export async function completePartnerFacilityTransition(
     email: user.email,
     organizationId: exit.organizationId,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: payload.deviceSessionId,
+    deviceExpiresAt: payload.exp,
   });
   return { outcome: "organization", token, organizationId: exit.organizationId };
 }

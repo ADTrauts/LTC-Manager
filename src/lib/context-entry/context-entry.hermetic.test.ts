@@ -300,7 +300,7 @@ function createWorld() {
   };
 
   return {
-    db: db as never,
+    db: db as unknown as Parameters<typeof enterContext>[0],
     addUser(input: User) {
       users.push(input);
     },
@@ -605,6 +605,32 @@ test("enterContext does not call listAvailableContexts", () => {
   assert.ok(source.includes("resolveFacilityAuthorization"));
   assert.ok(source.includes('accessKind: "partner"'));
   assert.equal(source.includes("listAuthorizedPartnerFacilitiesForUser"), false);
+});
+
+test("switching workspaces and recovering an account keep one device session", async () => {
+  const world = sarahWorld();
+  const input = { userId: "sarah", sessionVersion: 3, deviceExpiresAt: Math.floor(Date.now() / 1000) + 900 };
+  const first = await verifySessionToken((await enterAccountContext(world.db, input)).token);
+  const second = await verifySessionToken((await enterAccountContext(world.db, input)).token);
+  const deviceSessionId = first.deviceSessionId;
+  assert.ok(deviceSessionId);
+  assert.notEqual(second.deviceSessionId, deviceSessionId);
+
+  for (const contextKey of ["organization:metz", "facility_internal:terrace", "facility_partner:metz-terrace"]) {
+    const entered = await enterContext(world.db, { ...input, deviceSessionId, contextKey, now: NOW });
+    const session = await verifySessionToken(entered.token);
+    assert.equal(session.deviceSessionId, deviceSessionId);
+    const reminted = await remintCurrentUserSession(world.db, { session, now: NOW });
+    const rotated = await verifySessionToken(reminted.token);
+    assert.equal(rotated.deviceSessionId, deviceSessionId);
+    assert.equal(rotated.exp, input.deviceExpiresAt);
+  }
+
+  const entered = await enterContext(world.db, { ...input, deviceSessionId, contextKey: "organization:metz", now: NOW });
+  world.endMembership("sarah", "metz");
+  const fallback = await remintCurrentUserSession(world.db, { session: await verifySessionToken(entered.token), now: NOW });
+  assert.equal(fallback.kind, "account");
+  assert.equal((await verifySessionToken(fallback.token)).deviceSessionId, deviceSessionId);
 });
 
 test("organization entry live-validates membership and remints", async () => {
