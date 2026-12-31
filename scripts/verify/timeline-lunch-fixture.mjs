@@ -403,6 +403,7 @@ export async function prepareTimelineLunchFixture(db, input) {
     assignedSpaceId,
     assignedSpaceName: rooms[ASSIGNED_INDEX].name,
     assignedExpectationId: assignedExpectation.id,
+    quietSpaceId: rooms[0].id,
     holdoutSpaceId: rooms[HOLDOUT_INDEX].id,
     holdoutExpectationId: holdoutExpectation.id,
     occurrenceKey: `key-point:${serviceDateKey}:${assignedExpectation.id}`,

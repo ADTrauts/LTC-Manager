@@ -11,9 +11,9 @@ test("@ci-gate Locations keeps service hours visible for a quiet room and an ove
   if (!fixturePath || !password || !origin || !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) {
     throw new Error("Run with the disposable Dietary pilot browser runner");
   }
-  const { timelineManagerEmail, timelineLunch } = JSON.parse(readFileSync(fixturePath, "utf8"));
+  const { supervisorEmail, timelineLunch } = JSON.parse(readFileSync(fixturePath, "utf8"));
   const login = await page.request.post(origin + "/api/auth/login", {
-    data: { email: timelineManagerEmail, password }, maxRedirects: 0,
+    data: { email: supervisorEmail, password }, maxRedirects: 0,
   });
   expect(login.status()).toBe(200);
 
@@ -21,15 +21,21 @@ test("@ci-gate Locations keeps service hours visible for a quiet room and an ove
   // overdue, and neither is the assigned room used by the other pilot journeys.
   await page.goto(origin + "/units");
   const cards = page.getByTestId("exception-first-location-card");
-  const quiet = cards.filter({ has: page.getByText("Timeline Lunch 01", { exact: true }) });
-  const overdue = cards.filter({
-    has: page.locator(`a[href^="/unit/${timelineLunch.unitId}?space=${timelineLunch.holdoutSpaceId}"]`),
+  // Locations prefixes the room name with its number. Use the projected
+  // workspace links so both assertions address the seeded rooms by identity.
+  const byRoom = (spaceId: string) => cards.filter({
+    has: page.locator(`a[href^="/unit/${timelineLunch.unitId}?space=${spaceId}"]`),
   });
+  const quiet = byRoom(timelineLunch.quietSpaceId);
+  const overdue = byRoom(timelineLunch.holdoutSpaceId);
   for (const room of [quiet, overdue]) {
-    await expect(room.getByText(/Lunch.*00:00–23:59/)).toBeVisible();
+    await expect(room).toHaveCount(1);
+    await expect(room).toBeVisible();
+    await expect(room).toContainText(/Lunch.*00:00–23:59/);
   }
-  await expect(quiet.getByText("No work due", { exact: true })).toBeVisible();
+  await expect(quiet).toContainText("Timeline Lunch 01");
+  await expect(quiet).toContainText("No work due");
   await expect(quiet.getByText(/^(Ready|On time|All clear|Shift complete|Covered)$/i)).toHaveCount(0);
-  await expect(overdue.getByText("At risk", { exact: true })).toBeVisible();
-  await expect(overdue.getByText("No work due", { exact: true })).toHaveCount(0);
+  await expect(overdue).toContainText("At risk");
+  await expect(overdue).not.toContainText("No work due");
 });
