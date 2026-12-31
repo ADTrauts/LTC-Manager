@@ -196,6 +196,7 @@ export async function switchOrganizationAction(formData: FormData): Promise<void
     select: { id: true, email: true, displayName: true, sessionVersion: true, facilityId: true, roleId: true },
   });
   if (!user) throw new Error("Account missing.");
+  if (user.sessionVersion !== session.sessionVersion) redirect("/login");
   const token = await createOrganizationSessionToken({
     uid: user.id,
     authMethod: "PASSWORD",
@@ -203,6 +204,7 @@ export async function switchOrganizationAction(formData: FormData): Promise<void
     email: user.email,
     organizationId: selected.organizationId,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: session.deviceSessionId,
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, getCookieOptions());

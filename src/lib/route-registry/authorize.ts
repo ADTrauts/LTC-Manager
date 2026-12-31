@@ -82,6 +82,11 @@ export function authorizeRoute(input: RouteAuthorizationInput): RouteAuthorizati
     return { outcome: "ALLOW", route };
   }
 
+  if (route.pattern === "/api/auth/devices" && input.authKind === "user" &&
+      (input.sessionScope === "partner" || input.sessionScope === "account")) {
+    return { outcome: "ALLOW", route };
+  }
+
   if (input.sessionScope === "partner") {
     if (route.access.kind === "PARTNER_SESSION") {
       return { outcome: "ALLOW", route };

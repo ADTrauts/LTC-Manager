@@ -1,3 +1,5 @@
+import { registerLogin } from "@/lib/session-revocation/device-sessions";
+import { verifySessionToken } from "@/lib/auth";
 import { credentialProof, PROOF_COOKIE, proofCookieOptions } from "@/lib/offline/space/keys";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -200,6 +202,10 @@ export async function POST(request: Request) {
     });
   }
 
+  const version = await currentSessionVersionFor({ kind: "employee", id: employee.id }, prisma);
+  if (version !== employee.sessionVersion) {
+    return NextResponse.json({ error: GENERIC_PIN_FAILURE }, { status: 401 });
+  }
   const token = await createSessionToken({
     uid: employee.id,
     authKind: "employee",
@@ -211,10 +217,7 @@ export async function POST(request: Request) {
     activeUnitId,
     kioskUnitAccessWarning,
     primaryDepartmentId: employee.primaryDepartmentId,
-    sessionVersion: await currentSessionVersionFor(
-      { kind: "employee", id: employee.id },
-      prisma,
-    ),
+    sessionVersion: version,
   });
 
   const redirectTo = resolveDefaultHomePath({
@@ -227,9 +230,11 @@ export async function POST(request: Request) {
   try {
     const previous = await getAppSession();
     await revokePushForDepartingUser(prisma, previous, null, new Date());
+    const issued = await verifySessionToken(token);
+    await prisma.$transaction(tx => registerLogin(tx, issued, previous, request.headers.get("user-agent") ?? ""));
   } catch {
     return NextResponse.json(
-      { error: "Sign-in stopped. Browser alerts for the previous account are still active." },
+      { error: "Could not finish signing in. Please try again." },
       { status: 503 },
     );
   }

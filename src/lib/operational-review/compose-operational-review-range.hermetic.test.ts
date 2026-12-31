@@ -51,7 +51,6 @@ function coolerAttachment(
     spaceId: "space-1",
     unitId: "unit-1",
     targetDepartmentId: null,
-    operationalTypeKey: null,
     dailyWindows: windows("TWICE_DAILY"),
     cycleSelections: [],
     catalogDefinition: {
@@ -84,25 +83,6 @@ function facts(overrides?: Partial<OperationalReviewDayFacts>): OperationalRevie
         displayLabel: "Main Kitchen",
         parentUnitId: "unit-1",
         parentUnitLabel: "Central Kitchen",
-      },
-    ],
-    profiles: [
-      {
-        id: "p1",
-        departmentId: "d1",
-        version: 1,
-        status: "RETIRED",
-        activatedAt: new Date("2026-09-01T12:00:00.000Z"),
-        retiredAt: new Date("2026-09-08T12:00:00.000Z"),
-      },
-    ],
-    otBindings: [
-      {
-        profileId: "p1",
-        spaceId: "space-1",
-        operationalTypeKey: "servery",
-        operationalTypeName: "Servery",
-        archetypeIsActive: true,
       },
     ],
     attachmentSegments: [],
@@ -266,77 +246,9 @@ test("facility location labels stay stable across the range", () => {
     [
       facts({
         serviceDate: "2026-09-02",
-        profiles: [
-          {
-            id: "p1",
-            departmentId: "d1",
-            version: 1,
-            status: "RETIRED",
-            activatedAt: new Date("2026-09-01T12:00:00.000Z"),
-            retiredAt: new Date("2026-09-05T12:00:00.000Z"),
-          },
-          {
-            id: "p2",
-            departmentId: "d1",
-            version: 2,
-            status: "ACTIVE",
-            activatedAt: new Date("2026-09-05T12:00:00.000Z"),
-            retiredAt: null,
-          },
-        ],
-        otBindings: [
-          {
-            profileId: "p1",
-            spaceId: "space-1",
-            operationalTypeKey: "servery",
-            operationalTypeName: "Servery",
-            archetypeIsActive: true,
-          },
-          {
-            profileId: "p2",
-            spaceId: "space-1",
-            operationalTypeKey: "retail",
-            operationalTypeName: "Retail",
-            archetypeIsActive: true,
-          },
-        ],
       }),
       facts({
         serviceDate: "2026-09-06",
-        profiles: [
-          {
-            id: "p1",
-            departmentId: "d1",
-            version: 1,
-            status: "RETIRED",
-            activatedAt: new Date("2026-09-01T12:00:00.000Z"),
-            retiredAt: new Date("2026-09-05T12:00:00.000Z"),
-          },
-          {
-            id: "p2",
-            departmentId: "d1",
-            version: 2,
-            status: "ACTIVE",
-            activatedAt: new Date("2026-09-05T12:00:00.000Z"),
-            retiredAt: null,
-          },
-        ],
-        otBindings: [
-          {
-            profileId: "p1",
-            spaceId: "space-1",
-            operationalTypeKey: "servery",
-            operationalTypeName: "Servery",
-            archetypeIsActive: true,
-          },
-          {
-            profileId: "p2",
-            spaceId: "space-1",
-            operationalTypeKey: "retail",
-            operationalTypeName: "Retail",
-            archetypeIsActive: true,
-          },
-        ],
       }),
     ],
     "2026-09-02",
@@ -761,4 +673,33 @@ test("a room with no Records ignores a sibling schedule gap but keeps evidence o
       assert.equal(range.presentedDays[0]!.evidence.availability.status, day.evidence.availability.status);
     }
   }
+});
+
+test("range choices merge days by space ID and preserve the selected room on day links", () => {
+  const target = { spaceId: "1b", parentUnitId: "u1", parentUnitLabel: "1B Lighthouse", displayLabel: "Servery" };
+  const sibling = { spaceId: "1a", parentUnitId: "u2", parentUnitLabel: "1A Harbor", displayLabel: "Servery" };
+  const range = rangeOf(
+    [
+      facts({ spaces: [{ ...target, parentUnitLabel: null }] }),
+      facts({ serviceDate: "2026-09-02", spaces: [sibling, target] }),
+    ],
+    "2026-09-01",
+    "2026-09-02",
+  );
+  const choices = presentOperationalReviewRange(range).locationOptions;
+  assert.deepEqual(choices, [
+    { spaceId: "1a", displayLabel: "1A Harbor / Servery" },
+    { spaceId: "1b", displayLabel: "1B Lighthouse / Servery" },
+  ]);
+  const selected = presentOperationalReviewRange(range, { spaceId: "1b" });
+  assert.deepEqual(selected.locationOptions, choices);
+  assert.deepEqual(selected.days.map((day) => day.href), [
+    "/reports?date=2026-09-01&spaceId=1b",
+    "/reports?date=2026-09-02&spaceId=1b",
+  ]);
+  const room = new URLSearchParams(selected.days[1]!.href.split("?")[1]).get("spaceId");
+  const reopened = presentOperationalReviewDay(range.days[1]!, { spaceId: room });
+  assert.deepEqual(reopened.locationOptions, choices);
+  assert.deepEqual(reopened.locations.map((row) => row.spaceId), ["1b"]);
+  assert.equal(reopened.locations[0]?.displayLabel, "Servery");
 });

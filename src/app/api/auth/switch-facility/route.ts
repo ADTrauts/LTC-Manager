@@ -72,6 +72,10 @@ export async function POST(request: Request) {
       sourceDepartmentKey,
     });
 
+    const liveVersion = await currentSessionVersionFor({ kind: "user", id: userId }, prisma);
+    if (session.sessionVersion !== liveVersion) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
     const token = await createSessionToken({
       uid: userId,
       authKind: "user",
@@ -82,7 +86,8 @@ export async function POST(request: Request) {
       primaryDepartmentId: result.primaryDepartmentId,
       // Clear unit lock from prior facility
       activeUnitId: null,
-      sessionVersion: await currentSessionVersionFor({ kind: "user", id: userId }, prisma),
+      sessionVersion: liveVersion,
+      deviceSessionId: session.deviceSessionId,
     });
 
     const response = NextResponse.json({

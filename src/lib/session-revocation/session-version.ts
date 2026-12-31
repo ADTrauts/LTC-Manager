@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import type { AppJwtPayload } from "@/lib/auth";
 import { isAccountSession, userSessionKey } from "@/lib/auth";
-import { recordPinHandoffs, type PendingPinWork } from "@/lib/offline/space/pin-handoff";
+import { deviceRevoked, endDeviceSession } from "./device-sessions";
 import { mayAuthenticateWithQuickPin } from "@/lib/credential-policy";
 import { resolveCurrentInternalFacilityRole } from "@/lib/facility-access/internal-facility-role";
 
@@ -128,6 +128,9 @@ export async function validateSessionAuthority(
     return { valid: false, reason: "FACILITY_ACCESS_REVOKED" };
   }
 
+  if (await deviceRevoked(client, session)) {
+    return { valid: false, reason: "SESSION_REVOKED" };
+  }
   return session.authKind === "employee"
     ? validateEmployeeSession(session, client)
     : validateUserSession(session, client);
@@ -137,10 +140,8 @@ async function validateUserSession(
   session: AppJwtPayload,
   client: PrismaLike,
 ): Promise<SessionValidation> {
-  const result = await validateUserSessionAuthority(session, client);
-  if (!result.valid) return result;
   const revoked = await findRevokedUserSession(client, session);
-  return revoked ?? result;
+  return revoked ?? validateUserSessionAuthority(session, client);
 }
 
 async function validateUserSessionAuthority(
@@ -372,38 +373,14 @@ async function validateEmployeeSession(
   };
 }
 
-/**
- * PIN credentials share one Employee version. Only advance the version that
- * signed out. A delayed retry must never end a newer PIN sign-in. The linked
- * User, other Employees and the tablet's facility/unit are independent.
- */
+/** Ordinary PIN logout ends just this browser login, including its reminted tokens. */
 export async function endSignedOutPinCredential(
   client: Prisma.TransactionClient,
   session: AppJwtPayload,
-  pending: PendingPinWork = [],
 ): Promise<"revoked" | "skipped"> {
-  const version = session.sessionVersion;
-  if (
-    session.authKind !== "employee" || session.authMethod !== "QUICK_PIN" ||
-    session.scopeKind !== "facility" || !session.facilityId || !session.uid ||
-    version === undefined || !Number.isSafeInteger(version) || version < 0
-  ) {
-    return "skipped";
-  }
-
-  const where = { id: session.uid, facilityId: session.facilityId };
-  const result = await client.employee.updateMany({
-    where: { ...where, sessionVersion: version },
-    data: { sessionVersion: { increment: 1 } },
-  });
-  if (result.count === 1) {
-    if (pending.length) await recordPinHandoffs(client, session, version, pending);
-    return "revoked";
-  }
-
-  // A repeated request is safe only when the same employee has moved on.
-  const current = await client.employee.findFirst({ where, select: { sessionVersion: true } });
-  return current && current.sessionVersion > version ? "revoked" : "skipped";
+  if (session.authKind !== "employee" || session.authMethod !== "QUICK_PIN" ||
+      session.scopeKind !== "facility" || !session.facilityId) return "skipped";
+  return endDeviceSession(client, session);
 }
 
 /**

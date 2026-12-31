@@ -229,7 +229,7 @@ test("Phase 4 — snapshot keeps a photo field and submit does not duplicate or 
   assert.equal(pinned?.catalog.rules[0]?.actions.some((action) => action.kind === "REQUIRE_FIELD"), true);
 
   const submit = source("src/lib/canonical-logs/submit-canonical-log.ts");
-  const idempotent = submit.indexOf("if (existing) return existing");
+  const idempotent = submit.indexOf("if (existing) return verifiedRetry(existing, intent)");
   const write = submit.indexOf("await putEvidenceObjects");
   assert.ok(idempotent >= 0 && write > idempotent);
   assert.doesNotMatch(submit, /origin\.attachments|copyAttachment|attachment\.createMany/);

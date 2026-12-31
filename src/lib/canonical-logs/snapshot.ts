@@ -70,6 +70,8 @@ export type LogSubmissionSnapshotV2 = {
       columns: Array<{
         columnKey: string;
         label: string;
+        allowedSelections?: string[];
+        helpText?: string | null;
         fieldType: string;
         isRequired?: boolean;
         displaySequence: number;
@@ -221,4 +223,37 @@ export function legacyCompatibleTemplateFields(snapshot: LogSubmissionSnapshotV2
     timingContext: snapshot.timingContext,
     effectiveInstructions: snapshot.effectiveInstructions,
   };
+}
+
+/**
+ * The original chemical dishwasher field offered two mutually exclusive units.
+ * A declared assignment label can disambiguate that one field. Never infer a
+ * unit from a value, a note or the current location of a saved measurement.
+ */
+export function displayMeasurementFields<T extends {
+  fieldKey: string; fieldType: string; unitLabel: string | null; label: string; helpText: string | null;
+}>(stableKey: string, localLabel: string | null | undefined, fields: T[]): T[] {
+  if (stableKey !== "low_temp_chemical_dishwasher_log") return fields;
+  const declaration = typeof localLabel === "string" ? localLabel.trim() : "";
+  return fields.map((field) => {
+    if (field.fieldKey !== "sanitizer_concentration" || field.fieldType !== "NUMBER" ||
+        field.unitLabel !== "ppm / °F") return field;
+    if (/^Sanitizer concentration \(ppm\)$/i.test(declaration)) {
+      return { ...field, label: "Sanitizer concentration", unitLabel: "ppm", helpText: "Enter the sanitizer concentration in ppm." };
+    }
+    if (/^(?:Final rinse|Sanitizer) temperature \(°F\)$/i.test(declaration)) {
+      return { ...field, label: "Temperature", unitLabel: "°F", helpText: "Enter the temperature in °F." };
+    }
+    return { ...field, label: "Sanitizer reading (unit unspecified)", unitLabel: null,
+      helpText: "Check the posted unit for this machine before recording a reading." };
+  });
+}
+
+/** Project only the captured assignment. Keep the stored Catalog and validation inputs intact. */
+export function readDisplaySnapshot(raw: unknown): LogSubmissionSnapshotV2 | null {
+  const snapshot = parseLogSubmissionSnapshot(raw);
+  if (!snapshot || !Array.isArray(snapshot.catalog.fields)) return snapshot;
+  const { catalog, attachment } = snapshot;
+  const fields = displayMeasurementFields(catalog.stableKey, attachment?.localDisplayLabel, catalog.fields);
+  return fields === catalog.fields ? snapshot : { ...snapshot, catalog: { ...catalog, fields } };
 }

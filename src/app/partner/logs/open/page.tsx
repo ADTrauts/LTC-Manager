@@ -31,7 +31,7 @@ export default async function PartnerOpenLogPage({ searchParams }: { searchParam
   );
   if (!view || view.departmentId !== context.activeDepartmentId) notFound();
   if (view.productState === "COMPLETED" || view.productState === "COMPLETED_WITH_EXCEPTION") {
-    if (view.recordId) redirect(`/partner/logs/records/${view.recordId}`);
+    if (view.viewRecordHref) redirect(view.viewRecordHref);
     redirect("/partner/logs");
   }
   if (view.productState === "NEEDS_SETUP") {
@@ -47,9 +47,20 @@ export default async function PartnerOpenLogPage({ searchParams }: { searchParam
   }
 
   const attachment = await prisma.logAttachment.findFirst({
-    where: { id: view.attachmentId, facilityId: context.facilityId },
-    select: { catalogDefinitionId: true, unitId: true, assetId: true },
+    where: { id: view.attachmentId, facilityId: context.facilityId, departmentId: view.departmentId },
+    select: {
+      catalogDefinitionId: true, unitId: true, assetId: true,
+      department: { select: { name: true } },
+      asset: { select: {
+        unit: { select: { name: true, facilityId: true } },
+        space: { select: { name: true, facilityId: true } },
+      } },
+    },
   });
+  const asset = attachment?.asset;
+  const place = asset && asset.unit.facilityId === context.facilityId
+    ? [asset.unit.name, asset.space?.facilityId === context.facilityId ? asset.space.name : null].filter(Boolean).join(" → ")
+    : null;
   const recordKnowledge = attachment
     ? await loadContextualKnowledge({
         facilityId: context.facilityId,
@@ -63,7 +74,7 @@ export default async function PartnerOpenLogPage({ searchParams }: { searchParam
     : { articles: [], count: 0 };
 
   return (
-    <section className="space-y-4">
+    <section className="mx-auto w-full max-w-4xl space-y-4">
       <ContextualKnowledgePanel articles={recordKnowledge.articles} />
       <CanonicalLogEntryForm
       audience="partner"
@@ -74,6 +85,8 @@ export default async function PartnerOpenLogPage({ searchParams }: { searchParam
       displayName={view.displayName}
       catalogDefinitionName={view.catalogDefinitionName}
       targetLabel={view.targetLabel}
+      placeLabel={place}
+      departmentLabel={attachment?.department.name}
       timingContextLabel={view.timingContextLabel}
       catalogInstructions={view.catalogInstructions}
       localInstructions={view.localInstructions}

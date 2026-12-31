@@ -301,6 +301,10 @@ export function validateCatalogForPublish(input: {
   }
   const labeled = input.fields.filter((field) => field.label.trim().length > 0);
   const repeatingGroups = parseRepeatingGroups(input.repeatingGroups ?? []);
+  if (input.repeatingGroups != null && (!Array.isArray(input.repeatingGroups) ||
+      repeatingGroups.length !== input.repeatingGroups.length)) {
+    errors.push(issue("repeating_group_invalid", "Check the structure of each repeating group."));
+  }
   if (labeled.length === 0 && repeatingGroups.length === 0) {
     errors.push(issue("fields_required", "Publish requires at least one field."));
   }

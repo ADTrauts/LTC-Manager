@@ -90,7 +90,7 @@ function defaultHomePath(session: AppJwtPayload, lockedUnitId?: string) {
 
 function identityFailureResponse(request: NextRequest, surface: "PAGE" | "API" | "INTERNAL") {
   const response = unauthenticatedResponse(request, surface);
-  response.cookies.delete(SESSION_COOKIE);
+  if (request.nextUrl.pathname !== "/api/auth/devices") response.cookies.delete(SESSION_COOKIE);
   return response;
 }
 
@@ -129,6 +129,7 @@ async function recoverInvalidUserContext(
     name: user.displayName,
     email: user.email,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: session.deviceSessionId,
   });
   const response =
     surface === "API"
@@ -180,6 +181,7 @@ async function remintStaleInternalRole(
     activeUnitId: session.activeUnitId,
     primaryDepartmentId: session.primaryDepartmentId,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: session.deviceSessionId,
   });
   return { token, role };
 }
@@ -340,12 +342,12 @@ export async function proxy(request: NextRequest) {
     const session = sessionRaw as AppJwtPayload;
     if (session.scopeKind === "facility" && !session.facilityId && !isAccountSession(session)) {
       const response = unauthenticatedResponse(request, isApiPathname(pathname) ? "API" : "PAGE");
-      response.cookies.delete(SESSION_COOKIE);
+      if (request.nextUrl.pathname !== "/api/auth/devices") response.cookies.delete(SESSION_COOKIE);
       return response;
     }
     if (session.scopeKind === "organization" && !session.organizationId) {
       const response = unauthenticatedResponse(request, isApiPathname(pathname) ? "API" : "PAGE");
-      response.cookies.delete(SESSION_COOKIE);
+      if (request.nextUrl.pathname !== "/api/auth/devices") response.cookies.delete(SESSION_COOKIE);
       return response;
     }
 
@@ -454,7 +456,7 @@ export async function proxy(request: NextRequest) {
       return new NextResponse("Service temporarily unavailable.", { status: 503 });
     }
     const response = unauthenticatedResponse(request, isApiPathname(pathname) ? "API" : "PAGE");
-    response.cookies.delete(SESSION_COOKIE);
+    if (request.nextUrl.pathname !== "/api/auth/devices") response.cookies.delete(SESSION_COOKIE);
     return response;
   }
 }

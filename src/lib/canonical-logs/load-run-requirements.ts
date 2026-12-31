@@ -2,10 +2,13 @@
  * Load today's canonical Log requirements for RUN.
  */
 
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { hasAtLeastRole } from "@/lib/access";
-import type { FacilitySession } from "@/lib/auth";
+import { sessionUserIdForFk, type FacilitySession } from "@/lib/auth";
+import { operationPeriodWhere, withOperatorPeriod } from "@/lib/department-authority/operator-period";
+import { isFacilityAdministratorRole } from "@/lib/facility-admin";
+import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import {
   getFacilityServiceDate,
@@ -27,9 +30,70 @@ import {
   type RunLogRequirementView,
   type UpcomingRunLogView,
 } from "./run-presentation";
-import { describeAttachmentStart } from "./effective-from";
+import { attachmentWhereOn, describeAttachmentStart, isUpcomingAttachment } from "./effective-from";
 
 type Db = PrismaClient;
+
+export type RunRecordAuthority = (
+  session: FacilitySession,
+  facilityId: string,
+  departmentId: string,
+) => Promise<{ canViewOwn: boolean; canViewLogBook: boolean }>;
+
+type RunViewer = { partnerRead: true } | { partnerRead?: false; session: FacilitySession };
+
+/** Completion is shared, but saved answers and links follow Log Book access.
+ * Read only the permitted IDs, once per department across all displayed days.
+ * Partners already passed the active department and logs.read checks upstream.
+ */
+export async function scopeRunRecordLinks(
+  rows: RunLogRequirementView[],
+  input: RunViewer & { client: Db; facilityId: string },
+  now: Date,
+  history: readonly { id: string; departmentId: string }[] = [],
+  authority: RunRecordAuthority = resolveEvidenceAuthority,
+): Promise<ReadonlySet<string>> {
+  const grouped = new Map<string, Set<string>>();
+  const add = (departmentId: string, id: string) => {
+    const ids = grouped.get(departmentId) ?? new Set<string>();
+    ids.add(id);
+    grouped.set(departmentId, ids);
+  };
+  for (const row of rows) if (row.recordId) add(row.departmentId, row.recordId);
+  for (const row of history) add(row.departmentId, row.id);
+  const visible = new Set<string>();
+  for (const [departmentId, ids] of grouped) {
+    const { client, facilityId } = input;
+    const session = input.partnerRead ? null : input.session;
+    const permission = session?.uid && session.facilityId === facilityId
+      ? await authority(session, facilityId, departmentId)
+      : null;
+    const owner = session?.authKind === "employee" && session.uid
+      ? { recordedByEmployeeId: session.uid }
+      : session && sessionUserIdForFk(session) ? { recordedByUserId: session.uid } : null;
+    const all = input.partnerRead || permission?.canViewLogBook;
+    if (!all && !(permission?.canViewOwn && owner)) continue;
+    const period = session && isFacilityAdministratorRole(session.role)
+      ? {}
+      : await operationPeriodWhere(client, { facilityId, departmentId, at: now });
+    const records = await client.operationalEvidenceRecord.findMany({
+      where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
+        facilityId, departmentId, id: { in: [...ids] },
+        ...(all ? {} : owner),
+      }, period),
+      select: { id: true },
+    });
+    for (const record of records) visible.add(record.id);
+  }
+  for (const row of rows) {
+    if (!row.recordId || visible.has(row.recordId)) continue;
+    row.recordId = null;
+    if (row.viewRecordHref && !row.openHref && !row.buildSettingsHref) row.primaryActionLabel = null;
+    row.viewRecordHref = null;
+    delete row.flagRevision;
+  }
+  return visible;
+}
 
 type RunLogLoadResult = {
   operationalDateKey: string;
@@ -102,9 +166,7 @@ export async function loadFacilityRunLogRequirements(
     where: {
       facilityId: input.facilityId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
-      status: { not: "RETIRED" },
-      effectiveFrom: { lte: todayDate },
-      OR: [{ effectiveTo: null }, { effectiveTo: { gte: todayDate } }],
+      ...attachmentWhereOn(todayDate),
       ...spaceTargetWhere(input.spaceIdFilter),
     },
     include: {
@@ -221,7 +283,8 @@ export async function loadFacilityRunLogRequirements(
         })
       )?.title ?? "Target";
 
-    if (attachment.timingMode === "AD_HOC") {
+    if ((attachment.timingMode === "AD_HOC" || attachment.allowAdHoc) &&
+        attachment.catalogDefinition.status === "PUBLISHED") {
       const catalogName = attachment.catalogDefinition.name;
       adHocAttachments.push({
         attachmentId: attachment.id,
@@ -231,8 +294,8 @@ export async function loadFacilityRunLogRequirements(
         targetLabel,
         startHref: `/staffing/logs/adhoc/${attachment.id}`,
       });
-      continue;
     }
+    if (attachment.timingMode === "AD_HOC") continue;
 
     const resolved = resolveLogRequirementsForAttachment({
       attachment: {
@@ -300,11 +363,13 @@ export async function loadFacilityRunLogRequirements(
     requirements.push(presentedRow);
   }
 
+  await scopeRunRecordLinks(requirements, input, now);
+
   const upcomingRows = await input.client.logAttachment.findMany({
     where: {
       facilityId: input.facilityId,
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
-      status: { not: "RETIRED" },
+      status: "ACTIVE",
       effectiveFrom: { gt: todayDate },
       ...spaceTargetWhere(input.spaceIdFilter),
     },
@@ -313,6 +378,8 @@ export async function loadFacilityRunLogRequirements(
     select: {
       localDisplayLabel: true,
       effectiveFrom: true,
+      effectiveTo: true,
+      status: true,
       targetKind: true,
       assetId: true,
       spaceId: true,
@@ -324,6 +391,7 @@ export async function loadFacilityRunLogRequirements(
 
   const upcoming: UpcomingRunLogView[] = [];
   for (const row of upcomingRows) {
+    if (!isUpcomingAttachment(row, operationalDateKey)) continue;
     const fromKey = toServiceDateKey(row.effectiveFrom);
     const start = describeAttachmentStart({ effectiveFromKey: fromKey, todayKey: operationalDateKey });
     const targetLabel =
@@ -364,8 +432,7 @@ export async function loadFacilityRunLogRequirements(
       where: {
         facilityId: input.facilityId,
         departmentId: otherIds ? { in: otherIds } : { not: input.departmentId },
-        status: { not: "RETIRED" },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: todayDate } }],
+        OR: [attachmentWhereOn(todayDate), { status: "ACTIVE", effectiveFrom: { gt: todayDate } }],
       },
       distinct: ["departmentId"],
       select: { departmentId: true, department: { select: { name: true } } },

@@ -6,10 +6,13 @@
 
 import type { OperationalEvidenceFieldValue, Prisma, PrismaClient } from "@prisma/client";
 
+import type { AppRole } from "@/lib/access";
+import { loadRecordHistoryScope } from "@/lib/audit/record-history-scope";
+import { enumerateServiceDateKeys } from "@/lib/canonical-logs/expectation-history";
 import { serializeEvidenceFieldForCsv, formatEvidenceFieldDisplay } from "@/lib/canonical-logs/evidence-field-display";
 import { scoreInspectionSnapshotJson } from "@/lib/canonical-logs/inspection-score";
 import { loadPublishedCyclesForLogsDateRange } from "@/lib/canonical-logs/load-published-cycles-for-logs";
-import { parseLogSubmissionSnapshot } from "@/lib/canonical-logs/snapshot";
+import { parseLogSubmissionSnapshot, readDisplaySnapshot } from "@/lib/canonical-logs/snapshot";
 import { parseRepeatingGroups, evaluateCalculations, parseCalculations, type RepeatRowInput } from "@/lib/canonical-logs/template-structure";
 import { mapReviewAttachmentSegments } from "@/lib/operational-review/review-fact-maps";
 import {
@@ -30,6 +33,7 @@ export async function loadAuditOperationalRecords(
   input: {
     facilityId: string;
     departmentId: string;
+    viewerRole?: AppRole;
     fromDateKey: string;
     toDateKey: string;
     catalogStableKey?: string | null;
@@ -44,10 +48,17 @@ export async function loadAuditOperationalRecords(
   const startDate = facilityLocalDateToServiceDate(input.fromDateKey);
   const endExclusive = facilityLocalDateToServiceDate(shiftDate(input.toDateKey, 1));
 
+  const scope = await loadRecordHistoryScope(client, {
+    facilityId: input.facilityId, departmentIds: [input.departmentId], todayKey,
+    dates: enumerateServiceDateKeys(input.fromDateKey, input.toDateKey),
+    viewerRole: input.viewerRole,
+  });
+
   const [attachments, records, waivers, placeNames, spaces, publishedCyclesByDate] = await Promise.all([
     client.logAttachment.findMany({
       where: { facilityId: input.facilityId, departmentId: input.departmentId },
       include: {
+        asset: { select: { name: true, assetCode: true, departmentId: true, unit: { select: { facilityId: true } } } },
         dailyWindows: { orderBy: { displaySequence: "asc" } },
         cycleSelections: { orderBy: { displaySequence: "asc" } },
         catalogDefinition: { include: { fields: { orderBy: { displaySequence: "asc" } } } },
@@ -55,6 +66,7 @@ export async function loadAuditOperationalRecords(
     }),
     client.operationalEvidenceRecord.findMany({
       where: {
+        ...scope?.evidenceWhere,
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         operationalDate: { gte: startDate, lt: endExclusive },
@@ -66,6 +78,7 @@ export async function loadAuditOperationalRecords(
     }),
     client.operationalRecordWaiver.findMany({
       where: {
+        ...scope?.waiverWhere,
         facilityId: input.facilityId,
         departmentId: input.departmentId,
         operationalDate: { gte: startDate, lt: endExclusive },
@@ -96,6 +109,14 @@ export async function loadAuditOperationalRecords(
     effectiveFromKey: toServiceDateKey(row.effectiveFrom),
   }));
 
+  const assetLabels = new Map<string, string>();
+  for (const attachment of attachments) {
+    const asset = attachment.asset;
+    if (attachment.targetKind === "ASSET" && attachment.assetId &&
+        asset?.unit.facilityId === input.facilityId && asset.departmentId === input.departmentId) {
+      assetLabels.set(attachment.assetId, [asset.name, asset.assetCode].filter(Boolean).join(" · "));
+    }
+  }
   const recordFacts: AuditRecordFact[] = records.map((row) => {
     const { primary, responses } = projectScalarRecordResponses(row.templateSnapshotJson, row.values);
     return {
@@ -111,6 +132,7 @@ export async function loadAuditOperationalRecords(
       templateVersion: row.templateVersion,
       outOfStandard: row.outOfStandard,
       valueNumber: primary?.valueNumber ?? null,
+      unit: primary ? responses.find((field) => field.fieldKey === primary.fieldKey)?.unit : undefined,
       valueText: primary?.valueText ?? (primary ? serializeEvidenceFieldForCsv(primary) || null : null),
       correctiveActionText: row.correctiveActionText,
       inspection: inspectionExport(row.templateSnapshotJson, row.values),
@@ -138,6 +160,7 @@ export async function loadAuditOperationalRecords(
     facilityTimezone: timezone,
     departmentId: input.departmentId,
     publishedCyclesByDate,
+    includesServiceDate: scope ? (day) => scope.includes(input.departmentId, day) : undefined,
     catalogStableKey: input.catalogStableKey,
     segments: mapReviewAttachmentSegments(attachments).map((segment) => ({
       ...segment,
@@ -146,7 +169,10 @@ export async function loadAuditOperationalRecords(
     spaces: spaces.map((space) => ({ spaceId: space.id, currentLabel: space.name })),
     placeNames: placeFacts,
     records: recordFacts,
+    assetLabels,
     waivers: waivers.map((row) => ({
+      logAttachmentId: row.logAttachmentId,
+      departmentId: row.departmentId,
       requirementKey: row.requirementKey,
       operationalDateKey: toServiceDateKey(row.operationalDate),
       reason: row.reason,
@@ -163,7 +189,7 @@ function projectScalarRecordResponses(
   primary: OperationalEvidenceFieldValue | undefined;
   responses: NonNullable<AuditRecordFact["scalarResponses"]>;
 } {
-  const snapshot = parseLogSubmissionSnapshot(snapshotJson);
+  const snapshot = readDisplaySnapshot(snapshotJson);
   const fields = new Map(snapshot?.catalog.fields.map((field) => [field.fieldKey, field]));
   const scalars = values
     .filter((value) => !value.groupKey)
@@ -179,7 +205,8 @@ function projectScalarRecordResponses(
   return {
     primary,
     responses: scalars.map((value) => ({
-      column: value.label,
+      fieldKey: value.fieldKey,
+      column: fields.get(value.fieldKey)?.label ?? value.label,
       value: serializeEvidenceFieldForCsv(value),
       unit: fields.get(value.fieldKey)?.unitLabel ?? "",
       outOfStandard: value.outOfStandard,
@@ -192,6 +219,8 @@ function projectRepeatResponses(
   values: Array<{
     fieldKey: string;
     label: string;
+    fieldType: string;
+    valueSelections: string[];
     valueText: string | null;
     valueNumber: number | null;
     valueBoolean: boolean | null;
@@ -204,26 +233,28 @@ function projectRepeatResponses(
   const snapshot = parseLogSubmissionSnapshot(templateSnapshotJson);
   const groups = parseRepeatingGroups(snapshot?.catalog.repeatingGroups ?? []);
   const groupLabel = new Map(groups.map((group) => [group.groupKey, group.label]));
+  const groupOrder = new Map(groups.map((group) => [group.groupKey, group.displaySequence]));
+  const pair = (group: string | null | undefined, key: string) => JSON.stringify([group, key]);
   const columns = new Map(
     groups.flatMap((group) =>
-      group.columns.map((column) => [`${group.groupKey}:${column.columnKey}`, column] as const),
+      group.columns.map((column) => [pair(group.groupKey, column.columnKey), column] as const),
     ),
   );
   const cells = values
     .filter((value) => value.groupKey)
     .slice()
-    .sort((a, b) => (a.rowSequence ?? 0) - (b.rowSequence ?? 0) || a.fieldKey.localeCompare(b.fieldKey))
+    .sort((a, b) =>
+      (groupOrder.get(a.groupKey ?? "") ?? 0) - (groupOrder.get(b.groupKey ?? "") ?? 0) ||
+      (a.groupKey ?? "").localeCompare(b.groupKey ?? "") ||
+      (a.rowSequence ?? 0) - (b.rowSequence ?? 0) ||
+      (columns.get(pair(a.groupKey, a.fieldKey))?.displaySequence ?? 0) -
+        (columns.get(pair(b.groupKey, b.fieldKey))?.displaySequence ?? 0) ||
+      a.fieldKey.localeCompare(b.fieldKey))
     .map((value) => {
-      const column = columns.get(`${value.groupKey}:${value.fieldKey}`);
-      const display =
-        value.valueNumber != null
-          ? String(value.valueNumber)
-          : value.valueBoolean == null
-            ? (value.valueText ?? "")
-            : value.valueBoolean
-              ? "Yes"
-              : "No";
+      const column = columns.get(pair(value.groupKey, value.fieldKey));
+      const display = serializeEvidenceFieldForCsv(value);
       return {
+        fieldKey: value.fieldKey,
         group: groupLabel.get(value.groupKey ?? "") ?? value.groupKey ?? "",
         row: value.rowKey ?? "",
         column: column?.label ?? value.label,
@@ -235,7 +266,7 @@ function projectRepeatResponses(
   const grouped = new Map<string, RepeatRowInput>();
   for (const value of values) {
     if (!value.groupKey || !value.rowKey) continue;
-    const key = `${value.groupKey}:${value.rowKey}`;
+    const key = pair(value.groupKey, value.rowKey);
     const row = grouped.get(key) ?? {
       groupKey: value.groupKey,
       rowKey: value.rowKey,
@@ -253,6 +284,7 @@ function projectRepeatResponses(
   const calculated = evaluateCalculations({
     calculations: parseCalculations(snapshot?.catalog.calculations ?? []),
     rows: [...grouped.values()],
+    scalars: new Map(values.filter((value) => !value.groupKey).map((value) => [value.fieldKey, value.valueNumber])),
   }).map((result) => ({
     group: "Calculated",
     row: "",
@@ -293,7 +325,7 @@ function inspectionExport(
           valueNumber: value.valueNumber,
           valueBoolean: value.valueBoolean,
           valueSelections: value.valueSelections,
-          unitLabel: field.unitLabel,
+          unitLabel: null,
         })
       : "";
     const weight = "scoreWeight" in field && typeof field.scoreWeight === "number" ? field.scoreWeight : null;
@@ -301,6 +333,8 @@ function inspectionExport(
     const missedCredit = score.exceptions.some((row) => row.fieldKey === field.fieldKey);
     return {
       field: field.label,
+      fieldKey: field.fieldKey,
+      unit: field.unitLabel ?? "",
       response,
       notApplicable: excluded,
       outOfStandard: value?.outOfStandard === true,
@@ -354,6 +388,7 @@ export async function loadDepartmentReportRecords(
   input: {
     facilityId: string;
     departmentId: string;
+    viewerRole?: AppRole;
     fromDateKey: string;
     toDateKey: string;
     now: Date;

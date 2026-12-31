@@ -6,12 +6,12 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/Button";
 import { GlobalUserNavLinks } from "@/components/global-user-menu";
 import { CUSTOMER_SUPPORT_HREF } from "@/lib/customer-support";
+import { MyDevices } from "@/components/my-devices";
 import { AppIcons } from "@/lib/design-system";
 import { FOCUS_RING_CLASS } from "@/lib/design-system/focus";
 import { completeBrowserSignOut } from "@/lib/notifications/browser-push-client";
 import { clearAllOfflineData, clearForSignOut, loadAllCommands } from "@/lib/offline/local-store";
 import type { SpaceScope } from "@/lib/offline/space/contract";
-import type { PendingPinWork as PendingWork } from "@/lib/offline/space/pin-handoff";
 
 type AccountMenuProps = {
   showUnbind: boolean;
@@ -20,14 +20,15 @@ type AccountMenuProps = {
   /** User-authenticated sessions only. PIN must not see My Access. */
   showMyAccess?: boolean;
   /** Compact header: avatar only. Rail: include the name. */
+  deviceActor?: string;
   compactTrigger?: boolean;
   /** Rail account sits at the bottom — open upward. */
   menuAlign?: "down" | "up";
 };
 
-async function postLogoutAndRedirect(form: HTMLFormElement, pending?: PendingWork) {
+async function postLogoutAndRedirect(form: HTMLFormElement) {
   const action = form.getAttribute("action") || "/api/auth/logout";
-  await completeBrowserSignOut(action, "/login", pending);
+  await completeBrowserSignOut(action, "/login");
 }
 
 function lockSpaceContext() {
@@ -35,11 +36,11 @@ function lockSpaceContext() {
   localStorage.setItem("vssyl-space-generation",crypto.randomUUID());
   window.dispatchEvent(new CustomEvent("space-offline-locked",{detail:"Signed out. Pending intent remains encrypted."}));
 }
-async function prepareStandardSignOut(form: HTMLFormElement, pending?: PendingWork) {
+async function prepareStandardSignOut(form: HTMLFormElement) {
   // Once the worker chooses to leave, seal keys before any asynchronous cleanup.
   lockSpaceContext();
   await clearForSignOut().catch(()=>{});
-  await postLogoutAndRedirect(form, pending);
+  await postLogoutAndRedirect(form);
 }
 async function prepareFullSignOut(event: FormEvent<HTMLFormElement>) {
   event.preventDefault();
@@ -67,7 +68,7 @@ type Preparation = {
 
 type Warning = "sync" | "recover" | "other" | "busy" | "unknown";
 
-type WorkNotice = { mode: Warning; pending: PendingWork };
+type WorkNotice = { mode: Warning };
 
 function currentIdentity() {
   return document.querySelector<HTMLElement>("[data-space-identity]")?.dataset.spaceIdentity;
@@ -77,7 +78,7 @@ function currentIdentity() {
 // to administrator unbinding. No command is decrypted or submitted here.
 async function inspectPinWork(identity: string): Promise<WorkNotice | null> {
   const [kind, id, scope, facilityId] = identity.split(":");
-  if (kind !== "employee" || !id || scope !== "facility" || !facilityId) return { mode: "unknown", pending: [] };
+  if (kind !== "employee" || !id || scope !== "facility" || !facilityId) return { mode: "unknown" };
   const asset = "/space-offline-store.js";
   const store = await import(/* webpackIgnore: true */ asset);
   const rows: Preparation[] = await store.envelopes();
@@ -86,20 +87,18 @@ async function inspectPinWork(identity: string): Promise<WorkNotice | null> {
     .filter(row => row.meta.actorRef === `employee:${id}` && row.meta.scope.facilityId === facilityId)
     .map(row => ({ id: row.id, meta: row.meta, commands: row.commands.filter(c => !["committed", "reused"].includes(c.status)) }))
     .filter(row => row.commands.length);
-  // Only IDs are sent if the worker confirms. The server also enforces the bound unit.
-  const pending = own.map(row => ({ issuanceId: row.id, commandIds: row.commands.map(c => c.id) }));
-  if (panel?.getAttribute("aria-busy") === "true") return { mode: "busy", pending };
+  if (panel?.getAttribute("aria-busy") === "true") return { mode: "busy" };
   if (!own.length) return null;
-  if (!navigator.onLine || !panel?.dataset.spaceOffline) return { mode: "other", pending };
+  if (!navigator.onLine || !panel?.dataset.spaceOffline) return { mode: "other" };
   const room: { actorRef: string; scope: SpaceScope } = JSON.parse(panel.dataset.spaceOffline);
   const here = own.filter(({ meta }) => meta.actorRef === room.actorRef &&
     meta.scope.unitId === room.scope.unitId && meta.scope.spaceId === room.scope.spaceId &&
     meta.scope.departmentId === room.scope.departmentId && meta.scope.facilityId === room.scope.facilityId);
-  if (!here.length) return { mode: "other", pending };
+  if (!here.length) return { mode: "other" };
   const active = here.find(row => row.id === store.activeId());
   if (active?.commands.some(c => ["pending", "unknown", "failed"].includes(c.status)) &&
-      reviewControl("sync")) return { mode: "sync", pending };
-  return { mode: reviewControl("recover") ? "recover" : "other", pending };
+      reviewControl("sync")) return { mode: "sync" };
+  return { mode: reviewControl("recover") ? "recover" : "other" };
 }
 
 function reviewControl(mode: Warning) {
@@ -128,6 +127,7 @@ export function AccountMenu({
   showUnbind,
   menuLabel = "Menu",
   showMyAccess = false,
+  deviceActor,
   compactTrigger = false,
   menuAlign = "down",
 }: AccountMenuProps) {
@@ -152,7 +152,7 @@ export function AccountMenu({
     // A blocked IndexedDB open must never trap the employee on a shared device.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const fallback: WorkNotice = { mode: "unknown", pending: [] };
+      const fallback: WorkNotice = { mode: "unknown" };
       const notice = await Promise.race([
         inspectPinWork(identity).catch(() => fallback),
         new Promise<WorkNotice>(resolve => { timer = setTimeout(() => resolve(fallback), 1500); }),
@@ -181,7 +181,7 @@ export function AccountMenu({
     }
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || dialog.current?.open) return;
+      if (event.key !== "Escape" || rootRef.current?.querySelector("dialog[open]")) return;
       setOpen(false);
     }
 
@@ -196,6 +196,7 @@ export function AccountMenu({
   return (
     <details
       ref={rootRef}
+      data-device-actor={deviceActor}
       open={open}
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
@@ -227,6 +228,7 @@ export function AccountMenu({
       >
         <p className="px-3 pb-1 pt-2 text-sm font-semibold text-zinc-900">{menuLabel}</p>
         {showMyAccess ? <GlobalUserNavLinks onNavigate={() => setOpen(false)} /> : null}
+        {open ? <MyDevices key={deviceActor} actor={deviceActor} /> : null}
         <Link
           href={CUSTOMER_SUPPORT_HREF}
           className={MENU_ITEM_CLASS}
@@ -281,7 +283,7 @@ export function AccountMenu({
               </Button>
               <Button variant="ghost" data-testid="pin-sign-out-anyway" onClick={() => {
                 dialog.current?.close();
-                if (currentIdentity() === warning.identity) void prepareStandardSignOut(warning.form, warning.pending);
+                if (currentIdentity() === warning.identity) void prepareStandardSignOut(warning.form);
               }}>
                 Sign out anyway
               </Button>

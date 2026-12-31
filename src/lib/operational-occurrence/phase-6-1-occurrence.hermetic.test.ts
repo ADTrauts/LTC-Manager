@@ -141,7 +141,6 @@ function slot(partial: Partial<AuditRecordSlot> & Pick<AuditRecordSlot, "service
     recordForm: "Reading",
     requirementSegmentId: "seg",
     attachmentStableKey: "att",
-    locationFunctionKey: null,
     spaceId: null,
     assetId: null,
     unitId: null,
@@ -170,7 +169,8 @@ function occurrence(state: ReviewEvidenceState, inspection?: ReviewEvidenceOccur
     attachmentStableKey: "att",
     catalogStableKey: "cooler",
     catalogVersion: 1,
-    slotLabel: "Cooler Temperature Log",
+    catalogLabel: "Cooler Temperature Log",
+    slotLabel: "Morning",
     cycleStableKey: null,
     windowStartLocal: "06:00",
     windowEndLocal: "11:00",
@@ -252,7 +252,11 @@ test("Review and the compliance packet share one cooler summary", async () => {
   });
   const line = presented.summaryItems.find((item) => item.id === "template-cooler")?.label;
   assert.equal(line, report.templateLines[0]?.line);
-  assert.equal(line, formatOccurrenceSummaryLine("Cooler Temperature Log", summarizeOperationalOccurrences(slots.map((row) => row.slotState))));
+  const states = slots.map(({ slotState }) => {
+    assert.ok(slotState !== "UNAVAILABLE");
+    return slotState;
+  });
+  assert.equal(line, formatOccurrenceSummaryLine("Cooler Temperature Log", summarizeOperationalOccurrences(states)));
 
   const pdf = (await renderCompliancePdf(report)).toString("latin1");
   const decoded = [...pdf.matchAll(/<([0-9A-Fa-f]+)>/g)].map((match) => Buffer.from(match[1] ?? "", "hex").toString("latin1")).join("");
@@ -264,7 +268,8 @@ test("Review and the compliance packet share one cooler summary", async () => {
   assert.match(decoded, /Cooler offline/);
 
   const book = new ExcelJS.Workbook();
-  await book.xlsx.load(await renderComplianceWorkbook(report));
+  const workbook = await renderComplianceWorkbook(report);
+  await book.xlsx.load(Uint8Array.from(workbook).buffer);
   const summary = book.getWorksheet("Summary");
   const metric = (name: string) => {
     const found = summary?.getColumn(1).values.findIndex((value) => value === name) ?? 0;

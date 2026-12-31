@@ -55,6 +55,14 @@ export function formatLocalClockLabel(hhmm: string): string {
   return `${hour}:${minute} ${suffix}`;
 }
 
+/** Instants use facility time. Service days and window labels are already local. */
+export function recordTimestampFormat(timeZone: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone, month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+  });
+}
+
 function dateText(value: EvidenceFieldDisplayInput): string | null {
   const text = value.valueText?.trim() ?? "";
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;

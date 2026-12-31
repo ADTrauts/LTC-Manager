@@ -233,6 +233,9 @@ async function processEvidenceCommand(
   const { command } = input;
   const departmentKey = await departmentKeyForCommand(client, command.departmentId);
   const payload = command.evidence;
+  if (payload && "repeatRows" in payload && (!Array.isArray(payload.repeatRows) || payload.repeatRows.length)) {
+    return reject(command.clientCommandId, "REPEATED_READINGS_REQUIRE_ONLINE");
+  }
   if (!payload?.requirementKey) {
     return reject(command.clientCommandId, "EVIDENCE_PAYLOAD_INVALID");
   }

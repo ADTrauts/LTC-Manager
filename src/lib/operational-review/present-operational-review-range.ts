@@ -22,6 +22,8 @@ import {
   incompletePreventiveChecks,
   preventiveMaintenanceSummary,
   presentOperationalReviewDay,
+  reviewCatalogLabel,
+  reviewRequirementLabel,
   workOrderActivityLabel,
   type LocationFilterOption,
   type OperationalReviewDayPresentation,
@@ -29,6 +31,7 @@ import {
   type PresentedWorkOrders,
   type ReviewSummaryItem,
 } from "./present-operational-review-day";
+import { roomChoiceLabels } from "./room-choice-labels";
 import type { OperationalReviewDayViewModel, OperationalReviewRangeViewModel } from "./types";
 
 export type PresentedRangeDayRow = {
@@ -149,17 +152,18 @@ function filterDayToSpace(
   };
 }
 
-function reviewDayHref(date: string, spaceId: string | null, definition: string | null): string {
+function reviewDayHref(date: string, spaceId: string | null, definition: string | null, assetId?: string | null): string {
   const params = new URLSearchParams();
   params.set("date", date);
   if (spaceId) params.set("spaceId", spaceId);
   if (definition) params.set("definition", definition);
+  if (assetId) params.set("assetId", assetId);
   return `/reports?${params.toString()}`;
 }
 
 export function presentOperationalReviewRange(
   model: OperationalReviewRangeViewModel,
-  options?: { spaceId?: string | null; definition?: string | null },
+  options?: { spaceId?: string | null; definition?: string | null; assetId?: string | null },
 ): OperationalReviewRangePresentation {
   const spaceId = options?.spaceId?.trim() || null;
   const definition = options?.definition?.trim() || null;
@@ -179,7 +183,7 @@ export function presentOperationalReviewRange(
   const dayRows: PresentedRangeDayRow[] = presentedDays.map((day) => ({
     serviceDate: day.serviceDate,
     serviceDateLabel: day.serviceDateLabel,
-    href: reviewDayHref(day.serviceDate, spaceId, definition),
+    href: reviewDayHref(day.serviceDate, spaceId, definition, options?.assetId),
     quiet: day.quiet,
     empty: day.empty,
     exceptionLabels: day.summaryItems.filter((item) => item.id !== "work-orders").map((item) => item.label),
@@ -199,13 +203,14 @@ export function presentOperationalReviewRange(
         row.windowStartLocal ?? "",
         row.windowEndLocal ?? "",
       ].join("\u0000");
+      const requirement = reviewRequirementLabel(row);
+      const location = row.equipmentLabel ?? day.locations.find((loc) => loc.spaceId === row.spaceId)?.displayLabel;
       const current = missedByRequirement.get(key) ?? {
-        label: `${row.slotLabel || row.catalogStableKey}${row.spaceId ? "" : ""}`,
+        label: requirement,
         days: new Set<string>(),
         spaceId: row.spaceId,
       };
-      const location = day.locations.find((loc) => loc.spaceId === row.spaceId)?.displayLabel;
-      current.label = location ? `${row.slotLabel || row.catalogStableKey} — ${location}` : row.slotLabel || row.catalogStableKey;
+      current.label = location ? `${requirement} — ${location}` : requirement;
       current.days.add(day.serviceDate);
       missedByRequirement.set(key, current);
     }
@@ -217,7 +222,7 @@ export function presentOperationalReviewRange(
       id,
       label: `${row.label} missed on ${row.days.size} service days`,
       missedDays: row.days.size,
-      href: reviewDayHref([...row.days].sort()[0] ?? model.startServiceDate, spaceId, definition),
+      href: reviewDayHref([...row.days].sort()[0] ?? model.startServiceDate, spaceId, definition, options?.assetId),
     }));
 
   const summaryItems: ReviewSummaryItem[] = [];
@@ -273,7 +278,8 @@ export function presentOperationalReviewRange(
   const byTemplate = new Map<
     string,
     {
-      label: string;
+      catalogLabel: string | null;
+      formLabel: string | null;
       states: Array<NonNullable<ReturnType<typeof occurrenceFromReviewEvidenceState>>>;
       scoreSum: number;
       scored: number;
@@ -284,13 +290,19 @@ export function presentOperationalReviewRange(
     for (const row of day.evidence.occurrences) {
       const state = occurrenceFromReviewEvidenceState(row.state);
       if (!state) continue;
+      const formLabel = row.formLabel?.trim() || null;
       const current = byTemplate.get(row.catalogStableKey) ?? {
-        label: row.slotLabel || row.catalogStableKey,
+        catalogLabel: null,
+        formLabel,
         states: [],
         scoreSum: 0,
         scored: 0,
         failed: 0,
       };
+      // Match the Scheduled form filter across targets. An assignment alias is
+      // only a safe fallback if it describes every check in this group.
+      current.catalogLabel = row.catalogLabel?.trim() || current.catalogLabel;
+      if (current.formLabel !== formLabel) current.formLabel = null;
       current.states.push(state);
       if (occurrenceContributesInspectionScore(state) && row.inspection?.percentage != null) {
         current.scoreSum += row.inspection.percentage;
@@ -300,16 +312,25 @@ export function presentOperationalReviewRange(
       byTemplate.set(row.catalogStableKey, current);
     }
   }
-  for (const [key, row] of [...byTemplate.entries()].sort((a, b) => a[1].label.localeCompare(b[1].label))) {
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  const templates = [...byTemplate].flatMap(([key, row]) => {
     const summary = summarizeOperationalOccurrences(row.states);
-    if (summary.expected === 0) continue;
+    if (summary.expected === 0) return [];
+    const name = row.catalogLabel || row.formLabel || reviewCatalogLabel(key) || "Unnamed form";
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+    return [{ key, row, name, summary }];
+  });
+  for (const { key, row, name, summary } of templates.sort((a, b) => a.name.localeCompare(b.name))) {
+    const label = duplicates.has(name) ? `${name} · ${key}` : name;
     const average = row.scored === 0 ? "" : ` · average ${Math.round((row.scoreSum / row.scored) * 10) / 10}%`;
     const failed = row.failed > 0 ? ` · failed ${row.failed}` : "";
     summaryItems.push({
       id: `template-${key}`,
-      name: row.label,
+      name: label,
       count: summary.completed,
-      label: formatOccurrenceSummaryLine(row.label, summary, `${average}${failed}`),
+      label: formatOccurrenceSummaryLine(label, summary, `${average}${failed}`),
     });
   }
   if (totals.evidenceMissed > 0) {
@@ -458,14 +479,7 @@ export function presentOperationalReviewRange(
     });
   }
 
-  const locationOptions = new Map<string, string>();
-  for (const day of model.days) {
-    for (const location of day.locations) {
-      if (!locationOptions.has(location.spaceId)) {
-        locationOptions.set(location.spaceId, location.displayLabel);
-      }
-    }
-  }
+  const locationOptions = roomChoiceLabels(model.days.flatMap((day) => day.locations));
 
   const partialEvidence = scopedDays.some(
     (day) =>

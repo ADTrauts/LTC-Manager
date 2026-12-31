@@ -5,6 +5,7 @@ import type { AuditRecordSlot } from "@/lib/audit/audit-records";
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import type { AppRole } from "@/lib/access";
 
 import {
   getFacilityServiceDate,
@@ -31,6 +32,7 @@ export async function loadOperationalReviewRange(input: {
   now?: Date;
   omitFacilityWideFacts?: boolean;
   includeRecordAudit?: boolean;
+  viewerRole?: AppRole;
 }): Promise<
   | { ok: true; model: OperationalReviewRangeViewModel; auditSlots?: AuditRecordSlot[] | null }
   | { ok: false; validation: Extract<ReviewRangeValidation, { ok: false }>; todayKey: string }
@@ -81,11 +83,13 @@ export async function loadOperationalReviewRange(input: {
       now,
       omitFacilityWideFacts: input.omitFacilityWideFacts,
       recordsProvided: Boolean(auditDepartment),
+      viewerRole: input.viewerRole,
     }),
     auditDepartment
       ? loadDepartmentReportRecords(input.client, {
           facilityId: input.facilityId,
           departmentId: auditDepartment,
+          viewerRole: input.viewerRole,
           fromDateKey: validation.start,
           toDateKey: validation.end,
           now,

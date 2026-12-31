@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 
+import { followUpReading } from "./compose-compliance-report";
 import type { ComplianceReport } from "./types";
 
 export async function renderComplianceWorkbook(report: ComplianceReport): Promise<Buffer> {
@@ -21,7 +22,7 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
     ["Expected", report.summary.expected],
     ["Completed", report.summary.completed],
     ["Missed", report.summary.missed],
-    ["Not yet due", report.summary.notYetDue],
+    ["Due now", report.summary.due],
     ["Needs setup", report.summary.needsSetup],
     ["Exceptions", report.summary.exceptions],
     ["Average inspection score", report.summary.averageInspectionScore == null ? null : report.summary.averageInspectionScore / 100],
@@ -31,6 +32,8 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
     ["Waived", report.summary.waived],
     ["Needs review", report.summary.needsReview],
     ["Upcoming", report.summary.upcoming],
+    ["With corrective action", report.summary.corrective],
+    ["Unavailable rows", report.summary.unavailable],
   ]);
   summary.getCell("B18").numFmt = "0.0%";
   summary.getColumn(1).width = 28;
@@ -58,6 +61,9 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
     { header: "Inspection Outcome", key: "outcome", width: 22 },
     { header: "Critical Failures", key: "critical", width: 18 },
     { header: "Issue", key: "issue", width: 24 },
+    { header: "Record ID", key: "recordId", width: 24 },
+    { header: "Waiver reason", key: "waiver", width: 36 },
+    { header: "Unit", key: "unit", width: 12 },
   ];
   for (const row of report.records) {
     const slot = row.slot;
@@ -77,18 +83,21 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
       value: numeric ?? slot.record?.valueText ?? "",
       oos: slot.record ? slot.record.outOfStandard : "",
       ca: slot.record?.correctiveActionText ?? "",
-      follow: slot.followUps.map((item) => item.valueNumber ?? "Recorded").join(", "),
+      follow: slot.followUps.map(followUpReading).join(", "),
       corrected: row.corrected,
       score: slot.inspection?.percentage == null ? null : slot.inspection.percentage / 100,
       outcome: slot.inspection?.outcome ?? "",
       critical: slot.inspection?.criticalFailureCount ?? "",
       issue: row.issueLabel ?? "",
+      recordId: row.recordId ?? "",
+      waiver: slot.waiver?.reason ?? "",
+      unit: slot.record?.unit ?? "",
     });
   }
   records.getColumn("score").numFmt = "0.0%";
   records.getColumn("at").numFmt = "yyyy-mm-dd hh:mm";
   records.views = [{ state: "frozen", ySplit: 1 }];
-  records.autoFilter = { from: "A1", to: "T1" };
+  records.autoFilter = { from: "A1", to: "W1" };
 
   if (report.responses.length > 0) {
     const responses = book.addWorksheet("Responses");
@@ -107,18 +116,20 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
       { header: "Critical", key: "critical", width: 12 },
       { header: "Group", key: "group", width: 24 },
       { header: "Row", key: "row", width: 16 },
+      { header: "Template version", key: "templateVersion", width: 18 },
+      { header: "Field key", key: "fieldKey", width: 24 },
     ];
     for (const row of report.responses) {
       const added = responses.addRow({ ...row, na: row.notApplicable, oos: row.outOfStandard });
       if (row.scoreWeight != null) added.getCell("weight").value = row.scoreWeight;
       if (row.earned != null) added.getCell("earned").value = row.earned;
       const numeric = Number(row.response);
-      if (row.response !== "" && Number.isFinite(numeric) && row.section === "" && !row.response.includes("°")) {
+      if (Number.isFinite(numeric) && String(numeric) === row.response && row.unit) {
         added.getCell("response").value = numeric;
       }
     }
     responses.views = [{ state: "frozen", ySplit: 1 }];
-    responses.autoFilter = { from: "A1", to: "N1" };
+    responses.autoFilter = { from: "A1", to: "P1" };
   }
 
   if (report.exceptions.length > 0) {
@@ -131,6 +142,9 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
       { header: "Corrective Action", key: "ca", width: 36 },
       { header: "Follow-Up", key: "follow", width: 18 },
       { header: "Corrected", key: "corrected", width: 14 },
+      { header: "Record ID", key: "recordId", width: 24 },
+      { header: "Occurrence state", key: "status", width: 28 },
+      { header: "Unit", key: "unit", width: 12 },
     ];
     for (const row of report.exceptions) {
       exceptions.addRow({
@@ -139,8 +153,11 @@ export async function renderComplianceWorkbook(report: ComplianceReport): Promis
         template: row.slot.definitionLabel,
         value: row.slot.record?.valueNumber ?? row.slot.record?.valueText ?? "",
         ca: row.slot.record?.correctiveActionText ?? "",
-        follow: row.slot.followUps.map((item) => item.valueNumber ?? "Recorded").join(", "),
+        follow: row.slot.followUps.map(followUpReading).join(", "),
         corrected: row.corrected,
+        recordId: row.recordId,
+        status: row.statusLabel,
+        unit: row.slot.record?.unit ?? "",
       });
     }
     exceptions.views = [{ state: "frozen", ySplit: 1 }];

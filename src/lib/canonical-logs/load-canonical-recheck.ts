@@ -3,11 +3,14 @@
  * Reuses the originating LogAttachment. Standards come from that record's snapshot.
  */
 
+import { parseInspectionSections } from "./inspection-score";
+import { parseCalculations, parseRepeatingGroups } from "./template-structure";
+import { attachmentWhereOn } from "./effective-from";
 import type { OperationalEvidenceFieldType, PrismaClient } from "@prisma/client";
 
 import { parseCatalogEvidenceRules, type CatalogEvidenceRule } from "./evidence-rules";
 import { formatEvidenceFieldDisplay } from "./evidence-field-display";
-import { parseLogSubmissionSnapshot } from "./snapshot";
+import { readDisplaySnapshot } from "./snapshot";
 import { resolveAttachmentTargetLabel } from "./target-labels";
 
 export type CanonicalRecheckForm = {
@@ -39,12 +42,19 @@ export type CanonicalRecheckForm = {
     correctiveActionRequired: boolean;
   }>;
   rules: CatalogEvidenceRule[];
+  purposeType: string;
+  sections: ReturnType<typeof parseInspectionSections>;
+  passingScore: number | null;
+  criticalFailureForcesFailure: boolean;
+  repeatingGroups: ReturnType<typeof parseRepeatingGroups>;
+  calculations: ReturnType<typeof parseCalculations>;
 };
 
 export async function loadCanonicalRecheckForm(input: {
   client: PrismaClient;
   facilityId: string;
   recordId: string;
+  serviceDate: Date;
 }): Promise<CanonicalRecheckForm | null> {
   const origin = await input.client.operationalEvidenceRecord.findFirst({
     where: { id: input.recordId, facilityId: input.facilityId },
@@ -58,8 +68,8 @@ export async function loadCanonicalRecheckForm(input: {
       templateSnapshotJson: true,
       values: {
         orderBy: { fieldKey: "asc" },
-        take: 1,
         select: {
+          fieldKey: true, groupKey: true, rowKey: true, rowSequence: true, outOfStandard: true, label: true,
           fieldType: true,
           valueText: true,
           valueNumber: true,
@@ -75,13 +85,15 @@ export async function loadCanonicalRecheckForm(input: {
     where: {
       id: origin.logAttachmentId,
       facilityId: input.facilityId,
-      status: "ACTIVE",
+      departmentId: origin.departmentId,
+      catalogDefinition: { status: "PUBLISHED" },
+      ...attachmentWhereOn(input.serviceDate),
     },
     select: { id: true, departmentId: true },
   });
   if (!attachment || attachment.departmentId !== origin.departmentId) return null;
 
-  const snapshot = parseLogSubmissionSnapshot(origin.templateSnapshotJson);
+  const snapshot = readDisplaySnapshot(origin.templateSnapshotJson);
   if (!snapshot) return null;
 
   const target =
@@ -99,7 +111,15 @@ export async function loadCanonicalRecheckForm(input: {
           : null,
     }))?.title ?? "Target";
 
-  const primary = snapshot.catalog.fields[0];
+  // Use the flagged value's own column and the submitted version, not the first field alphabetically.
+  const originalValue = origin.values.slice().sort((a, b) =>
+    Number(b.outOfStandard) - Number(a.outOfStandard) ||
+    Number(b.valueNumber != null) - Number(a.valueNumber != null) ||
+    (a.rowSequence ?? 0) - (b.rowSequence ?? 0))[0];
+  const group = snapshot.catalog.repeatingGroups?.find((g) => g.groupKey === originalValue?.groupKey);
+  const primary = originalValue?.groupKey
+    ? group?.columns.find((column) => column.columnKey === originalValue.fieldKey)
+    : snapshot.catalog.fields.find((field) => field.fieldKey === originalValue?.fieldKey);
   const expectedRangeLabel =
     primary && (primary.minNumber != null || primary.maxNumber != null)
       ? primary.minNumber != null && primary.maxNumber != null
@@ -108,7 +128,6 @@ export async function loadCanonicalRecheckForm(input: {
           ? `≥ ${primary.minNumber}${primary.unitLabel ?? ""}`
           : `≤ ${primary.maxNumber}${primary.unitLabel ?? ""}`
       : null;
-  const originalValue = origin.values[0];
 
   return {
     recordId: origin.id,
@@ -119,12 +138,21 @@ export async function loadCanonicalRecheckForm(input: {
     catalogDefinitionName: snapshot.catalog.name,
     catalogVersion: snapshot.catalog.version,
     targetLabel: target,
-    originalValueLabel: originalValue ? formatEvidenceFieldDisplay(originalValue) : "Recorded",
+    originalValueLabel: originalValue ? [
+      group ? `${group.label} · row ${originalValue.rowSequence}` : null, primary?.label ?? originalValue.label,
+      formatEvidenceFieldDisplay({ ...originalValue, unitLabel: primary?.unitLabel }),
+    ].filter(Boolean).join(" · ") : "Recorded",
     originalAtLabel: origin.occurredAt.toLocaleString(),
     expectedRangeLabel,
     catalogInstructions: snapshot.catalog.instructions,
     localInstructions: snapshot.attachment.localInstructions,
     fields: snapshot.catalog.fields.map((field) => ({ ...field })),
     rules: parseCatalogEvidenceRules(snapshot.catalog.rules),
+    purposeType: snapshot.catalog.purposeType,
+    sections: parseInspectionSections(snapshot.catalog.sections ?? []),
+    passingScore: snapshot.catalog.passingScore ?? null,
+    criticalFailureForcesFailure: snapshot.catalog.criticalFailureForcesFailure === true,
+    repeatingGroups: parseRepeatingGroups(snapshot.catalog.repeatingGroups),
+    calculations: parseCalculations(snapshot.catalog.calculations),
   };
 }

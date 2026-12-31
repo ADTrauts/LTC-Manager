@@ -1,133 +1,119 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
+import type { DeviceSession } from "@prisma/client";
 
-import { pendingPinWork, pinHandoff } from "@/lib/offline/space/pin-handoff";
-import type { FacilitySession } from "@/lib/auth";
+import { createSessionToken, verifySessionToken, type FacilitySession } from "@/lib/auth";
+import { needsPinReview } from "@/lib/offline/space/pin-handoff";
+import { deviceRevoked, observeDevice, ownDevices, revokeOtherDevices } from "./device-sessions";
 import { endSignedOutPinCredential, type PrismaLike, validateSessionAuthority } from "./session-version";
 
-const staff: FacilitySession = {
-  authKind: "employee", authMethod: "QUICK_PIN", scopeKind: "facility",
-  uid: "employee-a", facilityId: "site-a", role: "STAFF",
-  name: "Staff", email: "", sessionVersion: 0,
-};
+const now = Math.floor(Date.now()/1000);
+function login(uid = "e1"): FacilitySession {
+  return {
+    uid, name: "Staff", email: "", facilityId: "facility", role: "STAFF",
+    authKind: "employee", authMethod: "QUICK_PIN", scopeKind: "facility",
+    deviceSessionId: randomUUID(), sessionVersion: 0, iat: now, exp: now + 3600, activeUnitId: "u1",
+  };
+}
 
 function fixture() {
-  const row = {
-    id: staff.uid, facilityId: staff.facilityId, status: "ACTIVE", roleType: staff.role,
-    primaryDepartmentId: null, employeeDepartments: [], sessionVersion: 0,
-  };
-  const client = {
-    employee: {
-      updateMany: async ({ where, data }: {
-        where: { id: string; facilityId: string; sessionVersion: number };
-        data: { sessionVersion: { increment: number } };
-      }) => {
-        if (where.id !== row.id || where.facilityId !== row.facilityId ||
-            where.sessionVersion !== row.sessionVersion) return { count: 0 };
-        row.sessionVersion += data.sessionVersion.increment;
-        return { count: 1 };
+  const rows: DeviceSession[] = [];
+  const employee = { id: "e1", status: "ACTIVE", sessionVersion: 0, facilityId: "facility",
+    roleType: "STAFF", primaryDepartmentId: null, employeeDepartments: [] };
+  function select({ where }: { where: Record<string, unknown> }) {
+    return rows.filter(row => Object.entries(where).every(([k, v]) => {
+      const field = row[k as keyof DeviceSession];
+      if (v && typeof v === "object" && "not" in v) return field !== v.not;
+      if (v && typeof v === "object" && "gt" in v) return Number(field) > Number(v.gt);
+      return field === v;
+    }));
+  }
+  const db = {
+    employee: { findUnique: async () => employee },
+    unit: { findMany: async () => [{ id: "u1", name: "Kitchen" }] },
+    deviceSession: {
+      findUnique: (input: Parameters<typeof select>[0]) => select(input)[0] ?? null,
+      findUniqueOrThrow: (input: Parameters<typeof select>[0]) => select(input)[0],
+      findFirst: (input: Parameters<typeof select>[0]) => select(input)[0] ?? null,
+      findMany: select,
+      createMany: ({ data }: { data: Partial<DeviceSession>[] }) => {
+        for (const row of data) {
+          if (!rows.some(r => r.sessionKey === row.sessionKey)) rows.push({
+            id: randomUUID(), lastActiveAt: new Date(), acknowledgedAt: null, revokedAt: null, ...row,
+          } as DeviceSession);
+        }
       },
-      findFirst: async ({ where }: { where: { id: string; facilityId: string } }) =>
-        where.id === row.id && where.facilityId === row.facilityId ? row : null,
-      findUnique: async () => row,
+      updateMany: (input: Parameters<typeof select>[0] & { data: Partial<DeviceSession> }) => {
+        const matched = select(input);
+        for (const row of matched) Object.assign(row, input.data);
+        return { count: matched.length };
+      },
     },
   } as unknown as PrismaLike;
-  return { row, client };
+  return { db, employee, rows };
 }
 
-test("PIN sign-out invalidates the old shift and a retry leaves the next sign-in valid", async () => {
-  const { row, client } = fixture();
-  assert.equal((await validateSessionAuthority(staff, client)).valid, true);
-  assert.equal(await endSignedOutPinCredential(client, staff), "revoked");
-  assert.equal(row.sessionVersion, 1);
-  assert.equal((await validateSessionAuthority(staff, client)).valid, false);
-  const next = { ...staff, sessionVersion: 1 };
-  assert.equal(await endSignedOutPinCredential(client, staff), "revoked");
-  assert.equal((await validateSessionAuthority(next, client)).valid, true);
-  assert.equal(await endSignedOutPinCredential(client, next), "revoked");
-  assert.equal(row.sessionVersion, 2);
+test("two real PIN logins in the same second are distinct, including after token verification", async () => {
+  process.env.AUTH_SECRET ??= randomUUID();
+  const input = { ...login(), sessionVersion: 0, deviceSessionId: undefined, authKind: "employee" as const };
+  const first = await verifySessionToken(await createSessionToken(input));
+  const next = await verifySessionToken(await createSessionToken(input));
+  assert.ok(first.deviceSessionId);
+  assert.notEqual(first.deviceSessionId, next.deviceSessionId);
+  assert.equal(first.jti, undefined);
 });
 
-test("only a matching employee, facility and PIN version can end a PIN session", async () => {
-  const { row, client } = fixture();
-  const cases: Partial<FacilitySession>[] = [
-    { uid: "employee-b" }, { facilityId: "site-b" }, { uid: "" }, { facilityId: "" },
-    { authMethod: "PASSWORD" }, { authKind: "user" }, { authKind: "harbor_staff" },
-    { sessionVersion: undefined }, { sessionVersion: -1 }, { sessionVersion: 0.5 },
-    { sessionVersion: 1 },
-  ];
-  for (const fields of cases) {
-    assert.equal(await endSignedOutPinCredential(client, { ...staff, ...fields }), "skipped");
-    assert.equal(row.sessionVersion, 0);
-  }
+test("ordinary PIN sign-out affects one login and cannot revive through retries or observation", async () => {
+  const { db, employee } = fixture();
+  const a = login(), b = login();
+  for (const s of [a,b]) await observeDevice(db,s,"iPad");
+  assert.equal(await endSignedOutPinCredential(db,a), "revoked");
+  assert.equal(await endSignedOutPinCredential(db,a), "revoked");
+  assert.equal(await observeDevice(db,a,"iPad"), null);
+  assert.equal((await validateSessionAuthority(a, db)).valid, false);
+  assert.equal((await validateSessionAuthority(b, db)).valid, true);
+  assert.equal(employee.sessionVersion, 0);
+  employee.sessionVersion++;
+  assert.equal((await validateSessionAuthority(b, db)).valid, false);
 });
 
-test("PIN sign-out does not report success after a storage failure", async () => {
-  const { client } = fixture();
-  const unavailable = async () => { throw new Error("unavailable"); };
-  const broken = { employee: { updateMany: unavailable } } as unknown as PrismaLike;
-  await assert.rejects(endSignedOutPinCredential(broken, staff), /unavailable/);
-  const stale = { employee: { updateMany: async () => ({ count: 0 }), findFirst: unavailable } };
-  await assert.rejects(endSignedOutPinCredential(stale as unknown as PrismaLike, staff), /unavailable/);
-  assert.equal((await validateSessionAuthority(staff, client)).valid, true);
+test("remote sign-out rejects self and other identities, scopes pending rows and acknowledges reconnect", async () => {
+  const { db } = fixture();
+  const [a,b,c,d] = [login(),login(),login(),login("e2")];
+  const [current,other,,foreign] = await Promise.all([a,b,c,d].map(s => observeDevice(db,s,"Android")));
+  assert.ok(current && other && foreign);
+  assert.equal(await revokeOtherDevices(db,a,current.id,current.id),false);
+  assert.equal(await revokeOtherDevices(db,a,current.id,foreign.id),false);
+  assert.equal(await revokeOtherDevices(db,a,other.id,current.id),false);
+  assert.equal(await revokeOtherDevices(db,a,current.id,other.id),true);
+  const list = () => ownDevices(db,a,current.id);
+  assert.equal((await list()).length,3);
+  assert.equal((await list()).filter(row => row.revokedAt).length,1);
+  assert.equal((await list())[0].unitName,"Kitchen");
+  assert.equal(await deviceRevoked(db,b),true);
+  assert.equal((await list()).length,2);
+  assert.equal(await revokeOtherDevices(db,a,current.id),true);
+  assert.equal(await deviceRevoked(db,c),true);
+  assert.equal(await deviceRevoked(db,d),false);
+  assert.equal(await deviceRevoked(db,a),false);
+  assert.deepEqual((await list()).map(d => d.id),[current.id]);
 });
 
-const issuanceId = "c123456789012345678901234";
-const firstId = "cc661b5c-668d-429e-b731-ecacb7d1f71f";
-const secondId = "d535ab00-4732-44ae-86d0-981c6be3c53f";
-const queued = [{ issuanceId, commandIds: [firstId] }];
-
-test("PIN leave request accepts bounded identifiers only", () => {
-  assert.deepEqual(pendingPinWork(queued), queued);
-  for (const value of [
-    undefined, [...queued, ...queued], [{ ...queued[0], note: "not an ID" }],
-    [{ issuanceId, commandIds: ["unknown"] }], [{ issuanceId, commandIds: Array(201).fill(firstId) }],
-  ]) assert.deepEqual(pendingPinWork(value), []);
+test("an unidentified PIN session or storage failure cannot signal a completed sign-out", async () => {
+  const { db } = fixture();
+  const a=login();
+  assert.equal(await endSignedOutPinCredential(db,{ ...a, deviceSessionId: undefined }), "skipped");
+  assert.equal(await endSignedOutPinCredential(db,{ ...a, authMethod: "PASSWORD" }), "skipped");
+  await assert.rejects(endSignedOutPinCredential({ deviceSession: {
+    createMany: async () => { throw new Error("unavailable"); },
+  } } as unknown as PrismaLike,a), /unavailable/);
 });
 
-function pendingFixture() {
-  const { row, client } = fixture();
-  const session = { ...staff, activeUnitId: "unit-a" };
-  const issuance = {
-    id: issuanceId, actorEmployeeId: session.uid, actorUserId: null, actorRole: staff.role,
-    sessionVersion: 0, authMethod: staff.authMethod, facilityId: staff.facilityId,
-    deviceFacilityId: staff.facilityId, unitId: "unit-a", deviceBoundUnitId: "unit-a",
-    bundleVersion: "space/1", recoveryKeyEnvelope: { keyId: "keep" },
-  };
-  const tx = Object.assign({}, client, {
-    offlineBundleIssuance: {
-      findMany: async () => [issuance],
-      update: async ({ data }: { data: { recoveryKeyEnvelope: { keyId: string } } }) => {
-        issuance.recoveryKeyEnvelope = data.recoveryKeyEnvelope;
-        return issuance;
-      },
-    },
-  }) as unknown as PrismaLike;
-  return { tx, row, session, issuance };
-}
-
-test("ordinary PIN sign-out can carry forward only the original pending action IDs", async () => {
-  const { tx, row, session, issuance } = pendingFixture();
-  await endSignedOutPinCredential(tx, session, queued);
-  const grant = pinHandoff(issuance.recoveryKeyEnvelope);
-  assert.equal(grant?.version, 1);
-  assert.deepEqual(grant?.commandIds, [firstId]);
-  assert.equal(issuance.recoveryKeyEnvelope.keyId, "keep");
-  const wider = [{ issuanceId, commandIds: [firstId, secondId] }];
-  await endSignedOutPinCredential(tx, session, wider);
-  assert.deepEqual(pinHandoff(issuance.recoveryKeyEnvelope), grant);
-  await endSignedOutPinCredential(tx, { ...session, sessionVersion: row.sessionVersion }, wider);
-  assert.deepEqual(pinHandoff(issuance.recoveryKeyEnvelope), { ...grant, version: 2 });
-  assert.equal(issuance.sessionVersion, 0);
-});
-
-test("a reset, another unit, a different employee or a different role breaks continuity", async () => {
-  for (const change of [{ reset: true }, { deviceBoundUnitId: "unit-b" }, { actorEmployeeId: "employee-b" },
-      { actorRole: "MANAGER" }, { deviceFacilityId: "other" }, { authMethod: "PASSWORD" }]) {
-    const { tx, row, session, issuance } = pendingFixture();
-    if ("reset" in change) row.sessionVersion++;
-    else Object.assign(issuance, change);
-    await endSignedOutPinCredential(tx, { ...session, sessionVersion: row.sessionVersion }, queued);
-    assert.equal(pinHandoff(issuance.recoveryKeyEnvelope), null);
-  }
+test("a different login under the same PIN version must review the original work", () => {
+  const a=login(), b=login();
+  const meta={ pinLogin:a.deviceSessionId! };
+  assert.equal(needsPinReview(meta,a),false);
+  assert.equal(needsPinReview(meta,b),true);
+  assert.equal(needsPinReview({},b),true);
 });

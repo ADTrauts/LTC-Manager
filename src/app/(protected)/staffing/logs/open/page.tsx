@@ -1,3 +1,6 @@
+import { loadDepartmentVisibility } from "@/lib/department-authority/visibility";
+import { resolveEvidenceAuthority } from "@/lib/operational-evidence/evidence-authority";
+import { departmentUsesCanonicalRecords } from "@/lib/canonical-logs/record-engine-store";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
@@ -41,13 +44,15 @@ export default async function OpenCanonicalLogPage({
     attachmentId,
     requirementKey,
   });
-  if (!view) notFound();
+  if (!view || view.attachmentId !== attachmentId) notFound();
+  const visibility = await loadDepartmentVisibility(prisma, session, session.facilityId);
+  if (visibility && !visibility.pageDepartmentIds.has(view.departmentId)) notFound();
 
   if (
     view.productState === "COMPLETED" ||
     view.productState === "COMPLETED_WITH_EXCEPTION"
   ) {
-    if (view.recordId) redirect(`/staffing/logs/records/${view.recordId}`);
+    if (view.viewRecordHref) redirect(view.viewRecordHref);
     redirect("/staffing/logs");
   }
 
@@ -75,10 +80,27 @@ export default async function OpenCanonicalLogPage({
     );
   }
 
+  if (!(await departmentUsesCanonicalRecords({
+    facilityId: session.facilityId, departmentId: view.departmentId, serviceDate: view.operationalDateKey,
+  }))) notFound();
+  const authority = await resolveEvidenceAuthority(session, session.facilityId, view.departmentId);
+  if (!authority.canSubmit) notFound();
+
   const attachment = await prisma.logAttachment.findFirst({
-    where: { id: view.attachmentId, facilityId: session.facilityId },
-    select: { catalogDefinitionId: true, unitId: true, assetId: true },
+    where: { id: view.attachmentId, facilityId: session.facilityId, departmentId: view.departmentId },
+    select: {
+      catalogDefinitionId: true, unitId: true, assetId: true,
+      department: { select: { name: true } },
+      asset: { select: {
+        unit: { select: { name: true, facilityId: true } },
+        space: { select: { name: true, facilityId: true } },
+      } },
+    },
   });
+  const asset = attachment?.asset;
+  const place = asset && asset.unit.facilityId === session.facilityId
+    ? [asset.unit.name, asset.space?.facilityId === session.facilityId ? asset.space.name : null].filter(Boolean).join(" → ")
+    : null;
   const recordKnowledge = attachment
     ? await loadContextualKnowledge({
         facilityId: session.facilityId,
@@ -92,7 +114,7 @@ export default async function OpenCanonicalLogPage({
     : { articles: [], count: 0 };
 
   return (
-    <section className="mx-auto max-w-xl space-y-4 px-3 py-4">
+    <section className="mx-auto w-full max-w-4xl space-y-4 px-3 py-4 sm:px-5">
       <ContextualKnowledgePanel articles={recordKnowledge.articles} />
       <CanonicalLogEntryForm
         facilityId={session.facilityId}
@@ -102,6 +124,9 @@ export default async function OpenCanonicalLogPage({
         displayName={view.displayName}
         catalogDefinitionName={view.catalogDefinitionName}
         targetLabel={view.targetLabel}
+        placeLabel={place}
+        departmentLabel={attachment?.department.name}
+        actorLabel={session.name}
         timingContextLabel={view.timingContextLabel}
         catalogInstructions={view.catalogInstructions}
         localInstructions={view.localInstructions}

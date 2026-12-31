@@ -85,7 +85,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Account missing after acceptance." }, { status: 500 });
     }
 
+    const continuing = !needsPassword && session?.authKind === "user" ? session : null;
+    if (continuing && (continuing.uid !== user.id || continuing.sessionVersion !== user.sessionVersion)) {
+      return NextResponse.json({ error: "Sign in again to access your organization." }, { status: 401 });
+    }
     const landing = await enterGrantedContext(prisma, {
+      deviceSessionId: continuing?.deviceSessionId,
       userId: user.id,
       contextKey: organizationContextKey(result.organizationId),
       sessionVersion: user.sessionVersion,

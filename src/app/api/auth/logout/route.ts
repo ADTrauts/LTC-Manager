@@ -6,9 +6,7 @@ import { getCookieOptions, SESSION_COOKIE, userSessionKey, verifySessionToken } 
 import type { AppJwtPayload } from "@/lib/auth";
 import { logoutClearsSession } from "@/lib/notifications/push-authorization";
 import { revokeAuthenticatedUserPush } from "@/lib/notifications/push-subscription";
-import { DEVICE_FACILITY_COOKIE, DEVICE_UNIT_COOKIE } from "@/lib/device-cookie";
-import { readOfflineBody } from "@/lib/offline/space/body";
-import { pendingPinWork } from "@/lib/offline/space/pin-handoff";
+import { endDeviceSession } from "@/lib/session-revocation/device-sessions";
 import { prisma } from "@/lib/prisma";
 import { endSignedOutPinCredential, endSignedOutUserCredential } from "@/lib/session-revocation";
 
@@ -43,14 +41,7 @@ export async function POST(request: Request) {
   if (presented?.authKind === "employee") {
     try {
       const pin = presented;
-      const bound = pin.facilityId === jar.get(DEVICE_FACILITY_COOKIE)?.value &&
-        !!pin.activeUnitId && pin.activeUnitId === jar.get(DEVICE_UNIT_COOKIE)?.value;
-      const json = (request.headers.get("content-type") ?? "").includes("application/json");
-      // A missing or unreadable queue must never prevent ordinary sign-out.
-      const body = bound && json
-        ? await readOfflineBody(request, 16 * 1024).then(raw => JSON.parse(raw)).catch(() => null) : null;
-      const pending = pendingPinWork(body?.pending);
-      outcome = await prisma.$transaction(tx => endSignedOutPinCredential(tx, pin, pending));
+      outcome = await prisma.$transaction(tx => endSignedOutPinCredential(tx, pin));
     } catch {
       return NextResponse.json(
         { error: "PIN sign-out could not be confirmed. Try again.", outcome: "failed" },
@@ -64,6 +55,7 @@ export async function POST(request: Request) {
         if (push !== "revoked") {
           throw new Error("push_not_revoked");
         }
+        if (await endDeviceSession(tx, userPresented) !== "revoked") throw new Error("device_not_revoked");
         await endSignedOutUserCredential(tx, {
           userId: userPresented.uid,
           jti: userSessionKey(userPresented),

@@ -2,6 +2,7 @@
  * Attachment-backed LogRequirement derivation (Phase 3).
  */
 
+import { displayMeasurementFields } from "@/lib/canonical-logs/snapshot";
 import type {
   LogAttachmentTimingMode,
   OperationalEvidenceRecordStatus,
@@ -182,7 +183,7 @@ export function resolveLogRequirementsForAttachment(input: {
   const { attachment: row, operationalDateKey, now } = input;
   const serviceDate = new Date(`${operationalDateKey}T00:00:00.000Z`);
   const target = targetFromAttachment(row);
-  const fields = row.catalogDefinition.fields;
+  const fields = displayMeasurementFields(row.catalogStableKey, row.localDisplayLabel, row.catalogDefinition.fields);
   const instructions = row.localInstructions?.trim() || row.catalogDefinition.instructions;
 
   const needsSetupBase = {

@@ -14,6 +14,7 @@ import {
   resolveStaffingOperationalDepartment,
 } from "@/lib/department-operations";
 import { departmentUsesCanonicalRecords } from "@/lib/canonical-logs/record-engine-store";
+import { staffLogsLandingHref } from "@/lib/canonical-logs/run-nav";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { prisma } from "@/lib/prisma";
 
@@ -26,7 +27,8 @@ export default async function CanonicalRunLogsPage() {
 
   const cookieStore = await cookies();
   const deptNav = await resolveActiveDepartmentForShell(session, cookieStore);
-  if (!isCanonicalLogsEnabled()) {
+  const logsEnabled = isCanonicalLogsEnabled();
+  if (!logsEnabled) {
     redirect("/staffing/log-book");
   }
 
@@ -60,18 +62,22 @@ export default async function CanonicalRunLogsPage() {
   }
   if (
     !facilityWide &&
-    !(await departmentUsesCanonicalRecords({
+    (!departmentId || !(await departmentUsesCanonicalRecords({
       facilityId: session.facilityId,
       departmentId,
-    }))
+    })))
   ) {
-    redirect("/logs");
-  }
-
-  if (!facilityWide && !departmentId) {
+    // Only unit and PIN sessions still stop at /logs. Forwarded sessions must
+    // terminate here when access or the department engine is unavailable.
+    if (!hasAtLeastRole(session.role, "SUPERVISOR") && !staffLogsLandingHref(session, logsEnabled)) {
+      redirect("/logs");
+    }
+    const message = departmentId
+      ? "Logs are unavailable for this department. Ask your supervisor where to record work."
+      : "No department available for Logs.";
     return (
       <section className="mx-auto max-w-3xl space-y-3">
-        <PageHeader title="Logs" subtitle="No department available for Logs." compact />
+        <PageHeader title="Logs" subtitle={message} compact />
       </section>
     );
   }
@@ -93,7 +99,7 @@ export default async function CanonicalRunLogsPage() {
   const isManager = hasAtLeastRole(session.role, "MANAGER");
 
   return (
-    <section className="mx-auto max-w-3xl space-y-4" data-testid="canonical-run-logs-page">
+    <section className="records-ui mx-auto w-full max-w-6xl space-y-5" data-testid="canonical-run-logs-page">
       <PageHeader
         title="Logs"
         subtitle={`${department?.name ?? (facilityWide ? "All Departments" : "Department")} · ${bundle.operationalDateKey}`}
@@ -101,12 +107,12 @@ export default async function CanonicalRunLogsPage() {
         actions={
           <div className="flex flex-wrap gap-3 text-sm">
             {hasAtLeastRole(session.role, "SUPERVISOR") && session.authMethod !== "QUICK_PIN" ? (
-              <Link href="/staffing/log-book" className="underline-offset-2 hover:underline">
+              <Link href="/staffing/log-book" className="records-secondary">
                 Log Book
               </Link>
             ) : null}
             {hasAtLeastRole(session.role, "MANAGER") ? (
-              <Link href="/build/logs" className="underline-offset-2 hover:underline">
+              <Link href="/build/logs" className="records-secondary">
                 Catalog
               </Link>
             ) : null}

@@ -23,7 +23,7 @@ async function fixture(roleKey: RoleKey = "FACILITY_ADMINISTRATOR") {
   const user = await db.user.create({ data: { displayName: "Known Administrator", email: `admin-${id}@example.com`, roleId: role.id, facilityId: facility.id, passwordHash: "not-used-for-browser-cookie", emailVerifiedAt: new Date() } });
   await db.userFacilityAccess.create({ data: { userId: user.id, facilityId: facility.id, rolePeriods: { create: { roleKey, startsAt: new Date("2020-01-01") } } } });
   const session = { uid: user.id, authKind: "user", authMethod: "PASSWORD", scopeKind: "facility", role: roleKey, facilityId: facility.id, name: user.displayName, email: user.email, sessionVersion: 0 } as FacilitySession;
-  const token = await new SignJWT(session).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
+  const token = await new SignJWT({ ...session, deviceSessionId: randomUUID() }).setProtectedHeader({ alg: "HS256" }).setJti(randomUUID()).setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(process.env.AUTH_SECRET));
   return { facility, user, org, session, token };
 }
 async function login(context: BrowserContext, token: string) { await context.addCookies([{ name: "ltc_session", value: token, url: baseURL, httpOnly: true, sameSite: "Lax" }]); }

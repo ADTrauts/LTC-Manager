@@ -10,6 +10,11 @@ import test from "node:test";
 
 import { PrismaClient } from "@prisma/client";
 
+import { createOperationalRecordWaiver } from "@/lib/audit/create-waiver";
+import { loadAuditOperationalRecords } from "@/lib/audit/load-audit-records";
+import { buildLogRequirementKey } from "@/lib/logs-architecture/requirement-key";
+import { loadOperationalReviewDay } from "@/lib/operational-review/load-operational-review-day";
+import { loadOperationalReviewRange } from "@/lib/operational-review/load-operational-review-range";
 import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
 import { loadPublishedCyclesForLogsOnDate } from "@/lib/canonical-logs/load-published-cycles-for-logs";
 import {
@@ -491,6 +496,145 @@ test("a vendor handover hides the previous period and keeps compliance Records",
     assert.equal(await loadPublishedCatalogDetail(prisma, sodexoForm.stableKey, flagOffScope), null);
     assert.deepEqual((await menusFor()).sort(), ["House menu", "Metz menu", "Sodexo menu"]);
     assert.deepEqual(await listVendorArchive(prisma, metz.id), []);
+  } finally {
+    if (previousFlag === undefined) delete process.env[FLAG];
+    else process.env[FLAG] = previousFlag;
+    if (previousLogs === undefined) delete process.env[LOGS];
+    else process.env[LOGS] = previousLogs;
+    await prisma.$disconnect();
+  }
+});
+
+test("handover scopes scheduled reports, waiver history and saved answers to the operator", { skip }, async () => {
+  assert.ok(databaseUrl);
+  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const previousFlag = process.env[FLAG];
+  const previousLogs = process.env[LOGS];
+  const rollback = new Error("rollback isolated report fixture");
+  const suffix = tag();
+  const first = "2026-09-01", waived = "2026-09-02", missed = "2026-09-03";
+  const changed = "2026-09-04", returned = "2026-09-05";
+  const afternoon = (date: string) => new Date(`${date}T17:00:00Z`);
+  const now = afternoon(changed);
+  try {
+    process.env[FLAG] = "true";
+    process.env[LOGS] = "true";
+    await prisma.$transaction(async (db) => {
+      const organization = (name: string) => db.organization.create({ data: { name: `${name} ${suffix}` } });
+      const owner = await organization("House");
+      const facility = await db.facility.create({
+        data: { organizationId: owner.id, displayName: `Report handover ${suffix}`, timezone: "America/New_York" },
+      });
+      const department = await db.department.create({
+        data: { facilityId: facility.id, key: "DIETARY", name: "Food & Nutrition" },
+      });
+      const scope = { facilityId: facility.id, departmentId: department.id };
+      const contract = async (name: string, from: string, to: string) => db.departmentOperatorRelationship.create({
+        data: {
+          departmentId: department.id, organizationId: (await organization(name)).id,
+          effectiveFrom: day(from), effectiveTo: day(to),
+        },
+      });
+      const former = await contract("Former vendor", first, missed);
+      const current = await contract("Next vendor", changed, changed);
+
+      // Keep the same scheduled form and target across both handovers.
+      const form = await db.catalogLogDefinition.create({
+        data: {
+          stableKey: `handover_${suffix}`, name: "Cooler reading", status: "PUBLISHED", purposeType: "LOG",
+          fields: { create: { fieldKey: "reading", label: "Reading", fieldType: "NUMBER", displaySequence: 1 } },
+        },
+      });
+      const attachment = await db.logAttachment.create({
+        data: {
+          ...scope, stableKey: `cooler_${suffix}`, catalogDefinitionId: form.id,
+          catalogStableKey: form.stableKey, catalogVersion: form.version,
+          effectiveFrom: day(first), createdAt: day(first), updatedAt: day(first),
+          targetKind: "DEPARTMENT", targetDepartmentId: department.id, timingMode: "DAILY_WINDOWS",
+          waiverAllowed: true,
+          dailyWindows: { create: { label: "Morning", startLocal: "07:00", endLocal: "09:00", displaySequence: 1 } },
+        },
+      });
+      const key = (operationalDateKey: string) => buildLogRequirementKey({
+        attachmentStableKey: attachment.stableKey, catalogStableKey: form.stableKey,
+        target: { kind: "DEPARTMENT", departmentId: department.id }, operationalDateKey,
+        scheduleKind: "FIXED_DAILY_WINDOW", windowStartLocal: "07:00", windowEndLocal: "09:00",
+      });
+      const reading = (date: string, operatorPeriodId: string | null, valueNumber: number, followsRecordId?: string) =>
+        db.operationalEvidenceRecord.create({
+          data: {
+            ...scope, operatorPeriodId, logAttachmentId: attachment.id, attachmentStableKey: attachment.stableKey,
+            catalogDefinitionId: form.id, templateStableKey: form.stableKey, templateVersion: form.version,
+            templateName: form.name, templateSnapshotJson: { name: form.name }, purposeType: "LOG",
+            requirementKey: followsRecordId ? `recheck_${suffix}` : key(date),
+            logRequirementKey: followsRecordId ? null : key(date), followsRecordId,
+            scheduleKind: followsRecordId ? "AD_HOC" : "FIXED_DAILY_WINDOW",
+            operationalDate: day(date), occurredAt: new Date(`${date}T12:00:00Z`),
+            values: { create: { fieldKey: "reading", label: "Reading", fieldType: "NUMBER", valueNumber } },
+          },
+        });
+      const oldEntry = await reading(first, former.id, 35);
+      const newEntry = await reading(changed, current.id, 37);
+      // A deliberately mismatched historical stamp tests that date filtering alone is insufficient.
+      const oldRecheck = await reading(changed, former.id, 41, newEntry.id);
+      await db.operationalRecordWaiver.create({
+        data: {
+          ...scope, logAttachmentId: attachment.id, operationalDate: day(waived),
+          requirementKey: key(waived), reason: "Former operator waiver",
+        },
+      });
+
+      const range = { ...scope, fromDateKey: first, toDateKey: changed, now };
+      const audit = await loadAuditOperationalRecords(db, { ...range, viewerRole: "MANAGER" });
+      assert.deepEqual(audit.slots.map(s => [s.serviceDate, s.record?.id, s.record?.valueNumber]),
+        [[changed, newEntry.id, 37]]);
+      assert.deepEqual(audit.slots[0]?.followUps, []);
+      const admin = await loadAuditOperationalRecords(db, { ...range, viewerRole: "FACILITY_ADMINISTRATOR" });
+      assert.deepEqual(admin.slots.map(s => s.slotState), ["COMPLETE", "WAIVED", "NOT_COMPLETE", "COMPLETE"]);
+      assert.equal(admin.slots[0]?.record?.id, oldEntry.id);
+      assert.equal(admin.slots[1]?.waiver?.reason, "Former operator waiver");
+      assert.equal(admin.slots[3]?.followUps[0]?.id, oldRecheck.id);
+      await assert.rejects(createOperationalRecordWaiver(db, {
+        ...scope, logAttachmentId: attachment.id, operationalDateKey: missed, requirementKey: key(missed),
+        reason: "Stale selection", recordedAt: now, actorMaySubmit: true,
+      }), /waiv|period|operator/i);
+      assert.equal(await db.operationalRecordWaiver.count({ where: scope }), 1);
+
+      // Partner Review uses the raw daily facts, including when the caller supplies an administrator role.
+      const review = { client: db, ...scope, now };
+      const dates = { startServiceDate: first, endServiceDate: changed };
+      for (const viewer of [
+        { includeRecordAudit: true, viewerRole: "MANAGER" as const },
+        { omitFacilityWideFacts: true, viewerRole: "FACILITY_ADMINISTRATOR" as const },
+      ]) {
+        const before = await loadOperationalReviewDay({ ...review, ...viewer, serviceDate: first });
+        assert.deepEqual(before.model.evidence.occurrences, []);
+        const result = await loadOperationalReviewRange({ ...review, ...viewer, ...dates });
+        assert.ok(result.ok);
+        const { days, totals } = result.model;
+        assert.deepEqual(days.flatMap(d => d.evidence.occurrences.map(o => o.recordId)), [newEntry.id]);
+        assert.equal(totals.evidenceCompleted, 1);
+        assert.equal(totals.evidenceMissed, 0);
+        assert.equal(totals.evidenceWaived, 0);
+      }
+      const survey = await loadOperationalReviewDay({
+        ...review, serviceDate: first, includeRecordAudit: true, viewerRole: "FACILITY_ADMINISTRATOR",
+      });
+      assert.equal(survey.model.evidence.occurrences[0]?.recordId, oldEntry.id);
+
+      const house = await reading(returned, null, 36);
+      const resumed = await loadAuditOperationalRecords(db, {
+        ...range, viewerRole: "MANAGER", toDateKey: returned, now: afternoon(returned),
+      });
+      assert.deepEqual(resumed.slots.map(s => s.record?.id), [house.id]);
+      process.env[FLAG] = "false";
+      const unfiltered = await loadAuditOperationalRecords(db, { ...range, viewerRole: "MANAGER" });
+      assert.deepEqual(unfiltered.slots.map(s => s.slotState), admin.slots.map(s => s.slotState));
+      assert.equal(unfiltered.slots[0]?.record?.id, oldEntry.id);
+      throw rollback;
+    }, { timeout: 30_000 });
+  } catch (error) {
+    if (error !== rollback) throw error;
   } finally {
     if (previousFlag === undefined) delete process.env[FLAG];
     else process.env[FLAG] = previousFlag;

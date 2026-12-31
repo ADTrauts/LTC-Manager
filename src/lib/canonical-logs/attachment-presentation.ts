@@ -23,6 +23,7 @@ import {
 import {
   groupLogicalLogAttachments,
   logicalAttachmentsForBuildList,
+  managementAssignments,
 } from "./logical-attachment";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -256,7 +257,7 @@ export function presentLogAttachment(input: {
   const displayName = row.localDisplayLabel?.trim() || catalogName;
 
   const effectiveFromKey = `${row.effectiveFrom.getUTCFullYear()}-${String(row.effectiveFrom.getUTCMonth() + 1).padStart(2, "0")}-${String(row.effectiveFrom.getUTCDate()).padStart(2, "0")}`;
-  const start = input.todayKey
+  const start = input.todayKey && row.status === "ACTIVE"
     ? describeAttachmentStart({ effectiveFromKey, todayKey: input.todayKey })
     : { isUpcoming: false, startsOnLabel: null, effectiveLabel: effectiveFromKey };
 
@@ -373,6 +374,8 @@ export async function listFacilityAttachments(
     departmentId?: string | null;
     cycleLabelByKey: ReadonlyMap<string, string>;
     publishedCycleStableKeysByDepartment: ReadonlyMap<string, readonly string[]>;
+    manageableDepartmentIds: string[];
+    status: LogAttachmentStatus;
     todayKey?: string | null;
   },
 ): Promise<AttachmentListItem[]> {
@@ -380,7 +383,7 @@ export async function listFacilityAttachments(
     where: {
       facilityId: input.facilityId,
       catalogDefinition: input.ownerWhere,
-      ...(input.departmentId ? { departmentId: input.departmentId } : {}),
+      departmentId: { in: input.manageableDepartmentIds, ...(input.departmentId ? { equals: input.departmentId } : {}) },
     },
     orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
     include: {
@@ -403,9 +406,7 @@ export async function listFacilityAttachments(
     rows.map((r) => r.catalogStableKey),
     input.ownerWhere,
   );
-  const groups = logicalAttachmentsForBuildList(
-    groupLogicalLogAttachments(rows, latestByKey),
-  );
+  const groups = managementAssignments(rows, input.status, latestByKey);
 
   return groups.map((group) => {
     const row = rows.find((r) => r.id === group.current.id);

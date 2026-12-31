@@ -1,3 +1,5 @@
+import { registerLogin } from "@/lib/session-revocation/device-sessions";
+import { verifySessionToken } from "@/lib/auth";
 import { credentialProof, PROOF_COOKIE, proofCookieOptions } from "@/lib/offline/space/keys";
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
@@ -131,9 +133,11 @@ export async function POST(request: Request) {
   try {
     const previous = await getAppSession();
     await revokePushForDepartingUser(prisma, previous, user.id, new Date());
+    const issued = await verifySessionToken(landing.token);
+    await prisma.$transaction(tx => registerLogin(tx, issued, previous, request.headers.get("user-agent") ?? ""));
   } catch {
     return NextResponse.json(
-      { error: "Sign-in stopped. Browser alerts for the previous account are still active." },
+      { error: "Could not finish signing in. Please try again." },
       { status: 503 },
     );
   }

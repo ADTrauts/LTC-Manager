@@ -10,7 +10,7 @@ import {
   type LocationLogAttachmentRow,
 } from "./log-operational-type-applicability";
 
-const cooler: LocationLogAttachmentRow = {
+const cooler = {
   id: "cooler",
   departmentId: "dietary",
   catalogStableKey: "cooler",
@@ -23,17 +23,16 @@ const cooler: LocationLogAttachmentRow = {
   operationalTypeKey: "servery",
   assetId: null,
   status: "ACTIVE",
+} as const satisfies Omit<LocationLogAttachmentRow, "targetKind"> & {
+  targetKind: "OPERATIONAL_TYPE"; operationalTypeKey: string;
 };
 
 test("an Operational Type attachment does not apply to a room", () => {
   assert.equal(
+    // @ts-expect-error The retired target is intentionally invalid. Exercise the runtime boundary as well.
     matchLogAttachmentToLocation(cooler, {
-      facilityId: "facility-1",
-      departmentId: "dietary",
-      spaceId: "3a",
-      unitId: null,
-      operationalTypeKey: "servery",
-      operationalTypeName: "Servery",
+      facilityId: "facility-1", departmentId: "dietary", spaceId: "3a", unitId: null,
+      ...{ operationalTypeKey: "servery", operationalTypeName: "Servery" },
     }),
     null,
   );
@@ -64,4 +63,14 @@ test("existing requirement keys for space targets stay unchanged", () => {
     operationalDateKey: "2026-09-21",
   });
   assert.doesNotMatch(key, /\|ot:/);
+});
+
+test("a removed room placement requires a dated match and expires after its last service day", () => {
+  const room = { ...cooler, targetKind: "SPACE" as const, spaceId: "room", status: "RETIRED" as const };
+  const scope = { facilityId: "f", departmentId: "dietary", spaceId: "room", unitId: null };
+  const period = { day: "2026-12-30", effectiveFrom: new Date("2026-12-01"), effectiveTo: new Date("2026-12-30") };
+  assert.equal(matchLogAttachmentToLocation(room, scope), null);
+  assert.equal(matchLogAttachmentToLocation(room, scope, period)?.source, "EXPLICIT_LOCATION");
+  assert.equal(matchLogAttachmentToLocation(room, { ...scope, spaceId: "other" }, period), null);
+  assert.equal(matchLogAttachmentToLocation(room, scope, { ...period, day: "2026-12-31" }), null);
 });

@@ -3,7 +3,7 @@
  * Status labels come from projectLogExpectationHistory — do not re-derive here.
  */
 
-import type { LogExpectationHistoryDay } from "./expectation-history";
+import type { LogExpectationHistoryDay, LogExpectationHistorySlot } from "./expectation-history";
 
 const SHORT_MONTHS = [
   "Jan",
@@ -36,6 +36,7 @@ const LONG_MONTHS = [
 ] as const;
 
 export type TargetRunLogHistoryCell = {
+  requirementKey: string | null;
   slotLabel: string;
   state: string;
   stateLabel: string;
@@ -59,6 +60,7 @@ export type TargetRunLogHistoryTable = {
     dateLabel: string;
     recordId: string;
     display: string | null;
+    contextLabel: string;
     accessibleLabel: string;
   }>;
 };
@@ -99,36 +101,86 @@ export function accessibleHistoryCellLabel(input: {
   return parts.join(", ");
 }
 
+/** Match the dated key first. Only align comparable windows across service days. */
 export function presentHistoryTable(
   displayName: string,
   timingMode: string,
   days: LogExpectationHistoryDay[],
+  options: {
+    lineageKey?: string;
+    visibleRecordIds?: ReadonlySet<string>;
+    waiversUnavailable?: boolean;
+    uncertainDates?: ReadonlySet<string>;
+  } = {},
 ): TargetRunLogHistoryTable {
-  const columns: string[] = [];
+  const definitions = new Map<string, LogExpectationHistorySlot>();
+  const byDay = new Map<string, Map<string, LogExpectationHistorySlot>>();
+  const counts = new Map<string, number>();
+  const title = (slot: LogExpectationHistorySlot) => slot.slotLabel.trim() || "Required";
   for (const day of days) {
+    const row = new Map<string, LogExpectationHistorySlot>();
+    byDay.set(day.operationalDateKey, row);
+    const seen = new Set<string>();
     for (const slot of day.slots) {
-      if (slot.slotLabel && !columns.includes(slot.slotLabel)) columns.push(slot.slotLabel);
+      if (seen.has(slot.requirementKey)) continue;
+      seen.add(slot.requirementKey);
+      const identity = JSON.stringify([
+        title(slot), slot.cycleStableKey, slot.windowStartLocal, slot.windowEndLocal,
+      ]);
+      // If two facts really do share all display metadata, keep both dated checks.
+      const key = row.has(identity) ? slot.requirementKey : identity;
+      row.set(key, slot);
+      if (!definitions.has(key)) {
+        definitions.set(key, slot);
+        counts.set(title(slot), (counts.get(title(slot)) ?? 0) + 1);
+      }
     }
   }
-  if (columns.length === 0 && timingMode !== "AD_HOC") {
-    const hasExpected = days.some((d) => d.expected);
-    if (hasExpected) columns.push("Required");
+  const used = new Set<string>();
+  const keys = [...definitions.keys()];
+  if (!keys.length && (options.uncertainDates?.size || (timingMode !== "AD_HOC" && days.some(d => d.expected)))) {
+    keys.push("Required");
   }
+  const columns = keys.map((key) => {
+    const slot = definitions.get(key);
+    if (!slot) return "Required";
+    const label = title(slot);
+    const range = [slot.windowStartLocal, slot.windowEndLocal].filter(Boolean).join("–");
+    const base = range && (counts.get(label) ?? 0) > 1 ? `${label} · ${range}` : label;
+    let heading = base;
+    for (let n = 2; used.has(heading); n++) heading = `${base} (${n})`;
+    used.add(heading);
+    return heading;
+  });
 
   return {
-    lineageKey: displayName,
+    lineageKey: options.lineageKey ?? displayName,
     displayName,
     timingMode,
     columns,
     days: [...days].reverse().map((day) => ({
       operationalDateKey: day.operationalDateKey,
       dateLabel: shortHistoryDateLabel(day.operationalDateKey),
-      cells: columns.map((col) => {
-        const slot =
-          day.slots.find((s) => (s.slotLabel || "Required") === col) ??
-          (columns.length === 1 ? day.slots[0] : undefined);
+      cells: columns.map((col, index) => {
+        const source = byDay.get(day.operationalDateKey)?.get(keys[index]!);
+        const slot = source?.recordId && options.visibleRecordIds && !options.visibleRecordIds.has(source.recordId)
+          ? { ...source, recordId: null, valueSummary: null }
+          : source;
+        const unknown = options.uncertainDates?.has(day.operationalDateKey)
+          ? "Schedule unavailable"
+          : options.waiversUnavailable && slot?.state === "NOT_COMPLETE" ? "Waiver status unavailable" : null;
+        if (unknown) {
+          return {
+            requirementKey: slot?.requirementKey ?? null,
+            slotLabel: col, state: "UNAVAILABLE", stateLabel: unknown, displayValue: null, recordId: null,
+            accessibleLabel: accessibleHistoryCellLabel({
+              operationalDateKey: day.operationalDateKey, slotLabel: col, displayValue: null, stateLabel: unknown,
+            }),
+          };
+        }
         if (!slot) {
           return {
+            requirementKey: null,
             slotLabel: col,
             state: "NOT_REQUIRED",
             stateLabel: "",
@@ -143,6 +195,7 @@ export function presentHistoryTable(
           };
         }
         return {
+          requirementKey: slot.requirementKey,
           slotLabel: col,
           state: slot.state,
           stateLabel: slot.stateLabel,
@@ -157,8 +210,13 @@ export function presentHistoryTable(
         };
       }),
     })),
-    unscheduled: days.flatMap((day) =>
-      day.unscheduledRecords.map((rec) => {
+    unscheduled: [...days].reverse().flatMap((day) =>
+      day.unscheduledRecords.filter(rec => !options.visibleRecordIds || options.visibleRecordIds.has(rec.id)).map((rec) => {
+        const kind = rec.followsRecordId ? "Recheck" :
+          rec.scheduleKind === "AD_HOC" || (!rec.scheduleKind && timingMode === "AD_HOC") ? "As needed" : "Recorded";
+        const result = rec.status === "NEEDS_REVIEW" ? "Needs review" :
+          rec.status === "COMPLETED_WITH_CORRECTIVE_ACTION" ? "Corrective action recorded" : null;
+        const contextLabel = [kind, rec.timeLabel, result].filter(Boolean).join(" · ");
         const display =
           rec.valueNumber != null
             ? `${rec.valueNumber}${rec.unitLabel?.trim() ?? ""}`
@@ -167,12 +225,13 @@ export function presentHistoryTable(
           operationalDateKey: day.operationalDateKey,
           dateLabel: shortHistoryDateLabel(day.operationalDateKey),
           recordId: rec.id,
+          contextLabel,
           display,
           accessibleLabel: accessibleHistoryCellLabel({
             operationalDateKey: day.operationalDateKey,
-            slotLabel: "As needed",
+            slotLabel: contextLabel,
             displayValue: display,
-            stateLabel: "Complete",
+            stateLabel: "",
           }),
         };
       }),

@@ -42,6 +42,7 @@ const validateForRequest = cache(
     partnerOrganizationId: string | undefined,
     facilityPartnerOrganizationId: string | undefined,
     jti: string | undefined,
+    deviceSessionId: string | undefined,
   ): Promise<SessionValidation> =>
     validateSessionAuthority(
       // React `cache` keys must be primitives, so the request-scoped wrapper
@@ -61,6 +62,7 @@ const validateForRequest = cache(
         partnerOrganizationId,
         facilityPartnerOrganizationId,
         jti,
+        deviceSessionId,
       } as unknown as AppJwtPayload,
       prisma,
     ),
@@ -86,6 +88,7 @@ export async function validateSessionForRequest(
       ? session.facilityPartnerOrganizationId
       : undefined,
     userSessionKey(session) ?? undefined,
+    session.deviceSessionId,
   );
 }
 

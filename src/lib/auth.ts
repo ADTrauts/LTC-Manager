@@ -64,6 +64,7 @@ function withUserSessionKey(authKind: AuthKind, token: SignJWT): SignJWT {
 }
 
 type AppJwtCommon = JWTPayload & {
+  deviceSessionId?: string;
   uid: string;
   authKind: AuthKind;
   authMethod: AuthMethod;
@@ -212,6 +213,7 @@ function getJwtSecret() {
 
 /** Mint a facility-scoped session (facility-native Users and Employees). */
 export async function createSessionToken(payload: {
+  deviceSessionId?: string;
   uid: string;
   authKind?: Exclude<AuthKind, "harbor_staff">;
   authMethod?: AuthMethod;
@@ -230,6 +232,7 @@ export async function createSessionToken(payload: {
     throw new Error("Facility session requires facilityId.");
   }
   const body: Record<string, unknown> = {
+    deviceSessionId: payload.deviceSessionId ?? randomUUID(),
     uid: payload.uid,
     authKind,
     authMethod: resolveAuthMethod(payload.authMethod, authKind),
@@ -262,6 +265,7 @@ export async function createSessionToken(payload: {
  * no Department ids, and no primaryDepartmentId.
  */
 export async function createPartnerFacilitySessionToken(payload: {
+  deviceSessionId?: string;
   uid: string;
   name: string;
   email: string;
@@ -280,6 +284,7 @@ export async function createPartnerFacilitySessionToken(payload: {
     throw new Error("Partner facility session requires a partnership.");
   }
   const body: Record<string, unknown> = {
+    deviceSessionId: payload.deviceSessionId ?? randomUUID(),
     uid: payload.uid,
     authKind: "user",
     authMethod: "PASSWORD",
@@ -301,6 +306,7 @@ export async function createPartnerFacilitySessionToken(payload: {
 
 /** Mint an account-scoped session. Authenticated User identity only — no workspace claims. */
 export async function createAccountSessionToken(payload: {
+  deviceSessionId?: string;
   uid: string;
   name: string;
   email: string;
@@ -311,6 +317,7 @@ export async function createAccountSessionToken(payload: {
     throw new Error("Account session requires a user.");
   }
   const body: Record<string, unknown> = {
+    deviceSessionId: payload.deviceSessionId ?? randomUUID(),
     uid: payload.uid,
     authKind: "user",
     authMethod: resolveAuthMethod(payload.authMethod, "user"),
@@ -329,6 +336,7 @@ export async function createAccountSessionToken(payload: {
 
 /** Mint an organization-scoped session (organization-only Users). No Facility RoleKey. */
 export async function createOrganizationSessionToken(payload: {
+  deviceSessionId?: string;
   uid: string;
   authMethod?: AuthMethod;
   name: string;
@@ -340,6 +348,7 @@ export async function createOrganizationSessionToken(payload: {
     throw new Error("Organization session requires organizationId.");
   }
   const body: Record<string, unknown> = {
+    deviceSessionId: payload.deviceSessionId ?? randomUUID(),
     uid: payload.uid,
     authKind: "user",
     authMethod: resolveAuthMethod(payload.authMethod, "user"),
@@ -365,6 +374,12 @@ export async function verifySessionToken(token: string): Promise<AppJwtPayload> 
       p.tokenUse === HARBOR_STAFF_LOGIN_TOKEN_USE || p.tokenUse === HARBOR_WORK_TOKEN_USE) {
     throw new Error("Not a facility session.");
   }
+  // Existing User logins already have a per-credential ID. Old PIN cookies
+  // cannot be distinguished reliably and must authenticate once after rollout.
+  const deviceSessionId = p.deviceSessionId ?? (authKind === "user" ? payload.jti : undefined);
+  if (typeof deviceSessionId !== "string" || !USER_SESSION_JTI.test(deviceSessionId)) {
+    throw new Error("Sign in again to identify this session.");
+  }
   const facilityIdRaw = typeof p.facilityId === "string" ? p.facilityId : "";
   const organizationIdRaw = typeof p.organizationId === "string" ? p.organizationId : "";
   const facilityId = facilityIdRaw.trim() || undefined;
@@ -375,6 +390,7 @@ export async function verifySessionToken(token: string): Promise<AppJwtPayload> 
 
   const common = {
     ...payload,
+    deviceSessionId,
     uid: String(p.uid ?? ""),
     authKind,
     authMethod: resolveAuthMethod(p.authMethod, authKind),
@@ -413,6 +429,7 @@ export async function verifySessionToken(token: string): Promise<AppJwtPayload> 
       sessionVersion: common.sessionVersion,
       iat: payload.iat,
       exp: payload.exp,
+      deviceSessionId,
       jti: typeof payload.jti === "string" ? payload.jti : undefined,
       scopeKind: "account",
     };
@@ -454,6 +471,7 @@ export async function verifySessionToken(token: string): Promise<AppJwtPayload> 
       sessionVersion: common.sessionVersion,
       iat: payload.iat,
       exp: payload.exp,
+      deviceSessionId,
       jti: typeof payload.jti === "string" ? payload.jti : undefined,
       scopeKind: "facility",
       accessKind: "partner",
@@ -530,6 +548,8 @@ export async function getAppSession(): Promise<AppJwtPayload | null> {
     if (isPartnerFacilitySession(payload)) {
       return {
         uid: payload.uid,
+        deviceSessionId: payload.deviceSessionId,
+        jti: payload.jti,
         authKind: "user",
         authMethod: payload.authMethod,
         name: payload.name,
@@ -548,6 +568,8 @@ export async function getAppSession(): Promise<AppJwtPayload | null> {
     if (payload.scopeKind === "account") {
       return {
         uid: payload.uid,
+        deviceSessionId: payload.deviceSessionId,
+        jti: payload.jti,
         authKind: "user",
         authMethod: payload.authMethod,
         name: payload.name,

@@ -33,11 +33,13 @@ export type EnterContextInput = {
   contextKey: string;
   now?: Date;
   sessionVersion?: number;
+  deviceSessionId?: string;
 };
 
 export type EnterAccountContextInput = {
   userId: string;
   sessionVersion?: number;
+  deviceSessionId?: string;
 };
 
 async function loadUserIdentity(db: DbClient, userId: string): Promise<UserIdentityRow> {
@@ -74,7 +76,7 @@ function assertSessionVersion(user: UserIdentityRow, sessionVersion: number | un
 
 async function enterOrganizationContext(
   db: DbClient,
-  input: { user: UserIdentityRow; organizationId: string; now?: Date },
+  input: { user: UserIdentityRow; deviceSessionId?: string; organizationId: string; now?: Date },
 ): Promise<EnterContextResult> {
   const role = await getCurrentOrganizationRole(db, {
     userId: input.user.id,
@@ -91,6 +93,7 @@ async function enterOrganizationContext(
     email: input.user.email!,
     organizationId: input.organizationId,
     sessionVersion: input.user.sessionVersion,
+    deviceSessionId: input.deviceSessionId,
   });
 
   return {
@@ -103,7 +106,7 @@ async function enterOrganizationContext(
 
 async function enterInternalFacilityContext(
   db: DbClient,
-  input: { user: UserIdentityRow; facilityId: string; now?: Date },
+  input: { user: UserIdentityRow; deviceSessionId?: string; facilityId: string; now?: Date },
 ): Promise<EnterContextResult> {
   const resolved = await resolveCurrentInternalFacilityRole(db, {
     userId: input.user.id,
@@ -131,6 +134,7 @@ async function enterInternalFacilityContext(
     email: input.user.email!,
     facilityId: facility.id,
     sessionVersion: input.user.sessionVersion,
+    deviceSessionId: input.deviceSessionId,
   });
 
   return {
@@ -148,7 +152,7 @@ async function enterInternalFacilityContext(
 
 async function enterPartnerFacilityContext(
   db: DbClient,
-  input: { user: UserIdentityRow; facilityPartnerOrganizationId: string; now?: Date },
+  input: { user: UserIdentityRow; deviceSessionId?: string; facilityPartnerOrganizationId: string; now?: Date },
 ): Promise<EnterContextResult> {
   const partnership = await db.facilityPartnerOrganization.findUnique({
     where: { id: input.facilityPartnerOrganizationId },
@@ -183,6 +187,7 @@ async function enterPartnerFacilityContext(
     partnerOrganizationId: resolved.authorization.partnerOrganizationId,
     facilityPartnerOrganizationId: resolved.authorization.facilityPartnerOrganizationId,
     sessionVersion: input.user.sessionVersion,
+    deviceSessionId: input.deviceSessionId,
   });
 
   return {
@@ -211,6 +216,7 @@ export async function enterContext(
   if (parsed.kind === "organization") {
     return enterOrganizationContext(db, {
       user,
+      deviceSessionId: input.deviceSessionId,
       organizationId: parsed.organizationId,
       now: input.now,
     });
@@ -218,12 +224,14 @@ export async function enterContext(
   if (parsed.kind === "facility_internal") {
     return enterInternalFacilityContext(db, {
       user,
+      deviceSessionId: input.deviceSessionId,
       facilityId: parsed.facilityId,
       now: input.now,
     });
   }
   return enterPartnerFacilityContext(db, {
     user,
+    deviceSessionId: input.deviceSessionId,
     facilityPartnerOrganizationId: parsed.facilityPartnerOrganizationId,
     now: input.now,
   });
@@ -244,6 +252,7 @@ export async function enterAccountContext(
     name: user.displayName,
     email: user.email!,
     sessionVersion: user.sessionVersion,
+    deviceSessionId: input.deviceSessionId,
   });
   return { token, redirectPath: "/access", kind: "account" };
 }

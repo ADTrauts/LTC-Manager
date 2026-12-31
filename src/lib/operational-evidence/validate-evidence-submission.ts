@@ -4,6 +4,8 @@ import {
   dropHiddenFieldValues,
   evaluateEvidenceRules,
   parseCatalogEvidenceRules,
+  validRecordDate,
+  validRecordTime,
 } from "@/lib/canonical-logs/evidence-rules";
 
 import { isEvidenceMediaFieldType } from "@/lib/canonical-logs/evidence-media";
@@ -133,6 +135,46 @@ export function validateEvidenceSubmission(input: {
   const errors: TemplateValidationIssue[] = [];
   const warnings: TemplateValidationIssue[] = [];
   const fieldTypeByKey = new Map(input.fields.map((field) => [field.fieldKey, field.fieldType]));
+  const keys = new Set<string>();
+  for (const value of input.values) {
+    if (!value || typeof value.fieldKey !== "string") {
+      errors.push(issue("invalid_answer", "Check the submitted answers.", "error"));
+      continue;
+    }
+    if (keys.has(value.fieldKey)) {
+      errors.push(issue("duplicate_answer", "Provide one answer per field.", "error"));
+    }
+    keys.add(value.fieldKey);
+    if ((value.valueNumber != null && !Number.isFinite(value.valueNumber)) ||
+        (value.valueBoolean != null && typeof value.valueBoolean !== "boolean") ||
+        (value.valueText != null && typeof value.valueText !== "string") ||
+        (value.valueSelections != null && (!Array.isArray(value.valueSelections) ||
+          value.valueSelections.some((choice) => typeof choice !== "string" || !choice.trim()) ||
+          new Set(value.valueSelections).size !== value.valueSelections.length))) {
+      errors.push(issue("invalid_answer", "Check the submitted answer type.", "error"));
+      continue;
+    }
+    const type = fieldTypeByKey.get(value.fieldKey);
+    if (!type || isEvidenceMediaFieldType(type)) continue;
+    const numeric = type === "NUMBER" || type === "TEMPERATURE";
+    const bool = type === "YES_NO" || type === "ATTESTATION" || type === "PASS_NEEDS_ATTENTION";
+    const selection = type === "SINGLE_SELECT" || type === "MULTI_SELECT";
+    const text = value.valueText?.trim();
+    const choices = value.valueSelections ?? [];
+    const count = Number(Boolean(text)) + Number(value.valueNumber != null) +
+      Number(value.valueBoolean != null) + Number(choices.length > 0);
+    if (count > 1 || (value.valueNumber != null && !numeric) || (value.valueBoolean != null && !bool) ||
+        (choices.length && !selection) || (type === "SINGLE_SELECT" && choices.length > 1) ||
+        (type === "MULTI_SELECT" && text) || choices.some((choice) => choice.trim() !== choice) ||
+        (text && type === "YES_NO" && !["YES", "NO"].includes(text.toUpperCase())) ||
+        (text && type === "ATTESTATION" && !["YES", "TRUE", "CONFIRMED"].includes(text.toUpperCase()))) {
+      errors.push(issue("invalid_answer", `Check the answer for "${value.fieldKey}".`, "error"));
+    }
+  }
+  if (errors.length) {
+    return { valid: false, errors, warnings, outOfStandard: false, correctiveActionRequired: false,
+      fieldOutOfStandard: {}, needsReview: false, visibleFieldKeys: [], triggeringFields: [], normalizedValues: [] };
+  }
   const normalizedValues = input.values.map(
     (value) =>
       normalizeSubmittedValue(fieldTypeByKey.get(value.fieldKey) ?? "SHORT_TEXT", value) ?? value,
@@ -176,6 +218,14 @@ export function validateEvidenceSubmission(input: {
       }
       continue;
     }
+    if (value && field.fieldType === "PASS_NEEDS_ATTENTION" && value.valueText?.trim() &&
+        !["PASS", "NEEDS_ATTENTION", "NEEDS ATTENTION", "FAIL"].includes(value.valueText.trim().toUpperCase())) {
+      errors.push(issue(`values.${field.fieldKey}.result_invalid`, `Choose Pass or Needs attention for "${field.label}".`, "error"));
+    }
+    if (value && (field.fieldType === "NUMBER" || field.fieldType === "TEMPERATURE") &&
+        value.valueNumber == null && value.valueText?.trim()) {
+      errors.push(issue(`values.${field.fieldKey}.number_invalid`, `"${field.label}" must be a number.`, "error"));
+    }
     if (
       field.fieldType === "COMPLIANCE" &&
       value?.valueText?.trim() &&
@@ -210,7 +260,7 @@ export function validateEvidenceSubmission(input: {
       value &&
       field.fieldType === "DATE" &&
       value.valueText?.trim() &&
-      !/^\d{4}-\d{2}-\d{2}$/.test(value.valueText.trim())
+      !validRecordDate(value.valueText.trim())
     ) {
       errors.push(issue(`values.${field.fieldKey}.date_invalid`, `"${field.label}" must be a date.`, "error"));
     }
@@ -218,7 +268,7 @@ export function validateEvidenceSubmission(input: {
       value &&
       field.fieldType === "TIME" &&
       value.valueText?.trim() &&
-      !/^\d{1,2}:\d{2}$/.test(value.valueText.trim())
+      !validRecordTime(value.valueText.trim())
     ) {
       errors.push(issue(`values.${field.fieldKey}.time_invalid`, `"${field.label}" must be a time.`, "error"));
     }

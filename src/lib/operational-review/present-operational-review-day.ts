@@ -16,6 +16,7 @@ import {
   summarizeOperationalOccurrences,
 } from "@/lib/operational-occurrence/classify-operational-requirement";
 
+import { roomChoiceLabels } from "./room-choice-labels";
 import type {
   OperationalReviewDayViewModel,
   ReviewAssignmentActual,
@@ -551,7 +552,7 @@ function facilityDateKeyOfInstant(iso: string, timezone: string): string {
   }).format(new Date(iso));
 }
 
-function humanizeKey(value: string): string {
+export function reviewCatalogLabel(value: string): string {
   return value
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (char) => char.toUpperCase())
@@ -670,6 +671,13 @@ function milestoneKindLabel(kind: ReviewMilestoneItem["kind"]): string {
 
 export { milestoneVarianceLabel } from "@/lib/operational-review/milestone-variance";
 
+export function reviewRequirementLabel(row: ReviewEvidenceOccurrence): string {
+  const form = row.formLabel?.trim();
+  const slot = row.slotLabel.trim();
+  if (!form) return slot || reviewCatalogLabel(row.catalogStableKey);
+  return slot && slot !== form ? `${form} · ${slot}` : form;
+}
+
 function presentEvidence(
   row: ReviewEvidenceOccurrence,
   locations: readonly ReviewLocationEntry[],
@@ -681,8 +689,8 @@ function presentEvidence(
   return {
     requirementKey: row.requirementKey,
     spaceId: row.spaceId,
-    locationLabel: locationLabelFor(row.spaceId, locations),
-    requirementLabel: row.slotLabel.trim() || humanizeKey(row.catalogStableKey),
+    locationLabel: row.equipmentLabel ?? locationLabelFor(row.spaceId, locations),
+    requirementLabel: reviewRequirementLabel(row),
     windowLabel:
       row.windowStartLocal && row.windowEndLocal
         ? `${formatClock(row.windowStartLocal)}–${formatClock(row.windowEndLocal)}`
@@ -1222,9 +1230,9 @@ export function presentOperationalReviewDay(
     isToday: Boolean(options?.todayKey && options.todayKey === model.serviceDate),
     facilityLabel: model.facilityLabel,
     departmentId: model.departmentId,
-    locationOptions: [...model.locations]
-      .sort((a, b) => compareLabel(a.displayLabel, b.displayLabel))
-      .map((row) => ({ spaceId: row.spaceId, displayLabel: row.displayLabel })),
+    locationOptions: [...roomChoiceLabels(model.locations)]
+      .sort((a, b) => compareLabel(a[1], b[1]))
+      .map(([spaceId, displayLabel]) => ({ spaceId, displayLabel })),
     empty: !hasAnyItem,
     emptyWithoutWorkOrders: !hasOtherItems,
     quiet:

@@ -2,20 +2,35 @@
  * Canonical completed Log record presentation from OperationalEvidenceRecord + snapshot.
  */
 
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { sessionUserIdForFk } from "@/lib/auth";
+import { isFacilityAdministratorRole } from "@/lib/facility-admin";
+import { operationPeriodWhere, withOperatorPeriod, type OperatorPeriodWhere } from "@/lib/department-authority/operator-period";
 
 import type { FacilitySession } from "@/lib/auth";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 import { loadEvidenceRecordDetail } from "@/lib/operational-evidence";
-import { toServiceDateKey } from "@/lib/operational-time";
+import { getFacilityServiceDate, loadFacilityTimezone, toServiceDateKey } from "@/lib/operational-time";
+import { attachmentWhereOn } from "./effective-from";
 
 import { evidenceCanCreateIssue } from "./evidence-rules";
 import { scoreInspectionSnapshot, type InspectionScore } from "./inspection-score";
-import { formatEvidenceFieldDisplay } from "./evidence-field-display";
-import { parseLogSubmissionSnapshot, type LogSubmissionSnapshotV2 } from "./snapshot";
+import { formatEvidenceFieldDisplay, recordTimestampFormat } from "./evidence-field-display";
+import { readDisplaySnapshot, type LogSubmissionSnapshotV2 } from "./snapshot";
 import { productStatusFromEvidenceStatus } from "./run-presentation";
 import { formatLocalTime12h } from "./timing-display";
 import { resolveAttachmentTargetLabel } from "./target-labels";
+
+export type CorrectionField = {
+  fieldKey: string;
+  fieldType: string;
+  label: string;
+  isRequired: boolean;
+  unitLabel: string | null;
+  allowedSelections: string[];
+  raw: string;
+  selections: string[];
+};
 
 export type RunLogRecordView = {
   id: string;
@@ -65,6 +80,10 @@ export type RunLogRecordView = {
     createdAtLabel: string;
   }>;
   fields: Array<{
+    presentationKey: string;
+    editor: CorrectionField | null;
+    groupKey: string | null;
+    rowKey: string | null;
     fieldKey: string;
     label: string;
     displayValue: string;
@@ -74,24 +93,92 @@ export type RunLogRecordView = {
 };
 
 function parseSnapshot(raw: unknown): LogSubmissionSnapshotV2 | null {
-  return parseLogSubmissionSnapshot(raw);
+  return readDisplaySnapshot(raw);
 }
 
-function fieldDisplayValue(value: {
+type SavedValue = {
+  groupKey?: string;
+  rowKey?: string;
+  rowSequence?: number;
+  fieldKey: string;
   fieldType: string;
+  label: string;
   valueText: string | null;
   valueNumber: number | null;
   valueBoolean: boolean | null;
   valueSelections: string[];
-  unitLabel?: string | null;
-}): string {
-  return formatEvidenceFieldDisplay(value);
+  outOfStandard: boolean;
+};
+
+/** A column key is unique only within its group. The snapshot supplies units and order. */
+export function presentSavedRecordFields(values: readonly SavedValue[], rawSnapshot: unknown): RunLogRecordView["fields"] {
+  const catalog = parseSnapshot(rawSnapshot)?.catalog;
+  const groups = new Map(catalog?.repeatingGroups?.map((g) => [g.groupKey, g]));
+  const scalars = new Map(catalog?.fields?.map((f) => [f.fieldKey, f]));
+  const prepared = values.map((value) => {
+    const group = value.groupKey ? groups.get(value.groupKey) : null;
+    const field = value.groupKey
+      ? group?.columns.find((column) => column.columnKey === value.fieldKey)
+      : scalars.get(value.fieldKey);
+    return { value, group, field };
+  });
+  prepared.sort((a, b) =>
+    Number(Boolean(a.value.groupKey)) - Number(Boolean(b.value.groupKey)) ||
+    (a.group?.displaySequence ?? 0) - (b.group?.displaySequence ?? 0) ||
+    (a.value.groupKey ?? "").localeCompare(b.value.groupKey ?? "") ||
+    (a.value.rowSequence ?? 0) - (b.value.rowSequence ?? 0) ||
+    (a.value.rowKey ?? "").localeCompare(b.value.rowKey ?? "") ||
+    (a.field?.displaySequence ?? Number.MAX_SAFE_INTEGER) - (b.field?.displaySequence ?? Number.MAX_SAFE_INTEGER) ||
+    a.value.fieldKey.localeCompare(b.value.fieldKey)
+  );
+  const rowNumbers = new Map<string, Map<string, number>>();
+  return prepared.map(({ value, group, field }) => {
+    const groupKey = value.groupKey || null;
+    const rowKey = value.rowKey || null;
+    let label = groupKey ? value.label : field?.label ?? value.label;
+    if (groupKey) {
+      const seen = rowNumbers.get(groupKey) ?? new Map<string, number>();
+      if (!seen.has(rowKey ?? "")) seen.set(rowKey ?? "", seen.size + 1);
+      rowNumbers.set(groupKey, seen);
+      label = `${group?.label || groupKey} · Row ${seen.get(rowKey ?? "")} · ${label}`;
+    }
+    const scalar = groupKey ? undefined : scalars.get(value.fieldKey);
+    const numeric = value.fieldType === "NUMBER" || value.fieldType === "TEMPERATURE";
+    const binary = value.fieldType === "YES_NO" || value.fieldType === "ATTESTATION";
+    const raw = numeric && value.valueNumber != null ? String(value.valueNumber) :
+      binary && value.valueBoolean != null ? (value.valueBoolean ? "YES" : "NO") :
+      value.valueText ?? value.valueSelections[0] ?? "";
+    return {
+      editor: groupKey ? null : {
+        fieldKey: value.fieldKey, fieldType: value.fieldType, label,
+        unitLabel: scalar?.unitLabel ?? null,
+        isRequired: scalar?.isRequired ?? false, allowedSelections: scalar?.allowedSelections ?? [],
+        raw, selections: value.valueSelections,
+      },
+      presentationKey: JSON.stringify([groupKey, rowKey, value.fieldKey]),
+      groupKey, rowKey, fieldKey: value.fieldKey, label,
+      displayValue: formatEvidenceFieldDisplay({ ...value, unitLabel: field?.unitLabel }),
+      rangeLabel: field ? rangeFromSnapshotField(field) : null,
+      outOfStandard: value.outOfStandard,
+    };
+  });
+}
+
+function linkedReading(values: readonly SavedValue[], snapshot: unknown): string {
+  const fields = presentSavedRecordFields(values, snapshot);
+  const measurements = new Set(values.filter((v) => v.valueNumber != null).map((v) =>
+    JSON.stringify([v.groupKey || null, v.rowKey || null, v.fieldKey])
+  ));
+  const first = fields.find((f) => !f.groupKey && measurements.has(f.presentationKey)) ??
+    fields.find((f) => measurements.has(f.presentationKey)) ??
+    fields.find((f) => f.displayValue !== "—");
+  return first ? (first.groupKey ? `${first.label} · ${first.displayValue}` : first.displayValue) : "Recorded";
 }
 
 function rangeFromSnapshotField(field: {
-  minNumber: number | null;
-  maxNumber: number | null;
-  unitLabel: string | null;
+  minNumber?: number | null;
+  maxNumber?: number | null;
+  unitLabel?: string | null;
 }): string | null {
   if (field.minNumber == null && field.maxNumber == null) return null;
   const unit = field.unitLabel?.trim() ?? "";
@@ -136,6 +223,13 @@ export async function loadRunLogRecordView(input: {
   const view = await composeRunLogRecordView({
     client: input.client,
     facilityId: input.facilityId,
+    relatedPeriod: isFacilityAdministratorRole(input.session.role) ? {} :
+      await operationPeriodWhere(input.client, { facilityId: input.facilityId, departmentId: stub.departmentId }),
+    relatedOwner: detail.canViewDepartment ? {} : input.session.authKind === "employee"
+      ? { recordedByEmployeeId: input.session.uid }
+      : sessionUserIdForFk(input.session)
+        ? { recordedByUserId: input.session.uid }
+        : { id: { in: [] } },
     stub: { ...detail.record, department: stub.department },
     values: detail.record.values,
     corrections: detail.record.corrections,
@@ -155,12 +249,13 @@ export async function loadDepartmentScopedRunLogRecordView(input: {
   }
   if (!isCanonicalLogsEnabled()) return null;
 
+  const relatedPeriod = await operationPeriodWhere(input.client, input);
   const row = await input.client.operationalEvidenceRecord.findFirst({
-    where: {
+    where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
       id: input.recordId,
       facilityId: input.facilityId,
       departmentId: input.departmentId,
-    },
+    }, relatedPeriod),
     select: {
       id: true,
       departmentId: true,
@@ -191,6 +286,8 @@ export async function loadDepartmentScopedRunLogRecordView(input: {
   return composeRunLogRecordView({
     client: input.client,
     facilityId: input.facilityId,
+    relatedPeriod,
+    relatedOwner: {},
     stub: row,
     values: row.values,
     corrections: row.corrections,
@@ -198,6 +295,8 @@ export async function loadDepartmentScopedRunLogRecordView(input: {
 }
 
 async function composeRunLogRecordView(input: {
+  relatedPeriod: OperatorPeriodWhere;
+  relatedOwner: Prisma.OperationalEvidenceRecordWhereInput;
   client: PrismaClient;
   facilityId: string;
   stub: {
@@ -222,16 +321,7 @@ async function composeRunLogRecordView(input: {
     templateSnapshotJson: unknown;
     department: { name: string };
   };
-  values: Array<{
-    fieldKey: string;
-    label: string;
-    fieldType: string;
-    valueText: string | null;
-    valueNumber: number | null;
-    valueBoolean: boolean | null;
-    valueSelections: string[];
-    outOfStandard: boolean;
-  }>;
+  values: SavedValue[];
   corrections: Array<{
     id: string;
     reason: string;
@@ -240,6 +330,8 @@ async function composeRunLogRecordView(input: {
   }>;
 }): Promise<RunLogRecordView> {
   const stub = input.stub;
+  const timezone = await loadFacilityTimezone(input.client, input.facilityId);
+  const timestamp = recordTimestampFormat(timezone);
   const snapshot = parseSnapshot(stub.templateSnapshotJson);
   const catalogName = snapshot?.catalog.name ?? stub.templateName;
   const displayName =
@@ -287,9 +379,6 @@ async function composeRunLogRecordView(input: {
       : snapshot?.timingContext.cycleLabel ?? "";
 
   const status = productStatusFromEvidenceStatus(stub.status, stub.outOfStandard);
-  const snapFields = snapshot?.catalog.fields ?? [];
-  const fieldByKey = new Map(snapFields.map((f) => [f.fieldKey, f]));
-
   const attachmentRows = await input.client.operationalEvidenceAttachment.findMany({
     where: { facilityId: input.facilityId, recordId: stub.id },
     orderBy: { displaySequence: "asc" },
@@ -305,43 +394,39 @@ async function composeRunLogRecordView(input: {
   });
 
   const followUpRows = await input.client.operationalEvidenceRecord.findMany({
-    where: { facilityId: input.facilityId, followsRecordId: stub.id },
+    where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
+      facilityId: input.facilityId, departmentId: stub.departmentId,
+      logAttachmentId: stub.logAttachmentId, followsRecordId: stub.id,
+      ...input.relatedOwner,
+    }, input.relatedPeriod),
     select: {
       id: true,
       status: true,
       outOfStandard: true,
       occurredAt: true,
-      values: {
-        orderBy: { fieldKey: "asc" },
-        take: 1,
-        select: {
-          fieldType: true,
-          valueText: true,
-          valueNumber: true,
-          valueBoolean: true,
-          valueSelections: true,
-        },
-      },
+      templateSnapshotJson: true,
+      values: true,
     },
     orderBy: { recordedAt: "asc" },
   });
   const followUps = followUpRows.map((row) => {
-    const value = row.values[0];
     const status = productStatusFromEvidenceStatus(row.status, row.outOfStandard);
     return {
       id: row.id,
-      displayValue: value ? fieldDisplayValue(value) : "Recorded",
-      atLabel: row.occurredAt.toLocaleString(),
+      displayValue: linkedReading(row.values, row.templateSnapshotJson),
+      atLabel: timestamp.format(row.occurredAt),
       statusLabel: row.outOfStandard ? status.label : "In standard",
     };
   });
 
-  const activeAttachment = stub.logAttachmentId
+  const activeAttachment = stub.logAttachmentId && stub.outOfStandard
     ? await input.client.logAttachment.findFirst({
         where: {
           id: stub.logAttachmentId,
           facilityId: input.facilityId,
-          status: "ACTIVE",
+          departmentId: stub.departmentId,
+          catalogDefinition: { status: "PUBLISHED" },
+          ...attachmentWhereOn(getFacilityServiceDate(timezone)),
         },
         select: { id: true },
       })
@@ -350,56 +435,31 @@ async function composeRunLogRecordView(input: {
   let followsRecordSummary: RunLogRecordView["followsRecordSummary"] = null;
   if (stub.followsRecordId) {
     const origin = await input.client.operationalEvidenceRecord.findFirst({
-      where: { id: stub.followsRecordId, facilityId: input.facilityId },
+      where: withOperatorPeriod<Prisma.OperationalEvidenceRecordWhereInput>({
+        id: stub.followsRecordId, facilityId: input.facilityId,
+        departmentId: stub.departmentId, logAttachmentId: stub.logAttachmentId,
+        ...input.relatedOwner,
+      }, input.relatedPeriod),
       select: {
         id: true,
         templateName: true,
         occurredAt: true,
         templateSnapshotJson: true,
-        values: {
-          orderBy: { fieldKey: "asc" },
-          take: 1,
-          select: {
-            fieldType: true,
-            valueText: true,
-            valueNumber: true,
-            valueBoolean: true,
-            valueSelections: true,
-          },
-        },
+        values: true,
       },
     });
     if (origin) {
       const originSnapshot = parseSnapshot(origin.templateSnapshotJson);
-      const value = origin.values[0];
       followsRecordSummary = {
         id: origin.id,
         label: originSnapshot?.catalog.name ?? origin.templateName,
-        displayValue: value ? fieldDisplayValue(value) : "Recorded",
-        atLabel: origin.occurredAt.toLocaleString(),
+        displayValue: linkedReading(origin.values, origin.templateSnapshotJson),
+        atLabel: timestamp.format(origin.occurredAt),
       };
     }
   }
 
-  const fields = [...input.values]
-    .sort((a, b) => {
-      const aSeq = fieldByKey.get(a.fieldKey)?.displaySequence ?? Number.MAX_SAFE_INTEGER;
-      const bSeq = fieldByKey.get(b.fieldKey)?.displaySequence ?? Number.MAX_SAFE_INTEGER;
-      return aSeq - bSeq;
-    })
-    .map((v) => {
-      const snapField = fieldByKey.get(v.fieldKey);
-      return {
-        fieldKey: v.fieldKey,
-        label: "groupKey" in v && v.groupKey ? `Row ${("rowSequence" in v ? v.rowSequence : "")} · ${v.label}` : v.label,
-        displayValue: fieldDisplayValue({
-          ...v,
-          unitLabel: snapField?.unitLabel ?? null,
-        }),
-        rangeLabel: snapField ? rangeFromSnapshotField(snapField) : null,
-        outOfStandard: v.outOfStandard,
-      };
-    });
+  const fields = presentSavedRecordFields(input.values, stub.templateSnapshotJson);
 
   return {
     id: stub.id,
@@ -412,7 +472,7 @@ async function composeRunLogRecordView(input: {
     statusLabel: status.label,
     isException: status.exception,
     needsSupervisorReview: stub.status === "NEEDS_REVIEW",
-    completedAtLabel: stub.occurredAt.toLocaleString(),
+    completedAtLabel: timestamp.format(stub.occurredAt),
     completedByLabel: stub.recordedByLabel,
     operationalDateKey: toServiceDateKey(stub.operationalDate),
     catalogInstructions: snapshot?.catalog.instructions ?? null,
@@ -435,14 +495,14 @@ async function composeRunLogRecordView(input: {
     assetId: stub.assetId,
     unitId: stub.unitId,
     canCreateIssue: evidenceCanCreateIssue(stub),
-    followsRecordId: stub.followsRecordId,
+    followsRecordId: followsRecordSummary?.id ?? null,
     canRecheck: Boolean(activeAttachment && stub.outOfStandard),
     followsRecordSummary,
     followUps,
     amendments: input.corrections.map((c) => ({
       id: c.id,
       reason: c.reason,
-      atLabel: c.createdAt.toLocaleString(),
+      atLabel: timestamp.format(c.createdAt),
       byLabel: c.correctedByLabel,
     })),
     attachments: attachmentRows.map((row) => ({
@@ -452,7 +512,7 @@ async function composeRunLogRecordView(input: {
       originalFilename: row.originalFilename,
       contentType: row.contentType,
       uploadedByLabel: row.uploadedByLabel,
-      createdAtLabel: row.createdAt.toLocaleString(),
+      createdAtLabel: timestamp.format(row.createdAt),
     })),
     fields,
   };

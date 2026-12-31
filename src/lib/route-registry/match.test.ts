@@ -120,3 +120,12 @@ test("matching — pattern normalization is stable", () => {
   assert.equal(normalizeRoutePattern("/"), "/");
   assert.equal(normalizeRoutePattern("//admin//organization//"), "/admin/organization");
 });
+
+test("Log Book export is an authorized API, while record ids stay printable pages", () => {
+  const route = matchPlatformRoute("/staffing/log-book/events.csv?kind=events&department=d");
+  assert.equal(route?.pattern, "/staffing/log-book/events.csv");
+  assert.equal(route?.surface, "API");
+  assert.equal(route?.requiresDownstreamAuthorization, true);
+  assert.equal(route?.access.kind, "ROLE_RESTRICTED");
+  assert.equal(patternFor("/staffing/log-book/a-record"), "/staffing/log-book/[recordId]");
+});

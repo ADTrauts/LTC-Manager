@@ -20,6 +20,7 @@ export type LogicalAttachmentSegment = {
   unitId: string | null;
   targetDepartmentId: string | null;
   departmentId?: string | null;
+  createdAt?: Date;
 };
 
 export type LogicalLogAttachmentProjection = {
@@ -42,6 +43,10 @@ export type LogicalLogAttachmentProjection = {
 function rankCurrent(a: LogicalAttachmentSegment, b: LogicalAttachmentSegment): number {
   if (a.status === "ACTIVE" && b.status !== "ACTIVE") return -1;
   if (b.status === "ACTIVE" && a.status !== "ACTIVE") return 1;
+  // A pre-start cancellation can share its intended start with a later restoration.
+  if (a.createdAt && b.createdAt && a.createdAt.getTime() !== b.createdAt.getTime()) {
+    return b.createdAt.getTime() - a.createdAt.getTime();
+  }
   return toServiceDateKey(b.effectiveFrom).localeCompare(toServiceDateKey(a.effectiveFrom));
 }
 
@@ -102,4 +107,22 @@ export function logicalAttachmentsForBuildList(
     if (g.current.status === "INACTIVE" && !g.current.effectiveTo) return true;
     return false;
   });
+}
+
+/** Management includes ended assignments. Bulk selection still uses only the live list. */
+export function managementAssignments(
+  rows: readonly LogicalAttachmentSegment[],
+  status: LogicalAttachmentSegment["status"],
+  versions?: ReadonlyMap<string, number>,
+) {
+  const byDepartment = new Map<string, LogicalAttachmentSegment[]>();
+  for (const row of rows) {
+    const key = row.departmentId ?? "";
+    const group = byDepartment.get(key) ?? [];
+    group.push(row);
+    byDepartment.set(key, group);
+  }
+  return [...byDepartment.values()].flatMap((group) =>
+    groupLogicalLogAttachments(group, versions).filter((item) => item.current.status === status),
+  );
 }

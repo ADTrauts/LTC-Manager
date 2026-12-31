@@ -8,6 +8,7 @@ import { validateEvidenceSubmission } from "@/lib/operational-evidence/validate-
 
 import { formatEvidenceFieldDisplay } from "./evidence-field-display";
 import {
+  evaluateInspectionPreview,
   evaluateInspectionScore,
   inspectionEvidenceToCsv,
   scoreInspectionSnapshot,
@@ -441,7 +442,6 @@ test("audit export carries score, outcome, N/A, and the question response", () =
     recordForm: "INSPECTION",
     requirementSegmentId: "seg",
     attachmentStableKey: "att",
-    locationFunctionKey: null,
     spaceId: null,
     assetId: null,
     unitId: null,
@@ -449,7 +449,7 @@ test("audit export carries score, outcome, N/A, and the question response", () =
     windowStartLocal: null,
     windowEndLocal: null,
     requirementKey: "req",
-    slotState: "COMPLETED",
+    slotState: "COMPLETE",
     placeLabel: "Kitchen",
     placeLabelCertainty: "CURRENT_LABEL",
     record: {
@@ -491,4 +491,95 @@ test("canonical logs stay off by default and inspections are not a second eviden
   assert.doesNotMatch(schema, /model Finding /);
   assert.match(schema, /COMPLIANCE/);
   assert.match(readFileSync(join(root, "src/lib/canonical-logs/submit-canonical-log.ts"), "utf8"), /passingScore/);
+});
+
+test("inspection preview separates blanks, explicit N/A, real failures and changing visibility", () => {
+  const input = {
+    purposeType: "INSPECTION",
+    passingScore: 85,
+    criticalFailureForcesFailure: true,
+    fields: [
+      question("sink", "Hand sink", "sanitation", 8, { isRequired: true }),
+      question("counter", "Counter", "sanitation", 1, { isRequired: true, critical: true }),
+      question("extra", "Other", "sanitation", 1, { isRequired: false }),
+      question("hidden", "Hidden", "sanitation", 1, { isRequired: true, critical: true }),
+      question("notes", "Details", "sanitation", null),
+    ],
+    visibleFieldKeys: ["sink", "counter", "extra", "notes"],
+  };
+  const blank = evaluateInspectionPreview({
+    ...input,
+    values: [{ fieldKey: "sink", valueText: " " }, { fieldKey: "hidden", valueText: "NON_COMPLIANT" }],
+  });
+  assert.equal(blank?.previewState, "INCOMPLETE");
+  assert.deepEqual(blank?.pendingFieldKeys, ["sink", "counter"]);
+  assert.equal(blank?.percentage, null);
+  assert.equal(blank?.outcome, null);
+  assert.equal(blank?.possiblePoints, 0);
+  assert.deepEqual(blank?.exceptions, []);
+  assert.deepEqual(blank?.criticalFailures, []);
+  const na = [
+    { fieldKey: "sink", valueText: "NOT_APPLICABLE" },
+    { fieldKey: "counter", valueText: "NOT_APPLICABLE" },
+  ];
+  const excluded = evaluateInspectionPreview({ ...input, values: na });
+  assert.equal(excluded?.previewState, "NOT_APPLICABLE");
+  assert.equal(excluded?.percentage, null);
+  assert.deepEqual(excluded?.pendingFieldKeys, []);
+  assert.deepEqual(excluded?.exceptions, []);
+  const rule = evaluateInspectionPreview({
+    ...input, values: na, requiredFieldKeys: ["sink", "counter", "extra"],
+  });
+  assert.equal(rule?.previewState, "INCOMPLETE");
+  assert.deepEqual(rule?.pendingFieldKeys, ["extra"]);
+  const failure = { fieldKey: "counter", valueText: "NON_COMPLIANT" };
+  const partial = evaluateInspectionPreview({ ...input, values: [failure] });
+  assert.equal(partial?.previewState, "INCOMPLETE");
+  assert.equal(partial?.percentage, null);
+  assert.equal(partial?.outcome, null);
+  assert.deepEqual(partial?.sectionScores, []);
+  assert.deepEqual(partial?.criticalFailures.map((v) => v.fieldKey), ["counter"]);
+  assert.equal(partial?.exceptions.length, 1);
+  const values = [failure, { fieldKey: "sink", valueText: "COMPLIANT" }];
+  const scored = evaluateInspectionPreview({ ...input, values });
+  assert.equal(scored?.previewState, "SCORED");
+  assert.equal(scored?.percentage, 88.9);
+  assert.equal(scored?.outcome, "FAIL");
+  assert.equal(scored?.criticalFailures.length, 1);
+  assert.equal(evaluateInspectionPreview({
+    ...input, values, criticalFailureForcesFailure: false,
+  })?.outcome, "PASS_WITH_EXCEPTIONS");
+  assert.equal(evaluateInspectionPreview({
+    ...input, values, visibleFieldKeys: ["notes"],
+  })?.previewState, "UNSCORED");
+  assert.equal(evaluateInspectionPreview({ ...input, purposeType: "LOG", values }), null);
+});
+
+test("inspection preview counts zero and false, withholds invalid drafts and keeps valid answers aligned with final scoring", () => {
+  const input = {
+    purposeType: "INSPECTION",
+    passingScore: 80,
+    fields: [
+      { fieldKey: "ppm", label: "Reading", fieldType: "NUMBER", minNumber: 1, unitLabel: "ppm", scoreWeight: 3 },
+      { fieldKey: "clean", label: "Clean", fieldType: "YES_NO", scoreWeight: 1 },
+    ],
+    visibleFieldKeys: ["ppm", "clean"],
+  };
+  const incomplete = evaluateInspectionPreview({
+    ...input, values: [{ fieldKey: "ppm", valueNumber: Number.NaN }],
+  });
+  assert.deepEqual(incomplete?.pendingFieldKeys, ["ppm", "clean"]);
+  assert.deepEqual(incomplete?.exceptions, []);
+  const values = [{ fieldKey: "ppm", valueNumber: 0 }, { fieldKey: "clean", valueBoolean: false }];
+  const preview = evaluateInspectionPreview({ ...input, values });
+  assert.equal(preview?.previewState, "SCORED");
+  assert.deepEqual(preview?.pendingFieldKeys, []);
+  assert.equal(preview?.exceptions.length, 2);
+  assert.equal(preview?.exceptions.find((v) => v.fieldKey === "ppm")?.display, "0 ppm");
+  assert.equal(preview?.percentage, 0);
+  assert.equal(preview?.outcome, "FAIL");
+  assert.deepEqual(preview, {
+    ...evaluateInspectionScore({ ...input, values }),
+    previewState: "SCORED", pendingFieldKeys: [],
+  });
 });

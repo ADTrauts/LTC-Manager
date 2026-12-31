@@ -63,6 +63,7 @@ export async function POST(request: Request) {
     primaryDepartmentId: session.primaryDepartmentId ?? undefined,
     kioskUnitAccessWarning: session.kioskUnitAccessWarning === true ? true : undefined,
     sessionVersion: liveVersion,
+    deviceSessionId: session.deviceSessionId,
   });
 
   const response = NextResponse.json({ ok: true });

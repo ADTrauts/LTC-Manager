@@ -205,7 +205,19 @@ test(
           effectiveFromKey: "2026-09-01",
         });
       }
-      const dietaryAttachment = await attach(dietary.id, dietaryPlace.asset.id);
+      // Two managers confirm the same new placement. No row exists to lock yet.
+      const placements = await Promise.allSettled([
+        attach(dietary.id, dietaryPlace.asset.id),
+        attach(dietary.id, dietaryPlace.asset.id),
+      ]);
+      const placed = placements.find((result) => result.status === "fulfilled");
+      const conflict = placements.find((result) => result.status === "rejected");
+      assert.ok(placed && conflict);
+      assert.match(String(conflict.reason), /already exists/);
+      const dietaryAttachment = placed.value;
+      assert.equal(await prisma.logAttachment.count({
+        where: { facilityId: facility.id, assetId: dietaryPlace.asset.id, catalogStableKey: cooler.stableKey },
+      }), 1);
       const evsAttachment = await attach(evs.id, evsPlace.asset.id);
       const plantAttachment = await attach(plant.id, plantPlace.asset.id);
 
@@ -306,7 +318,8 @@ test(
       const morning = requirements(dietaryAttachment, "2026-09-13")[0]!;
       const afternoon = requirements(dietaryAttachment, "2026-09-13")[1]!;
 
-      const inRange = await submitCanonicalLogSubmission(actor, {
+      const morningInput = {
+        clientCommandId: `morning-${suffix}`,
         facilityId: facility.id,
         departmentId: dietary.id,
         logAttachmentId: dietaryAttachment.id,
@@ -319,7 +332,12 @@ test(
         values: [{ fieldKey: "cooler_temperature", valueNumber: 38 }],
         client: prisma,
         now: new Date("2026-09-13T14:05:00.000Z"),
-      });
+      };
+      const [inRange, retry] = await Promise.all([
+        submitCanonicalLogSubmission(actor, morningInput),
+        submitCanonicalLogSubmission(actor, morningInput),
+      ]);
+      assert.equal(retry.id, inRange.id);
       assert.equal(inRange.outOfStandard, false);
       assert.equal(
         await prisma.notificationOutbox.count({
@@ -328,7 +346,7 @@ test(
         0,
       );
 
-      const failed = await submitCanonicalLogSubmission(actor, {
+      const afternoonInput = {
         facilityId: facility.id,
         departmentId: dietary.id,
         logAttachmentId: dietaryAttachment.id,
@@ -343,7 +361,21 @@ test(
         clientCommandId: `fail-${suffix}`,
         client: prisma,
         now: new Date("2026-09-13T15:30:00.000Z"),
-      });
+      };
+      // Independent client IDs refer to one scheduled check. Only the winner
+      // may persist evidence or enqueue an alert, regardless of device order.
+      const attempts = await Promise.allSettled([
+        submitCanonicalLogSubmission(actor, afternoonInput),
+        submitCanonicalLogSubmission(actor, { ...afternoonInput, clientCommandId: `second-${suffix}` }),
+      ]);
+      const saved = attempts.find((result) => result.status === "fulfilled");
+      const duplicate = attempts.find((result) => result.status === "rejected");
+      assert.ok(saved && duplicate);
+      assert.match(String(duplicate.reason), /already been completed/);
+      const failed = saved.value;
+      assert.equal(await prisma.operationalEvidenceRecord.count({
+        where: { facilityId: facility.id, logRequirementKey: afternoon.requirementKey },
+      }), 1);
       assert.equal(failed.outOfStandard, true);
       const evidenceRows = await prisma.notificationOutbox.findMany({
         where: { facilityId: facility.id, eventType: "evidence.failed" },
@@ -355,20 +387,12 @@ test(
       assert.equal(failedPayload.recordId, failed.id);
       assert.equal(Object.values(failedPayload).includes(55), false);
 
-      const replay = await submitCanonicalLogSubmission(actor, {
-        facilityId: facility.id,
-        departmentId: dietary.id,
-        logAttachmentId: dietaryAttachment.id,
-        requirementKey: afternoon.requirementKey,
-        operationalDateKey: "2026-09-13",
-        windowStartLocal: afternoon.windowStartLocal,
-        windowEndLocal: afternoon.windowEndLocal,
-        occurredAt: new Date("2026-09-13T15:30:00.000Z"),
-        correctiveActionText: "Moved product to a working cooler",
-        values: [{ fieldKey: "cooler_temperature", valueNumber: 55 }],
-        clientCommandId: `fail-${suffix}`,
-        client: prisma,
-      });
+      const retryInput = { ...afternoonInput, clientCommandId: failed.clientCommandId };
+      await assert.rejects(
+        submitCanonicalLogSubmission(actor, { ...retryInput, cycleLabel: "Different round" }),
+        /submission ID was already used/,
+      );
+      const replay = await submitCanonicalLogSubmission(actor, retryInput);
       assert.equal(replay.id, failed.id);
       assert.equal(
         await prisma.notificationOutbox.count({

@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 
 import { hasAtLeastRole } from "@/lib/access";
 import { getSession } from "@/lib/auth";
+import { staffLogsLandingHref } from "@/lib/canonical-logs/run-nav";
+import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
 
 type LogsPageProps = {
   searchParams: Promise<{ assignmentId?: string; tab?: string }>;
@@ -26,6 +28,9 @@ export default async function LogsPage({ searchParams }: LogsPageProps) {
 
   const session = await getSession();
   if (!session?.facilityId) redirect("/login");
+
+  const landing = staffLogsLandingHref(session, isCanonicalLogsEnabled());
+  if (landing) redirect(landing);
 
   if (!hasAtLeastRole(session.role, "SUPERVISOR")) {
     return (

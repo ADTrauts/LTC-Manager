@@ -1,3 +1,4 @@
+import { formatLocalDateLabel } from "@/lib/canonical-logs/evidence-field-display";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { unstable_noStore as noStore } from "next/cache";
@@ -10,6 +11,7 @@ import { getSession } from "@/lib/auth";
 import { loadRunLogRecordView } from "@/lib/canonical-logs/load-run-log-record";
 import { loadRecordFlag } from "@/lib/explanations/load-record-review";
 import { isCanonicalLogsEnabled } from "@/lib/feature-flags";
+import { logBookDayHref } from "@/lib/operational-evidence/log-book";
 import { prisma } from "@/lib/prisma";
 
 type Props = {
@@ -62,7 +64,10 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
               Back to Logs
             </Link>
             {hasAtLeastRole(session.role, "SUPERVISOR") && session.authMethod !== "QUICK_PIN" ? (
-              <Link href="/staffing/log-book" className="underline-offset-2 hover:underline">
+              <Link
+                href={logBookDayHref(view.departmentId, view.operationalDateKey)}
+                className="underline-offset-2 hover:underline"
+              >
                 Log Book
               </Link>
             ) : null}
@@ -109,12 +114,12 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
         <p className="text-xs text-zinc-600">
           {view.departmentName}
           {view.timingContextLabel ? ` · ${view.timingContextLabel}` : ""}
-          {` · ${view.operationalDateKey}`}
+          {` · ${formatLocalDateLabel(view.operationalDateKey)}`}
         </p>
         <p className="text-xs text-zinc-500">
           {view.completedAtLabel}
           {view.completedByLabel ? ` · ${view.completedByLabel}` : ""}
-          {view.catalogVersion != null ? ` · Catalog version ${view.catalogVersion}` : ""}
+          {view.catalogVersion != null ? ` · Form version ${view.catalogVersion}` : ""}
         </p>
 
         <RecordFlagExplanation flag={flag} />
@@ -280,7 +285,7 @@ export default async function CanonicalLogRecordPage({ params, searchParams }: P
 
         <ul id="recorded-values" tabIndex={-1} className="scroll-mt-24 divide-y divide-zinc-100 rounded-md border border-zinc-100">
           {view.fields.map((field) => (
-            <li key={field.label} className="px-3 py-2">
+            <li key={field.presentationKey} className="px-3 py-2">
               <p className="text-sm font-medium text-zinc-900">{field.label}</p>
               <p className="text-sm text-zinc-800">{field.displayValue}</p>
               {field.rangeLabel ? (
