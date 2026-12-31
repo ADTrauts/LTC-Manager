@@ -12,12 +12,16 @@ import type { ExceptionFirstLocationBoardView } from "@/lib/locations/exception-
 
 export function ExceptionFirstLocationsBoard({
   board,
+  prompts = [],
+  roomOrder = [],
   projectionError,
   canConfigureFacility,
   lensSummary,
   departmentLabel,
 }: {
   board: ExceptionFirstLocationBoardView;
+  prompts?: readonly { spaceId: string; name: string; place: string; href: string; label: string }[];
+  roomOrder?: readonly string[];
   projectionError: string | null;
   canConfigureFacility: boolean;
   lensSummary: string | null;
@@ -40,6 +44,9 @@ export function ExceptionFirstLocationsBoard({
     </Link>
   ) : null;
 
+  const order = new Map(roomOrder.map((id, index) => [id, index]));
+  const rows = [...board.cards, ...prompts].sort((a, b) =>
+    (order.get(a.spaceId) ?? Infinity) - (order.get(b.spaceId) ?? Infinity));
   let body: ReactNode;
 
   if (projectionError) {
@@ -52,7 +59,7 @@ export function ExceptionFirstLocationsBoard({
         data-testid="locations-unavailable"
       />
     );
-  } else if (board.spaceCount === 0) {
+  } else if (rows.length === 0) {
     body = (
       <EmptyState
         icon="locations"
@@ -72,7 +79,17 @@ export function ExceptionFirstLocationsBoard({
         className={`${operationalListShellClass} divide-y divide-zinc-200`}
         data-testid="exception-first-locations"
       >
-        {board.cards.map((card) => (
+        {rows.map((card) => "label" in card ? (
+          <li key={card.spaceId}>
+            <Link href={card.href} className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-zinc-50">
+              <span className="font-medium text-zinc-900">
+                {card.name}
+                {card.place ? <span className="block text-sm font-normal text-zinc-600">{card.place}</span> : null}
+              </span>
+              <span className="text-sm font-medium underline underline-offset-2">{card.label}</span>
+            </Link>
+          </li>
+        ) : (
           <ExceptionFirstLocationCard key={card.spaceId} card={card} />
         ))}
       </ul>

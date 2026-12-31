@@ -15,6 +15,7 @@ import { TodaysMenuBlock } from "@/components/unit-workspace/todays-menu-block";
 import type { MenuResolutionResult } from "@/lib/menu-runtime";
 
 type Props = {
+  roomContext?: { name: string; readOnly: boolean; canReport: boolean };
   view: SpaceWorkspaceViewModel;
   extras?: Partial<Record<SpaceWorkspaceSectionId, ReactNode>>;
   todaysMenu?: MenuResolutionResult | null;
@@ -64,13 +65,7 @@ function sectionOrderClass(
   }
 }
 
-function Overview({
-  view,
-  todaysMenu,
-}: {
-  view: SpaceWorkspaceViewModel;
-  todaysMenu?: MenuResolutionResult | null;
-}) {
+function Overview({ view, todaysMenu, roomContext }: Props) {
   const card = view.card;
   const hierarchy = view.identity.breadcrumbs.map((row) => row.label).join(" → ");
   const happeningLine = [card.happeningLabel, card.cycleLabel]
@@ -88,7 +83,7 @@ function Overview({
         subtitle={[hierarchy, card.place].filter(Boolean).join(" · ")}
         compact
         actions={
-          view.configureHref ? (
+          !roomContext?.readOnly && view.configureHref ? (
             <Link
               href={view.configureHref}
               className="inline-flex min-h-11 items-center text-sm font-medium text-zinc-800 underline underline-offset-2"
@@ -99,6 +94,11 @@ function Overview({
         }
       />
 
+      {roomContext ? (
+        <p className="text-sm font-medium text-zinc-700">
+          {roomContext.name}{roomContext.readOnly ? " · View only" : ""}
+        </p>
+      ) : null}
       <div className="space-y-2" data-testid="space-workspace-answers">
         <StatusBadge variant={card.badge.variant} prominence={card.badge.prominence}>
           {card.badge.label}
@@ -177,7 +177,7 @@ function Coverage({ view }: { view: SpaceWorkspaceViewModel }) {
   );
 }
 
-function Evidence({ view }: { view: SpaceWorkspaceViewModel }) {
+function Evidence({ view, roomContext }: Props) {
   return (
     <Card id={spaceWorkspaceAnchorId("evidence")} title="Work & Evidence">
       {view.retiredLogsTab ? (
@@ -205,7 +205,8 @@ function Evidence({ view }: { view: SpaceWorkspaceViewModel }) {
                       <p className="text-xs text-zinc-600">{item.windowLabel}</p>
                     ) : null}
                   </div>
-                  {item.href && item.actionLabel ? (
+                  {item.href && item.actionLabel && (!roomContext?.readOnly ||
+                    item.productState === "COMPLETED" || item.productState === "COMPLETED_WITH_EXCEPTION") ? (
                     <Link
                       href={item.href}
                       className="inline-flex min-h-11 min-w-[7rem] items-center justify-center rounded-md border border-zinc-900 bg-zinc-900 px-3 text-sm font-medium text-white"
@@ -219,7 +220,7 @@ function Evidence({ view }: { view: SpaceWorkspaceViewModel }) {
           </div>
         ))
       )}
-      {view.evidence.logBookHref ? (
+      {!roomContext?.readOnly && view.evidence.logBookHref ? (
         <Link
           href={view.evidence.logBookHref}
           className="inline-flex min-h-11 items-center text-sm font-medium text-zinc-800 underline underline-offset-2"
@@ -231,24 +232,20 @@ function Evidence({ view }: { view: SpaceWorkspaceViewModel }) {
   );
 }
 
-function Assets({
-  view,
-  extra,
-}: {
-  view: SpaceWorkspaceViewModel;
-  extra?: ReactNode;
-}) {
+function Assets({ view, extra, roomContext }: Props & { extra?: ReactNode }) {
   return (
     <Card id={spaceWorkspaceAnchorId("assets")} title="Assets & Issues">
-      <p className="mb-3">
-        <Link
-          href={view.assets.reportProblemHref}
-          className="text-sm font-medium underline underline-offset-2"
-          data-testid="space-report-problem"
-        >
-          Report a problem
-        </Link>
-      </p>
+      {roomContext?.canReport !== false ? (
+        <p className="mb-3">
+          <Link
+            href={view.assets.reportProblemHref}
+            className="text-sm font-medium underline underline-offset-2"
+            data-testid="space-report-problem"
+          >
+            Report a problem
+          </Link>
+        </p>
+      ) : null}
       {view.assets.items.length === 0 ? (
         <p className="text-sm text-zinc-600">No local assets.</p>
       ) : (
@@ -285,9 +282,11 @@ function Assets({
                 <Link href={asset.href} className="text-sm underline underline-offset-2">
                   Open asset
                 </Link>
-                <Link href={asset.reportHref} className="text-sm underline underline-offset-2">
-                  Report problem
-                </Link>
+                {roomContext?.canReport !== false ? (
+                  <Link href={asset.reportHref} className="text-sm underline underline-offset-2">
+                    Report problem
+                  </Link>
+                ) : null}
               </div>
             </li>
           ))}
@@ -373,7 +372,7 @@ function Today({ view }: { view: SpaceWorkspaceViewModel }) {
   );
 }
 
-export function SpaceWorkspaceView({ view, extras, todaysMenu }: Props) {
+export function SpaceWorkspaceView({ view, extras, todaysMenu, roomContext }: Props) {
   const employee = view.sectionOrder[1] === "evidence";
   const present = new Set(view.sections.filter((row) => row.present).map((row) => row.id));
   const focusId =
@@ -394,7 +393,7 @@ export function SpaceWorkspaceView({ view, extras, todaysMenu }: Props) {
           if (id === "assets" && extras?.assets) {
             return (
               <div key={id} className={sectionOrderClass(id, employee)}>
-                <Assets view={view} extra={extras.assets} />
+                <Assets view={view} roomContext={roomContext} extra={extras.assets} />
               </div>
             );
           }
@@ -412,7 +411,7 @@ export function SpaceWorkspaceView({ view, extras, todaysMenu }: Props) {
           case "overview":
             return (
               <div key={id} className={className}>
-                <Overview view={view} todaysMenu={todaysMenu} />
+                <Overview view={view} roomContext={roomContext} todaysMenu={todaysMenu} />
               </div>
             );
           case "coverage":
@@ -424,13 +423,13 @@ export function SpaceWorkspaceView({ view, extras, todaysMenu }: Props) {
           case "evidence":
             return (
               <div key={id} className={className}>
-                <Evidence view={view} />
+                <Evidence view={view} roomContext={roomContext} />
               </div>
             );
           case "assets":
             return (
               <div key={id} className={className}>
-                <Assets view={view} extra={extras?.assets} />
+                <Assets view={view} roomContext={roomContext} extra={extras?.assets} />
               </div>
             );
           case "milestones":

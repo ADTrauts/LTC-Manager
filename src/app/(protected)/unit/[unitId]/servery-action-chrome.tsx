@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 
 import { OfflineConflictReview } from "@/components/offline/offline-conflict-review";
 import { OfflineServeryControls } from "@/components/offline/offline-servery-controls";
-import { sessionUserIdForFk, type AppJwtPayload } from "@/lib/auth"
+import { sessionUserIdForFk } from "@/lib/auth";
 import type { FacilitySession } from "@/lib/auth";
 import { DEVICE_FACILITY_COOKIE, DEVICE_UNIT_COOKIE } from "@/lib/device-cookie";
 import { actorRefForSession } from "@/lib/offline/resolve-milestone-actor";
@@ -25,6 +25,8 @@ import {
 export async function renderServeryActionChrome(input: {
   session: FacilitySession;
   unitId: string;
+  /** Already resolved on the server for this room. Employee callers retain their own path. */
+  roomDepartmentId?: string;
   timezone: string;
   now: Date;
 }) {
@@ -34,11 +36,13 @@ export async function renderServeryActionChrome(input: {
   const end = new Date(start);
   end.setUTCDate(end.getUTCDate() + 1);
 
-  const runDepartment = await resolveRunPresentationDepartment({
-    facilityId: input.session.facilityId,
-    activeDepartmentId: null,
-    unitId: input.unitId,
-  });
+  const runDepartment = input.roomDepartmentId
+    ? { id: input.roomDepartmentId }
+    : await resolveRunPresentationDepartment({
+        facilityId: input.session.facilityId,
+        activeDepartmentId: null,
+        unitId: input.unitId,
+      });
   const runModel = runDepartment
     ? await loadPublishedRunModel({
         facilityId: input.session.facilityId,
