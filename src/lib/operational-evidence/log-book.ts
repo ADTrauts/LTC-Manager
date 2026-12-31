@@ -18,6 +18,7 @@ import {
   requireEvidenceLogBook,
   resolveEvidenceAuthority,
 } from "./evidence-authority";
+import { logBookRoomChoices, selectedRoomLabel, type RoomReader } from "./record-room-choices";
 import type { EvidenceLogBookFilters } from "./types";
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -338,13 +339,8 @@ export async function logBookChoices(session: FacilitySession, filters: LogBookF
       after = batch[batch.length - 1]!.id;
     }
   }
-  if (rooms.size) {
-    const names = await prisma.unitSpace.findMany({
-      where: { id: { in: [...rooms.keys()] }, facilityId }, select: { id: true, name: true },
-    });
-    for (const room of names) if (rooms.get(room.id) === "Room") rooms.set(room.id, room.name);
-  }
-  return { assets, equipment, rooms, forms };
+  const roomChoices = await logBookRoomChoices(prisma, facilityId, departmentId, rooms);
+  return { assets, equipment, rooms: roomChoices, forms };
 }
 
 function csvCell(value: string) {
@@ -353,6 +349,19 @@ function csvCell(value: string) {
 }
 
 type RegisterEntry = Awaited<ReturnType<typeof searchEvidenceRecords>>["records"][number];
+
+/** Use only after the event register has been authorized and filtered by savedRoomPredicate. */
+export async function eventRegisterRoomLabel(
+  facilityId: string, spaceId: string | null | undefined, rows: readonly RegisterEntry[], client: RoomReader = prisma,
+): Promise<string | null> {
+  if (!spaceId) return null;
+  const match = rows.find(row => row.facilityId === facilityId && (
+    row.spaceId === spaceId ||
+    (row.spaceId == null && row.assetId && row.placeLabelSnapshot != null && equipmentRoomId(row.templateSnapshotJson) === spaceId)
+  ));
+  return match ? selectedRoomLabel(client, facilityId, spaceId, [{ spaceId, departmentId: match.departmentId }]) : null;
+}
+
 export function eventRegisterCsv(rows: readonly RegisterEntry[], departmentName: string): string {
   const lines = [["Record ID", "Department", "Service date", "Occurred (UTC)", "Recorded (UTC)", "Form",
     "Version", "Place at capture", "Unit ID", "Room ID", "Equipment ID", "Recorded by", "Status",

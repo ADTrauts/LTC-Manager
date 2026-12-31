@@ -31,6 +31,7 @@ import {
   type PresentedWorkOrders,
   type ReviewSummaryItem,
 } from "./present-operational-review-day";
+import { roomChoiceLabels } from "./room-choice-labels";
 import type { OperationalReviewDayViewModel, OperationalReviewRangeViewModel } from "./types";
 
 export type PresentedRangeDayRow = {
@@ -478,14 +479,7 @@ export function presentOperationalReviewRange(
     });
   }
 
-  const locationOptions = new Map<string, string>();
-  for (const day of model.days) {
-    for (const location of day.locations) {
-      if (!locationOptions.has(location.spaceId)) {
-        locationOptions.set(location.spaceId, location.displayLabel);
-      }
-    }
-  }
+  const locationOptions = roomChoiceLabels(model.days.flatMap((day) => day.locations));
 
   const partialEvidence = scopedDays.some(
     (day) =>

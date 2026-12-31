@@ -1,6 +1,7 @@
 export function complianceReportFilename(input: {
   facilityName: string;
   templateName: string;
+  roomLabel?: string | null;
   fromDateKey: string;
   toDateKey: string;
   extension: "pdf" | "xlsx" | "csv";
@@ -10,7 +11,9 @@ export function complianceReportFilename(input: {
   const from = input.fromDateKey;
   const to = input.toDateKey;
   const span = from === to ? from : `${from}_to_${to}`;
-  return `${facility}_${template}_${span}.${input.extension}`;
+  // CSV has no filter sheet. Keep its columns and the captured location unchanged.
+  const room = sanitizeReportToken(input.roomLabel ?? "").slice(0, 48);
+  return [facility, template, room, span].filter(Boolean).join("_") + "." + input.extension;
 }
 
 export function sanitizeReportToken(value: string): string {
