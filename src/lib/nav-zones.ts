@@ -53,6 +53,7 @@ type NavZonePathRule = { pathPrefix: string; zone: NavZone };
 export const NAV_ZONE_PATH_RULES: NavZonePathRule[] = (
   [
     { pathPrefix: "/workspace", zone: "WORKSPACE" },
+    { pathPrefix: "/calendar", zone: "WORKSPACE" },
     { pathPrefix: "/dashboard", zone: "OPERATIONS_CENTER" },
     { pathPrefix: "/unit", zone: "LOCATIONS" },
     { pathPrefix: "/units", zone: "LOCATIONS" },

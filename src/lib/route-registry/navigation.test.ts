@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { APP_ROLES, type AppRole } from "@/lib/access";
+import { resolveProductAreaLabel, resolveProductModeForPath } from "@/lib/product-mode";
 import { authorizeRoute, roleMayAccessRoute } from "@/lib/route-registry/authorize";
 import { platformNavItemsForRole } from "@/lib/route-registry/navigation";
 import { PLATFORM_ROUTES } from "@/lib/route-registry/platform-routes";
@@ -48,6 +49,32 @@ test("navigation — the Run overview opens the Dashboard", () => {
   const dashboard = items.find((item) => item.label === "Dashboard");
   assert.equal(dashboard?.href, "/dashboard");
   assert.equal(dashboard?.zone, "WORKSPACE");
+});
+
+test("Run Calendar requires explicit visibility and the manager role floor", () => {
+  for (const role of APP_ROLES) {
+    const allowed = ["MANAGER", "GM", "FACILITY_ADMINISTRATOR"].includes(role);
+    assert.equal(hrefsFor(role).includes("/calendar"), false);
+    assert.equal(hrefsFor(role, { runCalendarVisible: false }).includes("/calendar"), false);
+    assert.equal(hrefsFor(role, { runCalendarVisible: true }).includes("/calendar"), allowed);
+    assert.equal(roleMayAccessRoute("/calendar", role, FLAGS), allowed);
+  }
+  const nav = platformNavItemsForRole("MANAGER", { runCalendarVisible: true });
+  assert.deepEqual(nav.slice(0, 3).map((item) => item.href), ["/dashboard", "/calendar", "/units"]);
+  assert.equal(nav[1]?.label, "Calendar");
+  assert.equal(nav[1]?.zone, "WORKSPACE");
+  assert.equal(resolveProductModeForPath("/calendar?view=Day"), "RUN");
+  assert.equal(resolveProductAreaLabel("/calendar"), "Calendar");
+  assert.equal(resolveProductModeForPath("/build/departments/dietary/calendar"), "BUILD");
+});
+
+test("Calendar uses an exact facility route and still requires a downstream check", () => {
+  const registered = PLATFORM_ROUTES.find((route) => route.pattern === "/calendar");
+  assert.equal(registered?.requiresDownstreamAuthorization, true);
+  const anonymous = { pathname: "/calendar", role: null, featureFlags: FLAGS };
+  assert.equal(authorizeRoute(anonymous).outcome, "REQUIRE_AUTHENTICATION");
+  assert.notEqual(authorizeRoute({ ...anonymous, sessionScope: "partner" }).outcome, "ALLOW");
+  assert.equal(authorizeRoute({ ...anonymous, pathname: "/calendar/other", role: "MANAGER" }).outcome, "NOT_FOUND");
 });
 
 test("navigation — items are ordered by the registry order", () => {

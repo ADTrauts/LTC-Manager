@@ -5,6 +5,7 @@ import {
   Briefcase,
   Building2,
   CalendarClock,
+  CalendarDays,
   CheckCircle2,
   ChefHat,
   ChevronDown,
@@ -41,6 +42,7 @@ export const AppIcons = {
   operationsCenter: LayoutDashboard,
   /** New Dashboard nav mark. Same glyph; the key changes only while DASHBOARD_V2 is on. */
   dashboard: LayoutDashboard,
+  calendar: CalendarDays,
   todaysWork: CalendarClock,
   locations: MapPin,
   employees: Users,
@@ -84,6 +86,7 @@ export const NAV_PATH_ICON_KEYS: Partial<Record<string, AppIconKey>> = {
   "/build": "operationalMode",
   "/workspace": "operationsCenter",
   "/dashboard": "operationsCenter",
+  "/calendar": "calendar",
   "/today": "todaysWork",
   "/staffing/templates": "logs",
   "/staffing/log-book": "logs",

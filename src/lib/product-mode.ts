@@ -69,6 +69,7 @@ export const PRODUCT_MODE_PATH_RULES: ModePathRule[] = (
     // ── RUN — operational surfaces (default) ───────────────────────────────
     { pathPrefix: "/workspace", mode: "RUN", label: "Dashboard" },
     { pathPrefix: "/dashboard", mode: "RUN", label: "Dashboard" },
+    { pathPrefix: "/calendar", mode: "RUN", label: "Calendar" },
     { pathPrefix: "/today", mode: "RUN", label: "Today's Work" },
     { pathPrefix: "/units", mode: "RUN", label: "Locations" },
     { pathPrefix: "/unit", mode: "RUN", label: "Location Runtime" },

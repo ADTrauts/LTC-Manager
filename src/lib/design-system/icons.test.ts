@@ -11,6 +11,7 @@ import {
 
 test("resolveNavIconKey maps primary shell routes", () => {
   assert.equal(resolveNavIconKey("/dashboard"), "dashboard");
+  assert.equal(resolveNavIconKey("/calendar?view=Week"), "calendar");
   assert.equal(resolveNavIconKey("/today"), "todaysWork");
   assert.equal(resolveNavIconKey("/reports"), "review");
   assert.equal(resolveNavIconKey("/admin"), "administration");

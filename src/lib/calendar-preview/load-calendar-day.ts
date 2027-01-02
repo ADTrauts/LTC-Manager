@@ -14,7 +14,13 @@ import type { OperationalCycleDefinition } from "@/lib/operational-cycles/types"
 import { facilityLocalDateToServiceDate, toServiceDateKey } from "@/lib/operational-time/service-date";
 import { projectCalendarCoverage } from "@/lib/scheduling/coverage-expectations/calendar-coverage";
 
-import { loadPreviewAccess, PreviewAccessError, type PreviewAccess, type PreviewSession } from "./authority";
+import {
+  authorizeRunCalendar,
+  loadPreviewAccess,
+  PreviewAccessError,
+  type PreviewAccess,
+  type PreviewSession,
+} from "./authority";
 import { loadAuthorizedCalendarCoverage, loadAuthorizedCalendarRhythm } from "./data";
 
 const REFUSAL = "The Calendar day is unavailable for this date and scope.";
@@ -100,6 +106,7 @@ async function prepareCalendarDay(
   departmentId: string,
   serviceDateKey: string,
   asOf: Date,
+  surface: "preview" | "run" = "preview",
 ): Promise<{ scope: PreviewAccess; input: CalendarDayProjectionInput }> {
   const facilityId = session && typeof session.facilityId === "string" ? session.facilityId : "";
   if (!nonempty(facilityId) || !nonempty(departmentId)) refuse();
@@ -107,7 +114,8 @@ async function prepareCalendarDay(
   const capturedDate = captureDate(serviceDateKey);
   const capturedInstant = captureInstant(asOf);
 
-  const scope = await loadPreviewAccess(
+  const authorize = surface === "run" ? authorizeRunCalendar : loadPreviewAccess;
+  const scope = await authorize(
     tx,
     session,
     capturedDepartmentId,
@@ -172,7 +180,7 @@ async function prepareCalendarDay(
 }
 
 /**
- * Internal manager reader for one future Calendar day.
+ * Internal manager reader. Only the Run surface can also read facility today.
  * The caller supplies an authenticated server session, evaluation instant and a
  * read-only repeatable-read transaction. This function does not open a client.
  */
@@ -182,9 +190,20 @@ export async function loadCalendarDayForManager(
   departmentId: string,
   serviceDateKey: string,
   asOf: Date,
-): Promise<CalendarDayCycle[]> {
-  const { input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf);
-  return projectCalendarDay(input);
+  surface: "preview" | "run" = "preview",
+): Promise<Array<CalendarDayCycle & { runUsual?: { startsAt: string; endsAt: string } }>> {
+  const { input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf, surface);
+  // projectCalendarDay checks period identity, placement, exact saved windows,
+  // and operator governance. Only carry the verified comparison to Run.
+  const projected = projectCalendarDay(input);
+  const active = input.source.activations[0];
+  if (surface !== "run" || !active || input.source.activations.length !== 1) return projected;
+  const usual = active.ordinary.periods.filter(period =>
+    period.id === active.ordinaryPeriodId && period.stableKey === active.ordinaryStableKey);
+  const { startsAt, endsAt } = usual[0] ?? {};
+  if (usual.length !== 1 || !startsAt || !endsAt) return projected;
+  return projected.map(cycle => cycle.calendarApproval?.id === active.id
+    ? { ...cycle, runUsual: { startsAt, endsAt } } : cycle);
 }
 
 /** Forecast only. Use the caller's authenticated session and read-only repeatable-read transaction. */
@@ -194,9 +213,10 @@ export async function loadCalendarCoverageForManager(
   departmentId: string,
   serviceDateKey: string,
   asOf: Date,
+  surface: "preview" | "run" = "preview",
 ): Promise<ReturnType<typeof projectCalendarCoverage>> {
   try {
-    const { scope, input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf);
+    const { scope, input } = await prepareCalendarDay(tx, session, departmentId, serviceDateKey, asOf, surface);
     const templates = await loadAuthorizedCalendarCoverage(tx, scope);
     return projectCalendarCoverage({
       ...input,

@@ -42,7 +42,7 @@ export async function ManagerCalendarPage({
   const result: ManagerCalendarResult = await load(session, departmentId, searchParams);
   if (result.status === "denied") notFound();
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-3">
       <Link href={departmentPath} prefetch={false} className="text-sm underline underline-offset-2">
         Back to Department
       </Link>

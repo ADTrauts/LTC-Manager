@@ -418,3 +418,140 @@ test(
       await rejectsCode(f.read(f.session, "2026-12-10"), "UNAVAILABLE");
     }),
 );
+
+test(
+  "Calendar place labels distinguish same-named authorized rooms without listing unauthorized places",
+  { skip },
+  () =>
+    withDb(async (db) => {
+      const f = await fixture(db);
+      const { facilityId, departmentId } = f;
+      const other = await db.department.create({
+        data: { facilityId, key: "EVS", name: "Private other Department" },
+      });
+      const floor1 = await db.unit.create({
+        data: { facilityId, name: "Floor 1", unitType: "OTHER", hierarchyRole: "FLOOR" },
+      });
+      const floor2 = await db.unit.create({
+        data: { facilityId, name: "Floor 2", unitType: "OTHER", hierarchyRole: "FLOOR" },
+      });
+      const west1 = await db.unit.create({
+        data: {
+          facilityId,
+          name: "West",
+          unitType: "OTHER",
+          hierarchyRole: "NEIGHBORHOOD",
+          parentUnitId: floor1.id,
+        },
+      });
+      const west2 = await db.unit.create({
+        data: {
+          facilityId,
+          name: "West",
+          unitType: "OTHER",
+          hierarchyRole: "NEIGHBORHOOD",
+          parentUnitId: floor2.id,
+        },
+      });
+      const east = await db.unit.create({
+        data: {
+          facilityId,
+          name: "1A - Naval Park",
+          unitType: "OTHER",
+          hierarchyRole: "NEIGHBORHOOD",
+          parentUnitId: floor1.id,
+        },
+      });
+      const kitchen = await db.unit.create({
+        data: {
+          facilityId,
+          name: "Main Kitchen",
+          unitType: "OTHER",
+          departmentResponsibilities: { create: { departmentId } },
+        },
+      });
+      const hidden = await db.unit.create({
+        data: {
+          facilityId,
+          name: "Hidden wing",
+          unitType: "OTHER",
+          hierarchyRole: "NEIGHBORHOOD",
+          parentUnitId: floor1.id,
+          departmentResponsibilities: { create: { departmentId: other.id } },
+        },
+      });
+      const kitchenOffice = await db.unitSpace.create({
+        data: {
+          facilityId,
+          unitId: kitchen.id,
+          name: "Diet Office",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const serveryEast = await db.unitSpace.create({
+        data: {
+          facilityId,
+          unitId: east.id,
+          name: "Servery",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const serveryWest1 = await db.unitSpace.create({
+        data: {
+          facilityId,
+          unitId: west1.id,
+          name: "Servery",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const serveryWest2 = await db.unitSpace.create({
+        data: {
+          facilityId,
+          unitId: west2.id,
+          name: "Servery",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const standaloneServery = await db.unitSpace.create({
+        data: {
+          facilityId,
+          name: "Servery",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId } },
+        },
+      });
+      const unauthorized = await db.unitSpace.create({
+        data: {
+          facilityId,
+          unitId: hidden.id,
+          name: "Servery",
+          spaceType: "SERVICE_AREA",
+          responsibilities: { create: { departmentId: other.id } },
+        },
+      });
+      const places = (await f.read()).places;
+      assert.deepEqual(
+        places.map((place) => place.id).sort(),
+        [kitchen.id, kitchenOffice.id, serveryEast.id, serveryWest1.id, serveryWest2.id, standaloneServery.id].sort(),
+      );
+      assert.equal(places.some((place) => place.id === unauthorized.id || place.id === hidden.id), false);
+      const byId = new Map(places.map((place) => [place.id, place]));
+      assert.equal(byId.get(kitchen.id)?.label, "Main Kitchen");
+      assert.equal(byId.get(kitchenOffice.id)?.label, "Diet Office");
+      assert.equal(byId.get(serveryEast.id)?.label, "1A - Naval Park · Servery");
+      assert.equal(byId.get(serveryWest1.id)?.label, "Floor 1 · West · Servery");
+      assert.equal(byId.get(serveryWest2.id)?.label, "Floor 2 · West · Servery");
+      assert.equal(byId.get(standaloneServery.id)?.label, "Servery");
+      assert.equal(
+        places.some((place) => place.label.includes(place.id) || place.label.includes(unauthorized.id)),
+        false,
+      );
+      assert.equal(places[0]?.kind, "UNIT");
+      assert.equal(places[0]?.id, kitchen.id);
+      assert.equal(places.slice(1).every((place) => place.kind === "SPACE"), true);
+    }),
+);

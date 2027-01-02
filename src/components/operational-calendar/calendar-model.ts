@@ -8,6 +8,8 @@ export type Selection = { date: string; placeId: string | null; view: CalendarVi
 export type Place = { id: string; label: string };
 export type WindowLabel = { hours: string; staffing?: string };
 export type Plan = {
+  gridLabel?: string;
+  usualLabel?: string;
   title: string;
   state: "proposed" | "approved" | "review";
   usual: WindowLabel;
@@ -163,7 +165,7 @@ export function markers(day?: CalendarDay) {
     result.push({ title: "Day unavailable", label: "Hours unverified", tone: "unavailable" });
   }
   if (day.status === "ready") {
-    if (day.plan) result.push({ title: day.plan.title, label: planLabel(day.plan), tone: planTone(day.plan) });
+    if (day.plan) result.push({ title: day.plan.gridLabel ?? day.plan.title, label: planLabel(day.plan), tone: planTone(day.plan) });
     if (!day.plan && !day.withdrawn) {
       for (const row of day.rows) {
         if (row.state) result.push({ title: row.title, label: row.state === "review" ? "Needs review" : "Approved", tone: row.state });

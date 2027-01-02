@@ -6,6 +6,8 @@ import { isActiveDepartmentMember } from "@/lib/department-authority/heads";
 import { partnerMaySetUpDepartment } from "@/lib/department-authority/partner-setup";
 import { resolveDepartmentAccess } from "@/lib/department-authority/resolve";
 import { isActionableDepartmentUnit } from "@/lib/department-administration/department-locations";
+import { applyCalendarLocationLabels } from "./calendar-location-labels";
+import { managerCalendarEnabled } from "./manager-calendar-access";
 import { isDepartmentOperationalCyclesEnabled } from "@/lib/department-operations";
 import { findPeriodForDate, periodsOverlap } from "@/lib/department-operators/periods";
 import {
@@ -49,6 +51,8 @@ export type PreviewAccess = OperatorScope & {
   timezone: string;
   serviceDate: string;
   minDate: string;
+  /** Run starts today. The preview's minimum is tomorrow. Never infer this from a query. */
+  runToday?: string;
   rhythmPeriodIds: (string | null)[];
   places: PreviewPlace[];
   observances: Awaited<ReturnType<typeof readPublishedDateContext>>["observances"];
@@ -127,7 +131,7 @@ export function coverageLineageBelongsToPreview(
 }
 
 async function loadPlaces(tx: Tx, facilityId: string, departmentId: string): Promise<PreviewPlace[]> {
-  const [units, spaces] = await Promise.all([
+  const [units, spaces, hierarchyUnits] = await Promise.all([
     tx.unit.findMany({
       where: { facilityId, isActive: true, departmentResponsibilities: { some: { departmentId } } },
       select: { id: true, name: true, hierarchyRole: true, parentUnitId: true },
@@ -154,21 +158,39 @@ async function loadPlaces(tx: Tx, facilityId: string, departmentId: string): Pro
       select: { id: true, name: true, unitId: true },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }, { id: "asc" }],
     }),
+    tx.unit.findMany({
+      where: {
+        facilityId,
+        isActive: true,
+        OR: [{ hierarchyRole: null }, { hierarchyRole: { not: "STAGED" } }],
+      },
+      select: { id: true, name: true, hierarchyRole: true, parentUnitId: true },
+    }),
   ]);
-  return [
+  const places = [
     ...units.filter(isActionableDepartmentUnit).map((unit) => ({
       kind: "UNIT" as const,
       id: unit.id,
-      label: unit.name,
+      name: unit.name,
       unitId: unit.id,
     })),
     ...spaces.map((space) => ({
       kind: "SPACE" as const,
       id: space.id,
-      label: space.name,
+      name: space.name,
       unitId: space.unitId,
     })),
   ];
+  const labels = applyCalendarLocationLabels(
+    places,
+    new Map(hierarchyUnits.map((unit) => [unit.id, unit])),
+  );
+  return places.map((place, index) => ({
+    kind: place.kind,
+    id: place.id,
+    label: labels[index] ?? place.name,
+    unitId: place.unitId,
+  }));
 }
 
 function operatorOnDate(periods: OperatorPeriod[], date: Date, errorCode: "UNAVAILABLE" | "FORBIDDEN") {
@@ -339,8 +361,8 @@ export function previewDateGoverned(scope: PreviewAccess, dateKey: string): bool
   try {
     const date = facilityLocalDateToServiceDate(dateKey);
     if (toServiceDateKey(date) !== dateKey || dateKey < scope.minDate) return false;
-    const today = facilityLocalDateToServiceDate(scope.minDate);
-    today.setUTCDate(today.getUTCDate() - 1);
+    const today = facilityLocalDateToServiceDate(scope.runToday ?? scope.minDate);
+    if (!scope.runToday) today.setUTCDate(today.getUTCDate() - 1);
     const target = findPeriodForDate(scope.operatorPeriods, date);
     return (target?.id ?? null) === scope.operatorPeriodId && governedInterval(scope, today, date);
   } catch {
@@ -365,10 +387,37 @@ export async function loadPreviewAccess(
   dateKey?: string,
   now: Date = new Date(),
 ): Promise<PreviewAccess> {
+  return loadCalendarAccess(tx, session, departmentId, dateKey, now, "preview");
+}
+
+/** Only a password-authenticated internal manager may read Run. Verify the
+ * current manager, product, operator and chosen date in the caller's transaction. */
+export async function authorizeRunCalendar(
+  tx: Tx,
+  session: PreviewSession,
+  departmentId: string,
+  dateKey: string | undefined,
+  now: Date,
+): Promise<PreviewAccess> {
+  if (!managerCalendarEnabled() || !session || session.accessKind !== undefined ||
+      !isFacilityScopedSession(session)) throw new PreviewAccessError("FORBIDDEN");
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new PreviewAccessError("UNAVAILABLE");
+  if (dateKey === "") throw new PreviewAccessError("INVALID_DATE");
+  return loadCalendarAccess(tx, session, departmentId, dateKey, new Date(now.getTime()), "run");
+}
+
+async function loadCalendarAccess(
+  tx: Tx,
+  session: PreviewSession,
+  departmentId: string,
+  dateKey: string | undefined,
+  now: Date,
+  surface: "preview" | "run",
+): Promise<PreviewAccess> {
   const { today, ...scope } = await loadPreviewManager(tx, session, departmentId, now);
-  const tomorrow = new Date(today);
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  const minDate = toServiceDateKey(tomorrow);
+  const earliest = new Date(today);
+  if (surface === "preview") earliest.setUTCDate(earliest.getUTCDate() + 1);
+  const minDate = toServiceDateKey(earliest);
   const serviceDate = dateKey === undefined || dateKey === "" ? minDate : dateKey;
   if (typeof serviceDate !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(serviceDate))
     throw new PreviewAccessError("INVALID_DATE");
@@ -388,5 +437,8 @@ export async function loadPreviewAccess(
     loadPlaces(tx, scope.facilityId, departmentId),
     readPublishedDateContext(tx, scope.facilityId, serviceDate),
   ]);
-  return { ...scope, serviceDate, minDate, rhythmPeriodIds, places, observances };
+  return {
+    ...scope, serviceDate, minDate, rhythmPeriodIds, places, observances,
+    ...(surface === "run" ? { runToday: minDate } : {}),
+  };
 }

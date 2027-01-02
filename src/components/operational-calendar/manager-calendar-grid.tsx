@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent } from "react";
 import {
-  AlertCircle, CalendarDays, CalendarX, Check, ClipboardList, Ellipsis, Minus,
+  AlertCircle, CalendarDays, CalendarX, Check, Circle, ClipboardList, Ellipsis, Minus,
   Moon, Store, Sun, Sunrise, UserRoundX, type LucideIcon,
 } from "lucide-react";
 
@@ -15,9 +15,11 @@ const serviceIcons = { breakfast: Sunrise, lunch: Sun, dinner: Moon, period: Sto
 const symbols: Record<string, LucideIcon> = {
   ...serviceIcons, point: ClipboardList, facility: CalendarDays, approved: Check,
   review: AlertCircle, unavailable: CalendarX, coverage: UserRoundX, empty: Minus, pending: Ellipsis,
+  regular: Circle,
 };
 const CHIP_LIMIT = { Week: 4, Month: 2 } as const;
 const STATUS = ["unavailable", "coverage", "review", "approved"];
+const ORDINARY_SERVICE = new Set(["breakfast", "lunch", "dinner", "period"]);
 
 type Marker = { title: string; label: string; tone: string };
 type Service = NonNullable<CalendarDaySummary["services"]>[number];
@@ -50,12 +52,28 @@ export function ManagerSymbol({ tone }: { tone: string }) {
 }
 
 function compactMarkers(model: ManagerCellModel) {
+  // Stated services already appear as approved or review items. Count only ordinary
+  // services beside those items so a review marker is not counted twice.
+  const ordinary = model.times.filter((row) => !row.state);
+  const named = [...model.items.map((item) => item.tone), ...ordinary.map((row) => row.kind)];
+  const uniqueNamed = new Set(named);
+  // One compact symbol per named tone. Empty and loading indicators do not represent entries.
+  const extra = named.length - uniqueNamed.size;
   const tones = new Set(model.items.map((item) => item.tone));
-  // One symbol per tone. Empty and loading indicators do not represent entries.
-  const extra = model.items.length - tones.size;
-  if (model.empty) tones.add("empty");
+  if (ordinary.length) tones.add("regular");
+  if (model.empty === "No published service") tones.add("empty");
   if (model.unloaded) tones.add("pending");
   return { tones: [...tones], extra };
+}
+
+function priorityMarkers(items: Marker[]) {
+  return items.filter((item) => !ORDINARY_SERVICE.has(item.tone));
+}
+
+function quietCopy(times: readonly Service[], items: Marker[], unloaded: boolean) {
+  if (unloaded) return "";
+  if (!times.length) return "No published service";
+  return items.length ? "" : "Regular service";
 }
 
 export function managerTones(model: ManagerCellModel) {
@@ -87,20 +105,20 @@ export function managerCellModel(
     if (!day || day.status === "unloaded") return { ...blank, unloaded: true };
     if (day.status !== "ready") return { ...blank, items: markers(day) };
     const times = day.rows.filter(isManagerService);
-    const items = summaryMarkers({
+    const items = priorityMarkers(summaryMarkers({
       date: day.date, placeId: day.placeId, status: "ready", observances: day.observances,
       services: times, points: day.rows.filter((row) => row.kind === "point"),
-    });
+    }));
     if (day.coverage !== "available") items.push({ title: "Coverage", label: "Unavailable", tone: "coverage" });
-    return { items, times, empty: times.length ? "" : "No published service", unloaded: false };
+    return { items, times, empty: quietCopy(times, items, false), unloaded: false };
   }
   const summary = summaryAt(snapshot, key);
   if (!summary) return { ...blank, unloaded: true };
-  const items = summaryMarkers(summary);
+  const items = priorityMarkers(summaryMarkers(summary));
   if (summary.status === "unavailable") return { ...blank, items };
   if (!Array.isArray(summary.services)) return { ...blank, unloaded: true };
   const times = summary.services;
-  return { items, times, empty: times.length ? "" : "No published service", unloaded: false };
+  return { items, times, empty: quietCopy(times, items, false), unloaded: false };
 }
 
 export function ManagerGridCell({
@@ -129,6 +147,7 @@ export function ManagerGridCell({
     row.title, row.clock, row.state === "review" ? "Needs review" : row.state === "approved" ? "Approved" : "",
   ].filter(Boolean).join(" ")).join(", ");
   const summary = model.unloaded ? "Not loaded" : model.empty;
+  const showQuiet = Boolean(summary) && (summary !== "Regular service" || (week && !showTimes));
   const aria = [
     label,
     futureOnly ? "Future dates only" : "",
@@ -156,7 +175,7 @@ export function ManagerGridCell({
       ))}
       {extra > 0 && <small className="oc-extra oc-extra-wide">+{extra} more{hiddenStates.map((item) => " · " + item.label)}</small>}
       {compact.extra > 0 && <small className="oc-extra oc-extra-compact">+{compact.extra} more</small>}
-      {summary && <small className="oc-muted">{summary}</small>}
+      {showQuiet && <small className={summary === "Regular service" ? "oc-muted oc-quiet" : "oc-muted"}>{summary}</small>}
       {times.length > 0 && (
         <span className="oc-times">{starts.map((row, index) => {
           const Icon = serviceIcons[row.kind];

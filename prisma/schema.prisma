@@ -230,6 +230,8 @@ model Facility {
 
 /// Facility operational department (Dietary, EVS, Plant, etc.).
 model Department {
+  runCalendarEntries   RunCalendarEntry[]
+  runCalendarTemplates RunCalendarTemplate[]
   calendarDecisions              DepartmentCalendarDecision[]
   id                             String                                  @id @default(cuid())
   facilityId                     String
@@ -295,12 +297,15 @@ model Department {
   @@index([facilityId])
   @@index([facilityId, showInEmployeeApp])
   @@index([headEmployeeId])
+  @@unique([facilityId, id], map: "calendar_department_scope")
 }
 
 /// Which Organization has primary operating responsibility for a Department during a period.
 /// Governance metadata only — does not grant facility authorization or move operational tenancy.
 /// Inclusive [effectiveFrom, effectiveTo]; null effectiveTo means open-ended (current or scheduled).
 model DepartmentOperatorRelationship {
+  runCalendarEntries   RunCalendarEntry[]
+  runCalendarTemplates RunCalendarTemplate[]
   id                    String                           @id @default(cuid())
   departmentId          String
   department            Department                       @relation(fields: [departmentId], references: [id], onDelete: Cascade)
@@ -331,6 +336,7 @@ model DepartmentOperatorRelationship {
   @@index([departmentId, effectiveTo])
   @@index([organizationId])
   @@index([createdByUserId])
+  @@unique([departmentId, id], map: "calendar_departmentoperatorrelationship_scope")
 }
 
 enum DepartmentVendorHeadAssignmentStatus {
@@ -950,6 +956,8 @@ model MenuOperationalCycleApplicability {
 }
 
 model User {
+  runCalendarEntries   RunCalendarEntry[]
+  runCalendarTemplates RunCalendarTemplate[]
   calendarDecisions DepartmentCalendarDecision[]
   facilityDateRevisions                      FacilityDateRevision[]
   facilityDateDraftGrantsGiven               FacilityDateDrafter[]
@@ -6023,4 +6031,49 @@ model DepartmentCalendarDecision {
 
   @@unique([departmentId, serviceDate, number], map: "calendar_decision_edition")
   @@index([facilityId, occurrenceId], map: "calendar_decision_source")
+}
+
+/// Dated entries in Run. These do not enact service decisions, assign staff or dispatch requests.
+/// Composite foreign keys bind the department to its facility and the period to its department.
+model RunCalendarEntry {
+  id               String                          @id @default(cuid())
+  facilityId       String
+  departmentId     String
+  operatorPeriodId String?
+  ownerId          String
+  seriesId         String
+  serviceDate      DateTime                        @db.Date
+  kind             String
+  visibility       String
+  values           Json
+  cancelledAt      DateTime?
+  createdAt        DateTime                        @default(now())
+  updatedAt        DateTime                        @updatedAt
+  department       Department                      @relation(fields: [facilityId, departmentId], references: [facilityId, id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_entry_department")
+  operatorPeriod   DepartmentOperatorRelationship? @relation(fields: [departmentId, operatorPeriodId], references: [departmentId, id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_entry_period")
+  owner            User                            @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_entry_owner")
+
+  @@unique([ownerId, seriesId, serviceDate], map: "calendar_entry_occurrence")
+  @@index([facilityId, departmentId, operatorPeriodId, serviceDate], map: "calendar_entry_range")
+  @@index([departmentId, operatorPeriodId], map: "calendar_entry_operator")
+}
+
+/// Personal copies scoped to the current operator. The migration also enforces uniqueness without a period.
+model RunCalendarTemplate {
+  id               String                          @id @default(cuid())
+  facilityId       String
+  departmentId     String
+  operatorPeriodId String?
+  ownerId          String
+  name             String
+  values           Json
+  createdAt        DateTime                        @default(now())
+  updatedAt        DateTime                        @updatedAt
+  department       Department                      @relation(fields: [facilityId, departmentId], references: [facilityId, id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_template_department")
+  operatorPeriod   DepartmentOperatorRelationship? @relation(fields: [departmentId, operatorPeriodId], references: [departmentId, id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_template_period")
+  owner            User                            @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "calendar_template_owner")
+
+  @@unique([facilityId, departmentId, ownerId, name, operatorPeriodId], map: "calendar_template_name")
+  @@index([ownerId, facilityId, departmentId, operatorPeriodId, updatedAt], map: "calendar_template_list")
+  @@index([departmentId, operatorPeriodId], map: "calendar_template_operator")
 }

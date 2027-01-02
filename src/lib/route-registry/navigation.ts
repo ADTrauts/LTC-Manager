@@ -8,7 +8,10 @@ import { roleMayAccessRoute } from "@/lib/route-registry/authorize";
 import { PLATFORM_ROUTES } from "@/lib/route-registry/platform-routes";
 import type { RouteAuthorizationInput } from "@/lib/route-registry/authorize";
 
-export type NavFeatureFlags = RouteAuthorizationInput["featureFlags"];
+export type NavFeatureFlags = RouteAuthorizationInput["featureFlags"] & {
+  /** Server-approved visibility for this session and active Department only. */
+  runCalendarVisible?: boolean;
+};
 
 /**
  * Primary navigation for a role, projected from the platform registry.
@@ -22,6 +25,7 @@ export function platformNavItemsForRole(role: AppRole, featureFlags: NavFeatureF
   return PLATFORM_ROUTES.filter((route) => route.nav !== undefined)
     .filter((route) => roleMayAccessRoute(route.pattern, role, featureFlags))
     .filter((route) => route.pattern !== "/today")
+    .filter((route) => route.pattern !== "/calendar" || featureFlags.runCalendarVisible === true)
     .sort((a, b) => {
       const orderDelta = (a.nav?.order ?? 0) - (b.nav?.order ?? 0);
       return orderDelta !== 0 ? orderDelta : a.pattern.localeCompare(b.pattern);

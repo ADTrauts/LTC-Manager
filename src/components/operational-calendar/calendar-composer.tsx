@@ -45,12 +45,14 @@ export type CalendarTemplate = {
 
 type Props = {
   date: string;
+  context?: { department: string; today: string; editing?: CalendarDraft };
   templates: readonly CalendarTemplate[];
   onClose: () => void;
   onContinue: (draft: CalendarDraft) => void;
 };
 
-function DraftForm({ values, template, onContinue, formId }: {
+function DraftForm({ values, template, onContinue, formId, context }: {
+  context?: Props["context"];
   values: CalendarDraft;
   template?: CalendarTemplate;
   onContinue: Props["onContinue"];
@@ -139,7 +141,7 @@ function DraftForm({ values, template, onContinue, formId }: {
       <label>{title}<input name="title" {...invalid("title")} defaultValue={values.title} maxLength={90} required /></label>
       {feedback("title")}
       <div className={timed ? "cc-when" : "cc-two"}>
-        <label>{request ? "Due date" : "Date"}<input name="date" type="date" min="1000-01-01" max="9999-12-31" defaultValue={values.date} required /></label>
+        <label>{request ? "Due date" : "Date"}<input name="date" type="date" min={context?.today ?? "1000-01-01"} max="9999-12-31" defaultValue={values.date} required /></label>
         <label>{request ? "Needed by" : reminder ? "Time" : "Starts"}<input name="start" type="time" defaultValue={values.start} required /></label>
         {timed && <label>Ends<input type="time" name="end" {...invalid("end")} defaultValue={values.end} required /></label>}
       </div>
@@ -166,7 +168,7 @@ function DraftForm({ values, template, onContinue, formId }: {
           <label>Visible to
             <select name="visibility" defaultValue={values.visibility}>
               <option value="personal">Only me</option>
-              <option value="team">My department</option>
+              <option value="team">{context ? "Department managers" : "My department"}</option>
             </select>
           </label>
         )}
@@ -178,7 +180,7 @@ function DraftForm({ values, template, onContinue, formId }: {
       )}
       {kind !== "reminder" && (
         <label>{request ? "Requesting department" : "Organizing department"}
-          <input name="organizer" {...invalid("organizer")} defaultValue={values.organizer} required={support} maxLength={120} />
+          <input name="organizer" {...invalid("organizer")} readOnly={Boolean(context)} defaultValue={context?.department ?? values.organizer} required={support} maxLength={120} />
         </label>
       )}
       {feedback("organizer")}
@@ -190,14 +192,14 @@ function DraftForm({ values, template, onContinue, formId }: {
       {timed && (
         <label className="cc-toggle">
           <Users size={19} aria-hidden />
-          <span><b>Request department support</b><small>Ask another team to help on this date.</small></span>
+          <span><b>Request department support</b><small>{context ? "Record the support needed for this date." : "Ask another team to help on this date."}</small></span>
           <input type="checkbox" checked={support} onChange={e => { setSupport(e.target.checked); setError(null); }} />
         </label>
       )}
       {!reminder && (
         <fieldset hidden={!support} disabled={!support} aria-label="Support details">
           <div className={timed ? "cc-two" : ""}>
-            <label>Send to<input name="recipient" {...invalid("recipient")} defaultValue={values.recipient} required maxLength={120} /></label>
+            <label>{context ? "Requested department" : "Send to"}<input name="recipient" {...invalid("recipient")} defaultValue={values.recipient} required maxLength={120} /></label>
             {timed && <label>Deliver by<input name="deliveryTime" {...invalid("deliveryTime")} type="time" defaultValue={values.deliveryTime} required /></label>}
           </div>
           {feedback("recipient", "deliveryTime")}
@@ -210,11 +212,11 @@ function DraftForm({ values, template, onContinue, formId }: {
 }
 
 // Render within a client boundary. The caller supplies allowed templates and handles draft review.
-export function CalendarComposer({ date, templates, onClose, onContinue }: Props) {
+export function CalendarComposer({ date, templates, onClose, onContinue, context }: Props) {
   const modal = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
-  const [screen, setScreen] = useState<"pick" | "templates" | { kind: Kind; template?: CalendarTemplate }>("pick");
+  const [screen, setScreen] = useState<"pick" | "templates" | { kind: Kind; template?: CalendarTemplate }>(context?.editing ? {kind:context.editing.kind} : "pick");
   const editing = typeof screen !== "string";
   const template = editing ? screen.template : undefined;
   const label = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
@@ -252,7 +254,7 @@ export function CalendarComposer({ date, templates, onClose, onContinue }: Props
               {(Object.keys(choices) as Kind[]).map(kind => (
                 <button type="button" key={kind} data-kind={kind} className="cc-choice" onClick={() => setScreen({ kind })}>
                   <ChoiceArt kind={kind} />
-                  <span><b>{choices[kind][0]}</b><small>{choices[kind][1]}</small></span>
+                  <span><b>{choices[kind][0]}</b><small>{context && kind==="request" ? "Track a support need and its deadline." : context && kind==="meeting" ? "Plan a meeting and add an agenda." : choices[kind][1]}</small></span>
                   <ChevronRight size={16} aria-hidden />
                 </button>
               ))}
@@ -262,7 +264,7 @@ export function CalendarComposer({ date, templates, onClose, onContinue }: Props
               <span><b>From template</b><small>{templates.length ? "Choose from " + templates.length + " saved template" + (templates.length === 1 ? "" : "s") : "Browse saved templates"}</small></span>
               <ChevronRight size={16} aria-hidden />
             </button>
-            <div className="cc-hint"><History size={16} aria-hidden />Preview only. Nothing is sent.</div>
+            <div className="cc-hint"><History size={16} aria-hidden />{context ? "Saved on the manager Calendar. No invitations, requests or notifications are sent." : "Preview only. Nothing is sent."}</div>
           </>
         )}
         {screen === "templates" && (
@@ -278,8 +280,8 @@ export function CalendarComposer({ date, templates, onClose, onContinue }: Props
           </>
         )}
         {editing && (
-          <DraftForm values={template ? { ...template.values, date: template.values.date || date }
-            : { kind: screen.kind, title: "", start: "", date }}
+          <DraftForm context={context} values={template ? { ...template.values, date: context ? date : template.values.date || date }
+            : context?.editing?.kind===screen.kind ? context.editing : { kind: screen.kind, title: "", start: "", date }}
             formId={id + "-draft"} template={template} onContinue={onContinue} />
         )}
       </div>

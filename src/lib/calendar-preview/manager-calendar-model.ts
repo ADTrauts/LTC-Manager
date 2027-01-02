@@ -143,7 +143,7 @@ function scopedLocations(scope: PreviewAccess, selected: ScopePlace | null) {
 export function projectManagerDay(input: {
   scope: PreviewAccess;
   selected: ScopePlace | null;
-  cycles: readonly CalendarDayCycle[];
+  cycles: readonly (CalendarDayCycle & { runUsual?: { startsAt: string; endsAt: string } })[];
   needs: readonly Need[] | null;
   reviewRequired: boolean;
   coverage: "available" | "unavailable";
@@ -156,10 +156,11 @@ export function projectManagerDay(input: {
   const byKey = buildCyclesByStableKey(cycles);
   const entries: { at: number; row: Entry }[] = [];
   const highlights: { title: string; hours: string; staffing?: string; state?: "approved" | "review" }[] = [];
+  let plan: Extract<CalendarDay, { status: "ready" }>["plan"];
   const attached = new Set<Need>();
   let coverage = input.coverage;
   const displayLabels = (rooms: ScopePlace[]) =>
-    rooms.length <= 2 ? rooms.map(p => p.label).join(" · ") : `${rooms.length} locations`;
+    rooms.length <= 1 ? rooms.map(p => p.label).join(" · ") : `${rooms.length} locations`;
 
   for (const cycle of cycles) {
     const parent = cycle.parentStableKey ? byKey.get(cycle.parentStableKey) : undefined;
@@ -222,7 +223,17 @@ export function projectManagerDay(input: {
       : undefined;
     const note = state === "review" ? "Needs review" : state === "approved" ? "Approved" : undefined;
     const place = displayLabels(locations);
-    if (note && state) highlights.push({ title: note, hours: `${cycle.label} · ${place} · ${hours}`, state });
+    if (state && cycle.runUsual && scope.runToday && cycle.calendarApproval?.timezone === timezone) {
+      // Only form the comparison after the approved row survived location scoping.
+      // The current Coverage count cannot describe the period it replaced.
+      const from = clock(new Date(cycle.runUsual.startsAt));
+      const until = clock(new Date(cycle.runUsual.endsAt));
+      plan = {
+        title: cycle.label, state, hoursNote: place, usualLabel: "Usual hours",
+        usual: { hours: from.clock + " – " + until.clock },
+        alternative: { hours },
+      };
+    } else if (note && state) highlights.push({ title: note, hours: `${cycle.label} · ${place} · ${hours}`, state });
     entries.push({ at: startsAt.getTime(), row: {
       id: `period:${entries.length}`, title: cycle.label, kind: mealKind(cycle),
       start: start.start, end: end.start, clock: start.clock, until: end.clock, place,
@@ -256,6 +267,7 @@ export function projectManagerDay(input: {
     date: serviceDate, placeId: selected ? placeKey(selected) : null,
     observances: scope.observances.map(row => row.label),
     status: "ready", coverage, rows,
+    ...(plan ? { plan } : {}),
     ...(highlights.length ? { highlights } : {}),
   };
 }
@@ -282,7 +294,7 @@ export function managerSnapshot(input: {
 }): Snapshot {
   return {
     revision: input.revision,
-    today: facilityTodayFromMinDate(input.scope.minDate),
+    today: input.scope.runToday ?? facilityTodayFromMinDate(input.scope.minDate),
     timezone: input.scope.timezone,
     department: input.scope.departmentName,
     places: managerPlaces(input.scope.places),
