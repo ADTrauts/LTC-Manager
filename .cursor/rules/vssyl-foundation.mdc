@@ -9,6 +9,8 @@ Open `/Users/andrewtrautman/Desktop/LTC Manager/vssyl` for local Vssyl work. Bef
 
 For each change, use the [AI-ready development standard](../../CONTRIBUTING.md) to choose the scope, verify the owner and prepare the PR evidence.
 
+For interface changes, follow [Visual review](../../CONTRIBUTING.md#visual-review). For a redesign, open the approved desktop, tablet and phone images and any screen-specific reference before editing. Compare the signed-in result at matching widths with synthetic data. Keep the screen’s own mode, actions and permissions. Record visible differences and any untested views. Only the owner can grant visual approval.
+
 The current structure lives in the product documents. Read them before a change that adds or reshapes a Department, home, catalog, role, route, store, or engine. Do not rebuild a part that already has a home.
 
 Authority, in order:

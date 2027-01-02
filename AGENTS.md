@@ -37,6 +37,8 @@ For changes, follow the [AI-ready development standard](CONTRIBUTING.md). Match 
 
 To find the rule and focused test for an existing feature, start at the [Vssyl system map](map/AGENTS.md). Choose one question, then check the owning code and tests.
 
+For interface work, follow [Visual review](CONTRIBUTING.md#visual-review). Open the signed-in Run Calendar references before a redesign and compare the actual app at matching widths. Report differences and the owner’s visual decision separately from automated checks.
+
 For design guidance or questions outside the map, start with the [canonical documentation index](docs/README.md). For a new Department Product follow the [implementation guide](docs/product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md), then verify the owning services, schema and relevant tests. The [status register](docs/DOCUMENTATION_STATUS.md) identifies approved targets and historical or superseded material.
 
 The accepted onboarding program lives in [docs/onboarding](docs/onboarding/README.md). Its phase tracker records authorized scope; ONB identifiers do not replace historical wave numbers.

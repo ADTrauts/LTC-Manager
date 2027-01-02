@@ -33,6 +33,7 @@ The [Harbor v1 closeout](console/HARBOR_CONSOLE_V1_CLOSEOUT.md) is **CURRENT** f
 | [AGENTS.md](../AGENTS.md) | CURRENT |
 | [AI-ready development standard](../CONTRIBUTING.md) | CURRENT |
 | [PR template](../.github/pull_request_template.md) | CURRENT |
+| [Cursor foundation rule](../.cursor/rules/vssyl-foundation.mdc) | CURRENT |
 | [Repository README](../README.md) | CURRENT WITH GAPS |
 | [CLAUDE.md](../CLAUDE.md) | CURRENT |
 
@@ -254,6 +255,16 @@ The [Harbor v1 closeout](console/HARBOR_CONSOLE_V1_CLOSEOUT.md) is **CURRENT** f
 | [DIETARY_V1_PILOT_ROLLOUT_PLAN.md](deployment/DIETARY_V1_PILOT_ROLLOUT_PLAN.md) | ARCHIVE CANDIDATE |
 | [DIETARY_V1_PROVIDER_SELECTION_PHASE_8B_2026-08-05.md](deployment/DIETARY_V1_PROVIDER_SELECTION_PHASE_8B_2026-08-05.md) | ARCHIVE CANDIDATE |
 | [DIETARY_V1_STAGE0_STAGING_EVIDENCE_2026-08-05.md](deployment/DIETARY_V1_STAGE0_STAGING_EVIDENCE_2026-08-05.md) | ARCHIVE CANDIDATE |
+
+### design (3)
+
+The January 2, 2027 [Run Calendar references](../CONTRIBUTING.md#visual-review) document the approved visual target using synthetic data. They establish no release status.
+
+| File | Status |
+| --- | --- |
+| [run-calendar/desktop.jpg](design/run-calendar/desktop.jpg) | APPROVED TARGET |
+| [run-calendar/tablet.jpg](design/run-calendar/tablet.jpg) | APPROVED TARGET |
+| [run-calendar/phone.jpg](design/run-calendar/phone.jpg) | APPROVED TARGET |
 
 ### employee-builder (9)
 

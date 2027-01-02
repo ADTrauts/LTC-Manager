@@ -6,6 +6,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 
 - [Vssyl system map](../map/AGENTS.md) for a question, its owning rule, affected readers and focused tests
 - [AI-ready development standard](../CONTRIBUTING.md) for change scope, ownership, verification and map maintenance
+- [Visual review and approved Run Calendar references](../CONTRIBUTING.md#visual-review) for workspace redesigns and screen comparisons
 - [Product Constitution and accepted amendments](product/README.md)
 - [Department Product contract](product/13_DEPARTMENT_PRODUCT.md) and [Department Builder architecture](product/16_DEPARTMENT_BUILDER_ARCHITECTURE.md)
 - [Platform Primitives & Engines Registry](product/15_PLATFORM_PRIMITIVES_AND_ENGINES_REGISTRY.md) and [source owner map](product/NEW_DEPARTMENT_PRODUCT_IMPLEMENTATION_GUIDE.md#3-reuse-the-owning-engines)
@@ -28,7 +29,7 @@ Start with the [New Department Product implementation guide](product/NEW_DEPARTM
 
 ## Approved future design
 
-The [Phase 1 amendment](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md) records optional Role Job Flow composition and the Timeline projection. The full Calendar experience remains later work. The [Product contract](product/13_DEPARTMENT_PRODUCT.md) distinguishes the implemented Records Marketplace from intended distribution of Rhythm starters and Menu templates. Use the [status register](DOCUMENTATION_STATUS.md) to check whether a document is implementation guidance, an approved target, or evidence. A proposed feature needs acceptance before it becomes an approved target.
+The [Phase 1 amendment](product/01B_PHASE_1_ARCHITECTURE_CONTRACTS_AMENDMENT_2026-11-08.md) records optional Role Job Flow composition and the Timeline projection. The [Run Calendar presentation](../CONTRIBUTING.md#visual-review) is the approved visual reference. Check [#128](https://github.com/ADTrauts/LTC-Manager/pull/128) and the deployed revision for implementation and release status. The [Product contract](product/13_DEPARTMENT_PRODUCT.md) distinguishes the implemented Records Marketplace from intended distribution of Rhythm starters and Menu templates. Use the [status register](DOCUMENTATION_STATUS.md) to check whether a document is implementation guidance, an approved target, or evidence. A proposed feature needs acceptance before it becomes an approved target.
 
 ## Proposals under review
 

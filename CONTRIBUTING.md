@@ -62,6 +62,30 @@ Use the [ICM System Map walk test](https://github.com/RinDig/icm-architect/blob/
 - **Supervisor review rule.** Define which accepted exceptions need review and whether corrections follow the same rule. Trace the [save path](src/lib/canonical-logs/submit-canonical-log.ts#L577-L585). Compare [submission](src/lib/canonical-logs/evidence-rules.ts#L532-L540) and [correction](src/lib/operational-evidence/correct-evidence.ts#L110-L117). Check [rejected input](src/lib/canonical-logs/phase-3-exceptions.hermetic.test.ts#L164-L196) separately. Verify the supervisor flag and [employee View without a second Start](src/lib/timeline/records.hermetic.test.ts#L162-L201). A Dashboard priority alone cannot prove review is required.
 - **Clock heading only.** Name the [card heading and accessible name](src/components/dashboard/clock-pair/clock-pair.tsx#L527-L538) and decide whether the [dialog](src/components/dashboard/clock-pair/clock-pair.tsx#L495-L510) changes too. Assert the intended element. A [substring check](src/components/dashboard/clock-pair/clock-pair.hermetic.test.tsx#L62-L66) can pass on another label. Leave priority, completion and history unchanged. Recheck the [existing reader citation](map/processes/record-attention.md) without creating a new card.
 
+## Visual review
+
+Use the signed-in **Run Calendar** as the visual reference when redesigning a Vssyl workspace. The product owner approved the presentation in [#128](https://github.com/ADTrauts/LTC-Manager/pull/128) on January 2, 2027. These captures show the same synthetic Harborview week at the [approved revision](https://github.com/ADTrauts/LTC-Manager/blob/b41de72a52b96323d2ca4441de2761475a58e2e5/src/components/operational-calendar/run-theme.ts). The small black N is a local developer tool. The sample dates, rooms and events belong only to the fixture.
+
+| Open the reference | What to compare |
+| --- | --- |
+| [Desktop · 1440 × 900](docs/design/run-calendar/desktop.jpg) | Active navigation, one heading, grouped controls, a calm overview and useful detail beside it |
+| [Tablet · 768 × 1024](docs/design/run-calendar/tablet.jpg) | Collapsed navigation, reachable filters, compact markers with a legend and the decision above the timeline |
+| [Phone · 390 × 844](docs/design/run-calendar/phone.jpg) | Clear primary action, wrapped controls, stacked content and readable status text |
+
+### Apply the design to another screen
+
+- Start in the actual signed-in route. Keep the existing facility, department, role, mode, navigation and access checks. Build keeps its configuration tools and mode cues. Run keeps its operational controls. An approved reference governs presentation only.
+- Put the work near the top. Use a single page title, nearby filters and one clear primary action where authorized. Follow Calendar’s light canvas, white surfaces, fine dividers, dark headings and restrained accents. Preserve accessible contrast, focus, mode colors and the meaning of each status.
+- Keep the overview easy to scan. Show detail on selection. Give the main work the full width when there is no useful comparison. For example, a room list can show a selected room’s responsibilities without repeating the whole list in every row.
+- Use [shared components](src/components/design-system/) and [tokens](src/lib/design-system/design-tokens.ts). Keep new styling scoped to the approved surface. Promote a repeated pattern through the shared system after checking its other consumers. Leave Calendar’s selectors, fixtures, feature flags and event logic with Calendar.
+- Preserve verified data and permission boundaries. Keep empty, unavailable and restricted states distinct. Use labels or accessible descriptions alongside color. Check keyboard focus, touch targets, long names and duplicate room names. In the [Calendar implementation](https://github.com/ADTrauts/LTC-Manager/blob/b41de72a52b96323d2ca4441de2761475a58e2e5/src/components/operational-calendar/operational-calendar.tsx), two breakfasts can stay in the timeline without crowding the week.
+
+### Show the result
+
+For a redesign, open the supplied reference and the signed-in candidate at matching widths. Use synthetic data and the same role, mode, route, filters and selection for the before and after views. Compare a populated case, a quiet or empty case and the most demanding relevant case. Check that controls work, labels remain readable and content fits without unintended horizontal scrolling. Test reload after any approved save on an isolated database.
+
+In the PR link the reference and candidate captures, name the revision and environment, and describe intentional differences or missing evidence. Keep real facility data and credentials out of captures. If a reference is missing or a screen could not be checked, say which one. Record automated results and the owner’s visual decision separately. Visual acceptance applies to the reviewed version. A merge, database change or release needs its own authorization.
+
 ## Review and handoff
 
 Use the [PR template](.github/pull_request_template.md) or equivalent evidence in a custom PR body. A reviewer follows the cited owner to a caller and a test, checks what must stay unchanged and flags unsupported claims. Link existing guidance instead of copying rules. State what remains unverified and why. Keep merge, deployment and promotion decisions separate.
