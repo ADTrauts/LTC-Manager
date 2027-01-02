@@ -340,6 +340,8 @@ export function OperationalCalendar(props: Props) {
   const home=managerView?.minDate??snapshot.today;
   const previous=managerView || runView ? previousManagerDate(selection,managerView?.minDate ?? snapshot.today) : move(selection,-1);
   const homeLabel=managerView?"Tomorrow":"Today";
+  const chosenRoom = runView && selection.placeId
+    ? snapshot.places.find(p => p.id === selection.placeId)?.label : undefined;
   const go=(date:string)=>{
     if(!validDate(date))return;
     if((managerView&&date<managerView.minDate)||(runView&&date<snapshot.today))return;
@@ -357,7 +359,9 @@ export function OperationalCalendar(props: Props) {
         <button type="button" className="oc-control" onClick={()=>go(home)}>{homeLabel}</button>
       </div>
       <div className="oc-place-actions">
-        <label className="oc-loc"><MapPin/><select aria-label="Filter by location" value={selection.placeId??""}
+        <label className="oc-loc"><MapPin/>
+          {chosenRoom && <span className="oc-selected-room" aria-hidden="true">{chosenRoom}</span>}
+          <select aria-label="Filter by location" value={selection.placeId??""}
           onChange={e=>onSelect({...selection,placeId:e.target.value||null})}>
           <option value="">All locations</option>
           {snapshot.places.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}

@@ -59,6 +59,13 @@ export const RUN_THEME = `
   & .oc-loc{width:204px;font-size:13.5px}
   & .oc-loc select{font-weight:555;padding:0 31px 0 35px}
   & .oc-loc svg:last-child{width:14px;right:9px}
+  /* The real select still owns input and accessibility. Its closed label cannot
+     wrap, so show the same authorized text in a flexible layer below it. */
+  & .oc-selected-room{display:flex;align-items:center;width:100%;min-width:0;min-height:38px;
+    padding:6px 30px 6px 34px;background:white;border:1px solid #d2dce3;border-radius:8px;
+    font-weight:555;line-height:1.25;overflow-wrap:anywhere}
+  & .oc-selected-room + select{position:absolute;inset:0;height:100%;opacity:0;cursor:pointer}
+  & .oc-loc:has(select:focus-visible) .oc-selected-room{outline:2px solid #116c62;outline-offset:2px}
   & .oc-views{gap:3px;padding:3px;background:#e8edf1;border-color:#d4dee5}
   & .oc-views button{min-height:30px;min-width:57px;font-size:13.5px;font-weight:560}
   & .oc-views button[aria-pressed=true]{font-weight:630}
@@ -205,6 +212,14 @@ export const RUN_THEME = `
     & .oc-rail>button,& .oc-rail>div{grid-template-columns:128px 1fr 114px;gap:18px}
     & .oc-rail .oc-exact,& .oc-rail>div>span{display:block}
   }
+}
+@media (max-width:1170px){
+  @container oc (min-width:521px){
+    .vssyl-oc.oc-run .oc-loc:has(.oc-selected-room){width:260px;max-width:calc(100cqi - 310px)}
+  }
+}
+@container oc (min-width:1030px){
+  .vssyl-oc.oc-run .oc-loc:has(.oc-selected-room){width:260px}
 }
 @container oc (max-width:780px){
   .vssyl-oc.oc-run{

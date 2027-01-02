@@ -64,3 +64,16 @@ test("Day and Month keep the selected timeline and authentic dates",()=>{
   assert.match(render("Month"),/Meeting 1/);
   assert.match(render("Month"),/oc-dots/);
 });
+
+test("Run shows the complete selected room beside the native picker",()=>{
+  const placeId="SPACE:naval";
+  const label="1A - Naval Park with a long neighborhood name · Servery";
+  const day=source.days[date]!;
+  const filtered:Snapshot={...source,places:[{id:placeId,label}],placeId,summaries:{},
+    days:{[date]:{...day,placeId}}};
+  const html=renderToStaticMarkup(<OperationalCalendar selection={{...selection,placeId}} snapshot={filtered}
+    onSelect={()=>{}} runView={{}}/>);
+  assert.ok(html.includes('class="oc-selected-room" aria-hidden="true">'+label+'</span>'));
+  assert.match(html,/<select aria-label="Filter by location"/);
+  assert.doesNotMatch(render("Week"),/oc-selected-room/);
+});
