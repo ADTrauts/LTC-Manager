@@ -40,6 +40,9 @@ const PROTECTED = `${APP}/(protected)`;
 const DEPARTMENT_ADMIN = `${PROTECTED}/admin/departments/[departmentId]`;
 
 export const WRITE_MANIFEST: WriteManifest = {
+  // Entries and private templates are scoped to the active department. The store
+  // resolves MANAGE access again inside the transaction for every change.
+  [`${PROTECTED}/calendar/actions.ts`]: each(department("department"), ["changeCalendar"]),
   [`${PROTECTED}/facility/observances/actions.ts`]: each(GOVERNANCE, ["saveObservanceAction", "setObservanceDrafterAction"]),
   [`${PROTECTED}/admin/offboarding/actions.ts`]: each(GOVERNANCE, ["requestCustomerOffboardingAction", "respondCustomerOffboardingAction"]),
   [`${APP}/console/(staff)/offboarding/actions.ts`]: each(GOVERNANCE, ["reviewCustomerOffboardingAction"]),
