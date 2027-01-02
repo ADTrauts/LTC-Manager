@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { OperationalCalendar } from "./operational-calendar";
+import { CalendarDepartmentChoice } from "./calendar-department-choice";
+import { RUN_THEME } from "./run-theme";
 import type { Selection, Snapshot } from "./calendar-model";
 import { withCalendarEntries } from "./run-entries";
 import type { CalendarRecord } from "@/lib/run-calendar/store";
@@ -30,6 +32,21 @@ function render(view:Selection["view"]){
   return renderToStaticMarkup(<OperationalCalendar selection={choice} snapshot={snapshot}
     onSelect={()=>{}} onAddEvent={()=>{}} runView={{events}}/>).replace(/<style[^>]*>[\s\S]*?<\/style>/g,"");
 }
+test("the department chooser discloses no events, service or editor before selection", () => {
+  const html = renderToStaticMarkup(
+    <CalendarDepartmentChoice department={{ id: "dietary", name: "Food and Nutrition" }} />,
+  ).replace(/<style[^>]*>[\s\S]*?<\/style>/g, "");
+  assert.match(html, /Choose a department/);
+  assert.match(html, /<button[^>]*>[\s\S]*Food and Nutrition/);
+  assert.doesNotMatch(html, /Add event|Day’s timeline|Filter by location|role="switch"/);
+});
+
+test("the Run service times switch stays available on narrow Week layouts only", () => {
+  assert.match(render("Week"), /role="switch" aria-checked="false"[^>]*>[\s\S]*?Service times/);
+  for (const view of ["Day", "Month"] as const) assert.doesNotMatch(render(view), /role="switch"/);
+  assert.doesNotMatch(RUN_THEME, /\.oc-legend\s+button[^{}]*\{[^}]*display:\s*none/);
+});
+
 test("Run combines independently loaded grid summaries, events, and a single selected agenda",()=>{
   const html=render("Week");
   assert.match(html,/Today/);

@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client";
+import { cache } from "react";
 
+import type { ActiveDepartmentNavResolution } from "@/lib/active-department-context";
 import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
 import { isFacilityScopedSession, isPartnerFacilitySession } from "@/lib/auth";
 import { isActiveDepartmentMember } from "@/lib/department-authority/heads";
@@ -335,6 +337,40 @@ async function loadPreviewManager(tx: Tx, session: PreviewSession, departmentId:
     operatingModel: isPartner ? ("CONTRACTED" as const) : ("FACILITY_OPERATED" as const),
   };
 }
+
+/** All departments is a navigation choice, never a combined Calendar scope.
+ * Only offer a selectable department after the regular manager check. The
+ * page and every write still require a specific active department. */
+export async function runCalendarDepartmentChoice(
+  session: FacilitySession,
+  nav: ActiveDepartmentNavResolution,
+  db = prisma,
+  now?: Date,
+) {
+  if (
+    !nav.showAllDepartmentNav || nav.activeDepartmentId !== null ||
+    session.role !== "FACILITY_ADMINISTRATOR" || session.authKind !== "user" ||
+    session.authMethod !== "PASSWORD" || !managerCalendarEnabled()
+  ) return null;
+  return readCalendarChoice(session, db, now);
+}
+
+const readCalendarChoice = cache(async (session: FacilitySession, db: typeof prisma, now?: Date) => {
+  try {
+    const product = getDepartmentProduct("HEALTHCARE_FOOD_NUTRITION");
+    if (!product) return null;
+    const catalog = await loadFacilityDepartmentAccessContext(db, session.facilityId);
+    const department = matchDepartmentRecordForProduct(catalog.departments, product);
+    if (!department?.showInEmployeeApp || !department.isActive) return null;
+    return await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      const scope = await loadPreviewManager(tx, session, department.id, now ?? new Date());
+      return { id: scope.departmentId, name: scope.departmentName };
+    }, { isolationLevel: "RepeatableRead" });
+  } catch {
+    return null;
+  }
+});
 
 /** Navigation calls the same manager gate as the page; it never reads operational content. */
 export async function mayEnterCalendarPreview(

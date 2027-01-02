@@ -3,10 +3,12 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { CalendarDepartmentChoice } from "@/components/operational-calendar/calendar-department-choice";
 import { RunCalendarClient } from "@/components/operational-calendar/run-calendar-client";
 import { hasAtLeastRole } from "@/lib/access";
 import { resolveActiveDepartmentForShell } from "@/lib/active-department-context";
 import { getSession } from "@/lib/auth";
+import { runCalendarDepartmentChoice } from "@/lib/calendar-preview/authority";
 import { loadRunCalendar } from "@/lib/calendar-preview/manager-calendar";
 import {
   managerCalendarEnabled,
@@ -28,8 +30,13 @@ export default async function RunCalendarPage({
   ) notFound();
 
   // The shell selection supplies a candidate only. The reader checks current authority again.
-  const { activeDepartmentId: departmentId } = await resolveActiveDepartmentForShell(session, await cookies());
-  if (!departmentId) notFound();
+  const nav = await resolveActiveDepartmentForShell(session, await cookies());
+  const departmentId = nav.activeDepartmentId;
+  if (!departmentId) {
+    const department = await runCalendarDepartmentChoice(session, nav);
+    if (!department) notFound();
+    return <CalendarDepartmentChoice department={department} />;
+  }
   const result = await loadRunCalendar(session, departmentId, await searchParams);
   if (result.status === "denied") notFound();
 

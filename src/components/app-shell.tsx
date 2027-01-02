@@ -38,7 +38,7 @@ import {
   resolveSelectableDepartmentsForSession,
 } from "@/lib/active-department-context";
 import { buildSidebarNavItems } from "@/lib/build-hub";
-import { mayEnterCalendarPreview } from "@/lib/calendar-preview/authority";
+import { mayEnterCalendarPreview, runCalendarDepartmentChoice } from "@/lib/calendar-preview/authority";
 import { managerCalendarEnabled } from "@/lib/calendar-preview/manager-calendar-access";
 import { rewriteDepartmentBuilderNavHref } from "@/lib/department-administration";
 import { filterNavItemsForDepartmentScope } from "@/lib/department-nav";
@@ -106,9 +106,10 @@ export async function AppShell({ children }: AppShellProps) {
     managerCalendarEnabled() &&
     session.authKind === "user" &&
     session.authMethod === "PASSWORD" &&
-    hasAtLeastRole(session.role, "MANAGER") &&
-    deptNav.activeDepartmentId
-      ? mayEnterCalendarPreview(session, deptNav.activeDepartmentId)
+    hasAtLeastRole(session.role, "MANAGER")
+      ? deptNav.activeDepartmentId
+        ? mayEnterCalendarPreview(session, deptNav.activeDepartmentId)
+        : runCalendarDepartmentChoice(session, deptNav).then(Boolean)
       : false,
   ]);
 

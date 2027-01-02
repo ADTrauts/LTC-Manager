@@ -283,8 +283,11 @@ export const RUN_THEME = `
     & .oc-loc{width:100%}
     & .oc-loc select{height:34px}
     & .oc-week .oc-cell{padding:9px 0;min-height:83px}
-    & .oc-legend{padding:8px;gap:7px 12px;justify-content:center;font-size:11.3px}
-    & .oc-legend button{margin:0}
+    & .oc-legend{padding:0 8px;gap:2px 12px;justify-content:center;font-size:11.3px}
+    & .oc-legend:has(>span){padding-block:8px}
+    & .oc-legend button[role=switch]{margin:0;min-height:44px;padding-inline:10px}
+    & .oc-times{width:100%;gap:6px;font-variant-numeric:tabular-nums}
+    & .oc-times span{line-height:1.25;text-align:center;overflow-wrap:normal}
     & .oc-head .oc-zone{width:auto;flex:none;margin-left:auto}
     & .oc-head{padding:16px 0 13px;gap:7px}
     & .oc-head h2{font-size:18px;letter-spacing:-.04em}
@@ -315,9 +318,6 @@ export const RUN_THEME = `
     & .oc-rail>button>b{gap:5px}
     & .oc-rail>button>b svg{width:14px}
   }
-}
-@container oc (max-width:516px){
-  .vssyl-oc.oc-run .oc-legend button{display:none}
 }
 @container oc (max-width:355px){
   .vssyl-oc.oc-run{

@@ -2,7 +2,9 @@
 status: verified
 ## How do I see Calendar in Run?
 
-Select Food and Nutrition in the active facility and open **Run → Calendar**. The [page](../../src/app/(protected)/calendar/page.tsx) and Run navigation require the existing manager flag, password sign-in and current manager authority. [Run](../../src/lib/calendar-preview/manager-calendar.ts) starts on the facility’s current date and reads forward. Build and partner Calendar keep their tomorrow minimum. Calendar Preview remains separate.
+Open **Run → Calendar** with Food and Nutrition selected. From **All departments**, eligible facility administrators can open Calendar and choose the authorized department. The [choice](../../src/lib/calendar-preview/authority.ts) checks current management and operator access before offering a name. [Selecting it](../../src/components/operational-calendar/calendar-department-choice.tsx) uses the validated department switch and opens a fresh Calendar without carrying over a location or date. The [page](../../src/app/(protected)/calendar/page.tsx) reads only the active department. An explicit selection of another department never falls back to Food and Nutrition.
+
+The page and Run navigation require the existing manager flag, password sign-in and current manager authority. [Run](../../src/lib/calendar-preview/manager-calendar.ts) starts on the facility’s current date and reads forward. In Week, turn on **Service times** beneath the grid on desktop, tablet or phone. Build and partner Calendar keep their tomorrow minimum. Calendar Preview remains separate.
 
 The grid combines the selected day with verified neighboring summaries. Regular service stays in the timeline by default. A saved decision can show the exact usual and approved windows only for an authorized place. Missing Coverage withholds staffing. This screen never creates a service decision, publishes draft service or changes assignments.
 

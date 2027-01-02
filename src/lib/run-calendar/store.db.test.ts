@@ -6,6 +6,7 @@ import { PrismaClient } from "@prisma/client";
 import type { Selection } from "@/components/operational-calendar/calendar-model";
 import type { CalendarDraft } from "@/components/operational-calendar/calendar-composer";
 import type { FacilitySession } from "@/lib/auth";
+import { runCalendarDepartmentChoice } from "@/lib/calendar-preview/authority";
 import { assertDisposableDatabaseUrl } from "@/lib/verify/database-target";
 import {
   calendarPreviewOperationalState,
@@ -74,6 +75,37 @@ function meeting(changes: Partial<CalendarDraft> = {}): CalendarDraft {
     location: "Main kitchen", repeat: "once", support: false, ...changes,
   };
 }
+
+test("All departments offers only the current administrator's authorized Calendar without changing scope", { skip }, () =>
+  withFacility(async (db, f) => {
+    const all = { showAllDepartmentNav: true, activeDepartmentId: null, activeOperationalDepartmentKey: null };
+    const choice = (session: FacilitySession) => runCalendarDepartmentChoice(session, all, db, now);
+    const admin = { ...f.session, role: "FACILITY_ADMINISTRATOR" as const };
+    assert.equal(await choice(f.session), null);
+    assert.equal(await choice(admin), null, "session role alone grants no access");
+    const access = await db.userFacilityAccess.findFirstOrThrow({
+      where: { userId: f.session.uid, facilityId: f.facilityId },
+    });
+    await db.userFacilityRolePeriod.updateMany({
+      where: { userFacilityAccessId: access.id }, data: { roleKey: "FACILITY_ADMINISTRATOR" },
+    });
+    const evs = await db.department.create({
+      data: { facilityId: f.facilityId, key: "EVS", name: "First department", sortOrder: 1 },
+    });
+    const before = await calendarPreviewOperationalState(db, f);
+    assert.deepEqual(await choice(admin), { id: f.departmentId, name: "Food and Nutrition" });
+    assert.equal(await runCalendarDepartmentChoice(admin, {
+      ...all, showAllDepartmentNav: false, activeDepartmentId: evs.id, activeOperationalDepartmentKey: evs.key,
+    }, db, now), null);
+    assert.equal(await choice({ ...admin, authMethod: "QUICK_PIN" }), null);
+    process.env.VSSYL_MANAGER_CALENDAR_ENABLED = "false";
+    assert.equal(await choice(admin), null);
+    process.env.VSSYL_MANAGER_CALENDAR_ENABLED = "true";
+    assert.deepEqual(await calendarPreviewOperationalState(db, f), before);
+    await db.department.update({ where: { id: f.departmentId }, data: { showInEmployeeApp: false } });
+    assert.equal(await choice(admin), null);
+  }),
+);
 
 function create(values: CalendarDraft) {
   return { action: "create", requestId: randomUUID(), values };
