@@ -1,7 +1,7 @@
 ---
 status: verified
-verified_on: 2026-12-30
-revision: e5c6261f66df69ae6d3f3c584b537cdc7b574d99
+verified_on: 2027-01-01
+revision: 37e5bf4ff4d0718403d00faf949bc442db51be76
 ---
 
 # Shorter Thursday hours after reload
@@ -17,6 +17,8 @@ revision: e5c6261f66df69ae6d3f3c584b537cdc7b574d99
 **What staffing would this require?** [The manager forecast](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210) checks [Coverage history and scoped items](../../src/lib/calendar-preview/data.ts#L285-L458) before calling [`projectCalendarCoverage`](../../src/lib/scheduling/coverage-expectations/calendar-coverage.ts#L638-L649). A [gap in the current operator’s publication history](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L999-L1015) can make the whole forecast unavailable. [The forecast example](../../src/lib/calendar-preview/load-calendar-coverage.hermetic.test.ts#L850-L871) shows staffing needs. Neither reader assigns employees.
 
 **Two manager routes.** Calendar Preview stays at `/build/departments/[departmentId]/calendar-preview` and `/partner/calendar-preview`. The first signed-in Calendar is `/build/departments/[departmentId]/calendar` and `/partner/calendar`. [`VSSYL_MANAGER_CALENDAR_ENABLED`](../../src/lib/calendar-preview/manager-calendar-access.ts) defaults off and hides only the new links and routes. Preview comparison is unchanged.
+
+**Why two Serveries stay distinguishable.** [`loadPlaces`](../../src/lib/calendar-preview/authority.ts) still lists only authorized Unit and Space ids. [`applyCalendarLocationLabels`](../../src/lib/calendar-preview/calendar-location-labels.ts) keeps a unique stored name, then adds the parent neighborhood, and the floor if needed, when two authorized places share a name. Missing parents keep the stored name and never append an internal id. Check [the label test](../../src/lib/calendar-preview/calendar-location-labels.hermetic.test.ts).
 
 **Why this room shows one cook.** A Facility manager opens [the Department Calendar page](../../src/app/(protected)/build/departments/[departmentId]/calendar/page.tsx). A contracted manager opens [the partner Calendar page](../../src/app/partner/calendar/page.tsx), which takes the Department from the server partner context. Both call [`loadManagerCalendar`](../../src/lib/calendar-preview/manager-calendar.ts) after the rollout and session guards. That service opens one read-only RepeatableRead transaction, calls [`loadPreviewAccess`](../../src/lib/calendar-preview/authority.ts), then [`loadCalendarDayForManager`](../../src/lib/calendar-preview/load-calendar-day.ts#L179-L188) and [`loadCalendarCoverageForManager`](../../src/lib/calendar-preview/load-calendar-day.ts#L191-L210). [`projectManagerDay`](../../src/lib/calendar-preview/manager-calendar-model.ts) scopes the published hours, Key Points and required counts to the authorized place. The [focused service test](../../src/lib/calendar-preview/manager-calendar.hermetic.test.ts) and [Calendar host test](../../src/components/operational-calendar/manager-calendar.hermetic.test.tsx) cover that path. Opening Calendar cannot change staffing: the readers are read-only, `onAddEvent` is absent, and no composer or persistence is wired.
 

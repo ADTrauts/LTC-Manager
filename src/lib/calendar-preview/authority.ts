@@ -6,6 +6,7 @@ import { isActiveDepartmentMember } from "@/lib/department-authority/heads";
 import { partnerMaySetUpDepartment } from "@/lib/department-authority/partner-setup";
 import { resolveDepartmentAccess } from "@/lib/department-authority/resolve";
 import { isActionableDepartmentUnit } from "@/lib/department-administration/department-locations";
+import { applyCalendarLocationLabels } from "./calendar-location-labels";
 import { isDepartmentOperationalCyclesEnabled } from "@/lib/department-operations";
 import { findPeriodForDate, periodsOverlap } from "@/lib/department-operators/periods";
 import {
@@ -127,7 +128,7 @@ export function coverageLineageBelongsToPreview(
 }
 
 async function loadPlaces(tx: Tx, facilityId: string, departmentId: string): Promise<PreviewPlace[]> {
-  const [units, spaces] = await Promise.all([
+  const [units, spaces, hierarchyUnits] = await Promise.all([
     tx.unit.findMany({
       where: { facilityId, isActive: true, departmentResponsibilities: { some: { departmentId } } },
       select: { id: true, name: true, hierarchyRole: true, parentUnitId: true },
@@ -154,21 +155,39 @@ async function loadPlaces(tx: Tx, facilityId: string, departmentId: string): Pro
       select: { id: true, name: true, unitId: true },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }, { id: "asc" }],
     }),
+    tx.unit.findMany({
+      where: {
+        facilityId,
+        isActive: true,
+        OR: [{ hierarchyRole: null }, { hierarchyRole: { not: "STAGED" } }],
+      },
+      select: { id: true, name: true, hierarchyRole: true, parentUnitId: true },
+    }),
   ]);
-  return [
+  const places = [
     ...units.filter(isActionableDepartmentUnit).map((unit) => ({
       kind: "UNIT" as const,
       id: unit.id,
-      label: unit.name,
+      name: unit.name,
       unitId: unit.id,
     })),
     ...spaces.map((space) => ({
       kind: "SPACE" as const,
       id: space.id,
-      label: space.name,
+      name: space.name,
       unitId: space.unitId,
     })),
   ];
+  const labels = applyCalendarLocationLabels(
+    places,
+    new Map(hierarchyUnits.map((unit) => [unit.id, unit])),
+  );
+  return places.map((place, index) => ({
+    kind: place.kind,
+    id: place.id,
+    label: labels[index] ?? place.name,
+    unitId: place.unitId,
+  }));
 }
 
 function operatorOnDate(periods: OperatorPeriod[], date: Date, errorCode: "UNAVAILABLE" | "FORBIDDEN") {

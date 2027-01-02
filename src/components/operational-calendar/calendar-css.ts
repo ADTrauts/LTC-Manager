@@ -34,7 +34,7 @@ export const CALENDAR_CSS = `
  & .oc-nav button{height:36px;min-width:32px;border-radius:8px}
  & .oc-nav .oc-control,& .oc-control{border:1px solid var(--border);background:white;padding:8px 14px;border-radius:8px;font-weight:580}
  & .oc-nav .oc-control{margin-left:8px}
- & .oc-loc{position:relative;margin-left:auto;width:207px;font-size:13px;min-width:0}
+ & .oc-loc{position:relative;margin-left:auto;width:min(100%,280px);font-size:13px;min-width:0}
  & .oc-loc svg{position:absolute;left:12px;pointer-events:none;color:var(--muted)}
  & .oc-loc svg:last-child{left:auto;right:11px}
  & .oc-loc select,& .oc-room select{height:38px;width:100%;appearance:none;padding:0 33px;border:1px solid #d2dce3;border-radius:8px;background:white;text-overflow:ellipsis;font-weight:530}
@@ -132,7 +132,7 @@ export const CALENDAR_CSS = `
  & .oc-track .oc-point{width:10px;height:10px;transform:rotate(45deg);margin-left:-5px;top:calc(50% - 5px);border-radius:2px}
 }
 @container oc (max-width:1060px){
- .vssyl-oc .oc-loc{width:160px}
+ .vssyl-oc .oc-loc{width:min(100%,240px)}
  .vssyl-oc .oc-views button{padding-inline:8px}
  .vssyl-oc .oc-details{grid-template-columns:minmax(0,1.2fr) minmax(352px,1fr)}
  .vssyl-oc .oc-cell{padding-inline:5px}
