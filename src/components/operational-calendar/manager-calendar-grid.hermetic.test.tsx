@@ -191,8 +191,11 @@ test("Month and Week count shared symbols independently of named entries", () =>
     for (const selected of [true, false]) {
       for (const week of [true, false]) {
         const { html, label } = cell(data, selected, week);
-        assert.deepEqual(extras(html), [week ? "" : "+1 more", state ? "" : "+1 more"]);
-        assert.equal(html.match(/oc-symbol /g)?.length, (week ? 3 : 2) + (state ? 3 : 2));
+        assert.deepEqual(extras(html), ["", state ? "" : "+1 more"]);
+        assert.match(html, /oc-symbol facility/);
+        assert.match(html, /oc-symbol regular/);
+        assert.doesNotMatch(html, /oc-dots[\s\S]*oc-symbol period/);
+        if (state) assert.match(html, new RegExp("oc-symbol " + state));
         assert.match(label, /Retail 11 AM/);
         assert.match(label, /Resident lunch 12 PM/);
         if (state) assert.ok(label.includes(state === "review" ? "Needs review" : "Approved"));
@@ -209,6 +212,7 @@ test("two ordinary services share a compact symbol even when both names fit", ()
   for (const week of [true, false]) {
     const { html, label } = cell(data, false, week, true);
     assert.deepEqual(extras(html), ["", "+1 more"]);
+    assert.match(html, /oc-symbol regular/);
     assert.equal(label.split("11 AM").length - 1, 2);
   }
 });
@@ -250,12 +254,13 @@ test("dense grids keep status text, associate review with its service and bound 
   for (const week of [false, true]) {
     const { text, html, label } = cell(data, false, week, true);
     assert.match(text, /Retail 11Needs review/);
-    assert.deepEqual(extras(html), [week ? "+10 more" : "+12 more", "+11 more"]);
+    assert.deepEqual(extras(html), [week ? "" : "+1 more", "+11 more"]);
     assert.equal(text.includes("+8 starts"), week);
     assert.match(html, /oc-symbol review/);
     assert.match(label, /Retail 11 1 PM Needs review/);
     assert.equal(text.split("11 AM").length - 1, week ? 3 : 0);
     assert.equal(text.includes("1 PM"), week);
+    assert.doesNotMatch(html, /oc-chip period/);
   }
   const outage = cell({ ...data, days: {
     [key]: { date: key, placeId: snapshot.placeId, status: "ready", coverage: "unavailable",
@@ -264,4 +269,73 @@ test("dense grids keep status text, associate review with its service and bound 
   assert.match(outage.text, /CoverageUnavailable/);
   assert.match(outage.text, /Needs review/);
   assert.match(outage.label, /Coverage unavailable/);
+});
+
+test("Month keeps duplicate breakfasts out of the named chips and still announces both starts", () => {
+  const services = [
+    { kind: "breakfast" as const, title: "Breakfast", clock: "6:30 AM" },
+    { kind: "breakfast" as const, title: "Breakfast", clock: "7:00 AM" },
+    { kind: "lunch" as const, title: "Lunch", clock: "11:30 AM" },
+    { kind: "dinner" as const, title: "Dinner", clock: "4:30 PM" },
+  ];
+  const data: Snapshot = { ...snapshot, summaries: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready", observances: [], services },
+  } };
+  const month = cell(data, false, false);
+  const week = cell(data, false, true);
+  assert.doesNotMatch(month.html, /oc-chip breakfast|oc-chip lunch|oc-chip dinner|\+2 more/);
+  assert.doesNotMatch(month.text, /Regular service/);
+  assert.match(month.label, /Breakfast 6:30 AM, Breakfast 7:00 AM, Lunch 11:30 AM, Dinner 4:30 PM/);
+  assert.match(month.label, /Regular service/);
+  assert.match(month.html, /oc-symbol regular/);
+  assert.doesNotMatch(month.html, /oc-symbol empty/);
+  assert.doesNotMatch(week.html, /oc-chip breakfast/);
+  assert.match(week.html, /oc-symbol regular/);
+  assert.deepEqual(extras(month.html), ["", "+1 more"]);
+  assert.deepEqual(extras(week.html), ["", "+1 more"]);
+  assert.match(week.label, /Breakfast 6:30 AM/);
+  assert.match(week.label, /Breakfast 7:00 AM/);
+  const empty = cell({ ...snapshot, summaries: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready", observances: [], services: [] },
+  } }, false, false);
+  assert.match(empty.html, /No published service/);
+  assert.match(empty.html, /oc-symbol empty/);
+  assert.doesNotMatch(empty.html, /Regular service|oc-symbol regular/);
+  const missing = cell({ ...snapshot, summaries: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready" },
+  } }, false, false);
+  assert.match(missing.label, /Not loaded/);
+  assert.doesNotMatch(missing.html, /Regular service|No published service/);
+});
+
+test("a review marker is not counted again as an ordinary compact service", () => {
+  const data: Snapshot = { ...snapshot, summaries: {
+    [key]: { date: key, placeId: snapshot.placeId, status: "ready", observances: [],
+      services: [{ title: "Holiday retail", kind: "period", clock: "11 AM", state: "review" }] },
+  } };
+  const { html } = cell(data, false, true);
+  assert.deepEqual(extras(html), ["", ""]);
+  assert.match(html, /oc-symbol review/);
+  assert.doesNotMatch(html, /oc-symbol regular|oc-symbol period/);
+});
+
+test("manager legend uses distinct regular and empty symbols", () => {
+  const html = render({
+    ...snapshot,
+    days: {
+      "2027-01-08": {
+        date: "2027-01-08", placeId: "SPACE:counter", observances: [], status: "ready", coverage: "available",
+        rows: [{ id: "lunch", title: "Lunch", kind: "lunch", start: 690, end: 780, clock: "11:30 AM", until: "1 PM" }],
+      },
+    },
+  });
+  assert.match(html, /oc-details oc-details-solo/);
+  const legend = html.match(/<div class="oc-legend">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  const regular = legend.match(/<span class="regular">([\s\S]*?)<\/span>/)?.[1] ?? "";
+  const empty = legend.match(/<span class="empty">([\s\S]*?)<\/span>/)?.[1] ?? "";
+  assert.match(legend, /Regular service/);
+  assert.match(legend, /No published service/);
+  assert.match(regular, /oc-symbol regular/);
+  assert.match(empty, /oc-symbol empty/);
+  assert.notEqual(regular, empty);
 });

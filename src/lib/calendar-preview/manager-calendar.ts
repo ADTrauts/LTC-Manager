@@ -8,10 +8,11 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-import { loadPreviewAccess, PreviewAccessError, type PreviewAccess } from "./authority";
+import { authorizeRunCalendar, loadPreviewAccess, PreviewAccessError, type PreviewAccess } from "./authority";
 import { loadCalendarCoverageForManager, loadCalendarDayForManager } from "./load-calendar-day";
 import {
   authorizedPlace,
+  managerCalendarEnabled,
   readManagerCalendarQuery,
   type ManagerCalendarQuery,
   type ManagerCalendarView,
@@ -57,6 +58,29 @@ export async function loadManagerCalendar(
   db: PrismaClient = prisma,
   asOf: Date = new Date(),
 ): Promise<ManagerCalendarResult> {
+  return readCalendar(session, departmentId, query, db, asOf, "preview");
+}
+
+/** Run is an internal route, never a query option on Build or partner Calendar. */
+export async function loadRunCalendar(
+  session: FacilitySession,
+  departmentId: string,
+  query: ManagerCalendarQuery,
+  db: PrismaClient = prisma,
+  asOf: Date = new Date(),
+): Promise<ManagerCalendarResult> {
+  if (!managerCalendarEnabled()) return { status: "denied" };
+  return readCalendar(session, departmentId, query, db, asOf, "run");
+}
+
+async function readCalendar(
+  session: Session,
+  departmentId: string,
+  query: ManagerCalendarQuery,
+  db: PrismaClient,
+  asOf: Date,
+  surface: "preview" | "run",
+): Promise<ManagerCalendarResult> {
   const parsed = readManagerCalendarQuery(query);
   if (parsed.status !== "ok") return { status: "invalid" };
   const instant = capturedInstant(asOf);
@@ -70,7 +94,8 @@ export async function loadManagerCalendar(
         await tx.$executeRaw`SET TRANSACTION READ ONLY`;
         let scope: PreviewAccess;
         try {
-          scope = await loadPreviewAccess(tx, session, departmentId, parsed.date, instant);
+          const authorize = surface === "run" ? authorizeRunCalendar : loadPreviewAccess;
+          scope = await authorize(tx, session, departmentId, parsed.date, instant);
         } catch (error) {
           return accessFailure(error) ?? { status: "unavailable" };
         }
@@ -109,7 +134,7 @@ export async function loadManagerCalendar(
 
         let cycles;
         try {
-          cycles = await loadCalendarDayForManager(tx, session, departmentId, scope.serviceDate, instant);
+          cycles = await loadCalendarDayForManager(tx, session, departmentId, scope.serviceDate, instant, surface);
         } catch (error) {
           const failed = accessFailure(error);
           if (failed) return failed;
@@ -129,7 +154,7 @@ export async function loadManagerCalendar(
         let needs: Awaited<ReturnType<typeof loadCalendarCoverageForManager>> | null = null;
         let coverage: "available" | "unavailable" = "available";
         try {
-          needs = await loadCalendarCoverageForManager(tx, session, departmentId, scope.serviceDate, instant);
+          needs = await loadCalendarCoverageForManager(tx, session, departmentId, scope.serviceDate, instant, surface);
         } catch (error) {
           const failed = accessFailure(error);
           if (failed) return failed;

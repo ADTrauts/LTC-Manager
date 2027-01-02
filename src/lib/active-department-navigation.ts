@@ -39,6 +39,11 @@ export function hrefAfterActiveDepartmentChange(input: {
   currentPathname: string;
   currentSearch?: string;
 }): string | null {
+  // A Calendar place and its event editor belong only to the previous Department.
+  // Return to Run home before the shell refreshes its destinations for the new scope.
+  if (input.currentPathname === "/calendar" || input.currentPathname === "/calendar/") {
+    return "/dashboard";
+  }
   if (!isDepartmentBuilderAreaPath(input.currentPathname)) {
     return null;
   }

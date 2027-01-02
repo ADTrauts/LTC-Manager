@@ -64,7 +64,8 @@ test("manager mode returns to Tomorrow and does not offer Add event or a compari
   assert.match(html, /Tomorrow/);
   assert.match(html, /Future dates only/);
   assert.match(html, /Holiday retail/);
-  assert.match(html, /1 Cook required/);
+  assert.match(html, /aria-label="Holiday retail · 11 AM · Until 1 PM · 1 Cook required"/);
+  assert.doesNotMatch(html, /<small>[^<]*1 Cook required/);
   assert.match(html, /Approved/);
   assert.doesNotMatch(html, /Add event|View plan details|No events|Withdrawn|Valentine|<form/);
 });
@@ -105,6 +106,35 @@ test("coverage failure keeps hours and removes staffing from markup", () => {
   assert.match(html, /Coverage unavailable/);
   assert.match(html, /Holiday retail/);
   assert.doesNotMatch(html, /Cook/);
+});
+
+test("an ordinary published day keeps both breakfasts in the timeline and omits generic filler", () => {
+  const html = render({
+    ...snapshot,
+    days: {
+      [date]: {
+        date, placeId: null, observances: [], status: "ready", coverage: "available",
+        rows: [
+          { id: "b1", title: "Breakfast", kind: "breakfast", start: 390, end: 480, clock: "6:30 AM", until: "8 AM", place: "Diet Office", staffing: "2 Cooks required" },
+          { id: "b2", title: "Breakfast", kind: "breakfast", start: 420, end: 510, clock: "7 AM", until: "8:30 AM", place: "3 locations", staffing: "1 Server required" },
+          { id: "dinner", title: "Dinner", kind: "dinner", start: 990, end: 1080, clock: "4:30 PM", until: "6 PM", place: "4 locations" },
+        ],
+      },
+    },
+  });
+  assert.match(html, /6:30 AM/);
+  assert.match(html, /Diet Office/);
+  assert.match(html, /7 AM/);
+  assert.match(html, /3 locations/);
+  assert.match(html, /Dinner/);
+  assert.match(html, /4:30 PM/);
+  assert.match(html, /aria-label="Breakfast · 7 AM · Until 8:30 AM · 3 locations · 1 Server required"/);
+  assert.doesNotMatch(html, /<small>[^<]*Server required/);
+  assert.doesNotMatch(html, /Published hours for this future date/);
+  assert.doesNotMatch(html, /oc-chip breakfast/);
+  assert.match(html, /Regular service/);
+  assert.match(html, /Show meal times/);
+  assert.match(html, /oc-details oc-details-solo/);
 });
 
 test("unavailable and empty days stay distinct from an unloaded date", () => {

@@ -38,6 +38,8 @@ import {
   resolveSelectableDepartmentsForSession,
 } from "@/lib/active-department-context";
 import { buildSidebarNavItems } from "@/lib/build-hub";
+import { mayEnterCalendarPreview } from "@/lib/calendar-preview/authority";
+import { managerCalendarEnabled } from "@/lib/calendar-preview/manager-calendar-access";
 import { rewriteDepartmentBuilderNavHref } from "@/lib/department-administration";
 import { filterNavItemsForDepartmentScope } from "@/lib/department-nav";
 import { DEVICE_UNIT_COOKIE } from "@/lib/device-cookie";
@@ -95,11 +97,19 @@ export async function AppShell({ children }: AppShellProps) {
   const memo = createProjectionRuntimeRequestScope();
 
   const setupHalo = (await headers()).get("x-vssyl-setup-halo") === "1";
-  const [sidebarProjection, facility, workspaceSelector, observanceNavigation] = await Promise.all([
+  const [sidebarProjection, facility, workspaceSelector, observanceNavigation, runCalendarVisible] = await Promise.all([
     loadSidebarProjection(session, { memo }),
     getFacilityForSession(),
     loadWorkspaceSelectorModel(session),
     setupHalo ? null : loadObservanceNavigation(session),
+    !setupHalo &&
+    managerCalendarEnabled() &&
+    session.authKind === "user" &&
+    session.authMethod === "PASSWORD" &&
+    hasAtLeastRole(session.role, "MANAGER") &&
+    deptNav.activeDepartmentId
+      ? mayEnterCalendarPreview(session, deptNav.activeDepartmentId)
+      : false,
   ]);
 
   const deviceUnitId = cookieStore.get(DEVICE_UNIT_COOKIE)?.value;
@@ -125,6 +135,7 @@ export async function AppShell({ children }: AppShellProps) {
     authKind === "user" && hasAtLeastRole(session.role, "FACILITY_ADMINISTRATOR");
   const navFeatureFlags = {
     dietaryOperationalEvidenceEnabled: true,
+    runCalendarVisible,
     canonicalLogsEnabled: isCanonicalLogsEnabled(),
   };
   const rawNavItems = platformNavItemsForRole(session.role, navFeatureFlags);

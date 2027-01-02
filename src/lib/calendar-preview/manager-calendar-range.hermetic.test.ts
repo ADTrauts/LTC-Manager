@@ -7,10 +7,11 @@ import { EmployeeStatus } from "@prisma/client";
 import type { FacilitySession, PartnerFacilitySession } from "@/lib/auth";
 import { CANONICAL_CYCLE_LOCATION_MODES } from "@/lib/operational-cycles/effective-cycle-spaces";
 import { gridDates } from "@/components/operational-calendar/calendar-model";
+import { readCalendarEntries, saveCalendarChange } from "@/lib/run-calendar/store";
 
-import { previewDateGoverned, PreviewAccessError, type PreviewAccess } from "./authority";
+import { authorizeRunCalendar, previewDateGoverned, PreviewAccessError, type PreviewAccess } from "./authority";
 import { loadAuthorizedCalendarRhythmForDates } from "./data";
-import { loadManagerCalendar } from "./manager-calendar";
+import { loadManagerCalendar, loadRunCalendar } from "./manager-calendar";
 
 const KEY = "2027-01-07";
 const BEFORE_MIDNIGHT = new Date("2027-01-07T04:59:59.000Z");
@@ -548,4 +549,207 @@ describe("batch failure boundaries", () => {
       assert.equal(result.snapshot.summaries?.["2027-01-09"]?.status, "ready");
     }
   });
+});
+
+describe("internal Run Calendar", () => {
+  const midnight = new Date("2027-01-07T05:00:00Z");
+
+  async function withFlag<T>(value: string, read: () => Promise<T>) {
+    const before = process.env.VSSYL_MANAGER_CALENDAR_ENABLED;
+    process.env.VSSYL_MANAGER_CALENDAR_ENABLED = value;
+    try {
+      return await read();
+    } finally {
+      if (before === undefined) delete process.env.VSSYL_MANAGER_CALENDAR_ENABLED;
+      else process.env.VSSYL_MANAGER_CALENDAR_ENABLED = before;
+    }
+  }
+
+  function fixture(options: Parameters<typeof createStore>[0] = {}) {
+    const { tx, store } = createStore(options);
+    Object.assign(tx, { $executeRaw: async (query: TemplateStringsArray) => {
+      assert.equal(query.join(""), "SET TRANSACTION READ ONLY");
+      store.calls.push("read-only");
+      return 0;
+    } });
+    return { tx, db: dbFor(tx), calls: store.calls };
+  }
+
+  it("starts at facility today across midnight and excludes past neighbor reads", () => withFlag("true", async () => {
+    const { db, calls } = fixture({
+      observances: [{ date: KEY, label: "Orchard Day" }, { date: "2027-01-06", label: "Yesterday" }],
+    });
+    const before = await loadRunCalendar(session(), DEPARTMENT, {}, db, BEFORE_MIDNIGHT);
+    assert.equal(before.status, "display");
+    if (before.status !== "display") return;
+    assert.equal(before.selection.date, "2027-01-06");
+    assert.equal(before.snapshot.today, "2027-01-06");
+    assert.deepEqual(before.snapshot.summaries?.[KEY]?.observances, ["Orchard Day"]);
+    assert.equal(calls[0], "read-only");
+    const today = await loadRunCalendar(session(), DEPARTMENT, { place: "SPACE:counter" }, db, midnight);
+    assert.equal(today.status, "display");
+    if (today.status !== "display") return;
+    assert.equal(today.selection.date, KEY);
+    assert.equal(today.snapshot.today, KEY);
+    assert.equal(today.selection.view, "Week");
+    assert.deepEqual(Object.keys(today.snapshot.summaries ?? {}).sort(), ["2027-01-08", "2027-01-09", "2027-01-10"]);
+    const day = today.snapshot.days[KEY];
+    assert.equal(day?.status, "ready");
+    if (day?.status !== "ready") return;
+    assert.deepEqual(day.observances, ["Orchard Day"]);
+    assert.ok(day.rows.some(r => r.title === "Holiday retail" && r.state === "approved"));
+    assert.equal(day.plan?.state, "approved");
+    assert.ok(day.plan?.usual.hours && day.plan.alternative.hours);
+    assert.doesNotMatch(JSON.stringify(today.snapshot), /Yesterday|boardFingerprint|actorUserId|runUsual/);
+    assert.equal(calls.filter(name => name === "history").length, 2);
+    const next = await loadRunCalendar(session(), DEPARTMENT, { date: "2027-01-08" }, db, midnight);
+    assert.equal(next.status, "display");
+    if (next.status === "display") {
+      assert.equal(next.snapshot.today, KEY);
+      assert.deepEqual(next.snapshot.summaries?.[KEY]?.observances, ["Orchard Day"]);
+    }
+  }));
+
+  it("keeps the Build default and rejects past reads and URL-based changes of surface", () => withFlag("true", async () => {
+    const { db, calls } = fixture();
+    for (const query of [{ date: "2027-01-06" }, { date: "2027-02-29" }, { surface: "run" }]) {
+      assert.deepEqual(await loadRunCalendar(session(), DEPARTMENT, query, db, midnight), { status: "invalid" });
+    }
+    for (const query of [{ date: KEY }, { date: KEY, surface: "run" }, { mode: "run" }]) {
+      assert.deepEqual(await loadManagerCalendar(session(), DEPARTMENT, query, db, midnight), { status: "invalid" });
+    }
+    assert.ok(calls.every(name => name === "read-only"));
+    const build = await loadManagerCalendar(session(), DEPARTMENT, {}, db, midnight);
+    assert.equal(build.status, "display");
+    if (build.status === "display") {
+      assert.equal(build.snapshot.today, KEY);
+      assert.equal(build.selection.date, "2027-01-08");
+      assert.equal(build.snapshot.summaries?.[KEY], undefined);
+    }
+  }));
+
+  it("fails closed on disabled flag, partner, PIN, revoked manager, and out-of-scope location", async () => {
+    const { tx, db, calls } = fixture();
+    const denied = { status: "denied" };
+    for (const value of ["", "TRUE", "false"]) {
+      await withFlag(value, async () => {
+        assert.deepEqual(await loadRunCalendar(session(), DEPARTMENT, {}, db, midnight), denied);
+        await assert.rejects(authorizeRunCalendar(tx, session(), DEPARTMENT, KEY, midnight), PreviewAccessError);
+      });
+    }
+    assert.equal(calls.length, 0);
+    await withFlag("true", async () => {
+      await assert.rejects(authorizeRunCalendar(tx, partnerSession(), DEPARTMENT, KEY, midnight), PreviewAccessError);
+      assert.deepEqual(await loadRunCalendar(session({ authMethod: "QUICK_PIN" }), DEPARTMENT, {}, db, midnight), denied);
+      const revoked = fixture({ denyUser: true });
+      assert.deepEqual(await loadRunCalendar(session(), DEPARTMENT, {}, revoked.db, midnight), denied);
+      assert.deepEqual(revoked.calls, ["read-only"]);
+      assert.deepEqual(await loadRunCalendar(session(), DEPARTMENT, { place: "SPACE:hidden" }, db, midnight), { status: "invalid" });
+      assert.equal(calls.some(name => name.includes("decision") || name === "history"), false);
+    });
+  });
+
+  it("retains verified hours when Coverage fails and withholds dates after handover", () => withFlag("true", async () => {
+    const { db } = fixture({
+      historyDown: true,
+      operators: [{ id: "next", organizationId: "successor", effectiveFrom: civil("2027-01-09"), effectiveTo: null }],
+      observances: [{ date: "2027-01-09", label: "Hidden context" }],
+    });
+    const result = await loadRunCalendar(session(), DEPARTMENT, { place: "SPACE:counter" }, db, midnight);
+    assert.equal(result.status, "display");
+    if (result.status !== "display") return;
+    const day = result.snapshot.days[KEY];
+    assert.equal(day?.status, "ready");
+    if (day?.status === "ready") {
+      assert.equal(day.coverage, "unavailable");
+      assert.ok(day.rows.some(row => row.title === "Holiday retail" && row.clock === "11 AM"));
+    }
+    assert.equal(result.snapshot.summaries?.["2027-01-09"]?.status, "unavailable");
+    assert.doesNotMatch(JSON.stringify(result), /Hidden context|successor|staffing/);
+    assert.deepEqual(await loadRunCalendar(session(), DEPARTMENT, { date: "2027-01-09" }, db, midnight), { status: "unavailable" });
+  }));
+
+  const requestId = "12345678-1234-4000-8000-123456789abc";
+  const meeting = { kind: "meeting", title: "Service review", date: KEY, start: "09:00", end: "09:15",
+    location: "Conference room", organizer: "Food and Nutrition", repeat: "weekly" };
+  const create = { action: "create", requestId, values: meeting };
+  const selection = { date: KEY, view: "Week" as const, placeId: null };
+
+  function calendarStore(options: Parameters<typeof createStore>[0] = {}, paused = false) {
+    const { tx, store } = createStore(options);
+    const transactions: string[] = [];
+    const facility = tx.facility.findUnique.bind(tx.facility);
+    Object.assign(tx.facility, { findUnique: async () => ({
+      ...await facility({ where: { id: FACILITY } }), operationsSuspendedAt: paused ? midnight : null,
+    }) });
+    Object.assign(tx, { $executeRaw: async (query: TemplateStringsArray) => {
+      assert.equal(query.join(""), "SET TRANSACTION READ ONLY");
+      store.calls.push("read-only");
+      return 0;
+    } });
+    const db = { $transaction: async (fn: (client: Prisma.TransactionClient) => Promise<unknown>,
+      opts: { isolationLevel: string }) => { transactions.push(opts.isolationLevel); return fn(tx); } } as unknown as PrismaClient;
+    return { tx, db, transactions, calls: store.calls };
+  }
+
+  it("never opens Calendar storage with a disabled flag or accepts injected ownership", async () => {
+    const { db, transactions } = calendarStore();
+    await withFlag("TRUE", async () => {
+      assert.equal((await readCalendarEntries(session(), DEPARTMENT, selection, db, midnight)).status, "denied");
+      assert.equal((await saveCalendarChange(session(), DEPARTMENT, create, db, midnight)).status, "denied");
+    });
+    await withFlag("true", async () => {
+      for (const input of [{ ...create, ownerId: "foreign" }, { ...create, requestId: "" },
+        { ...create, values: { ...meeting, facilityId: "foreign" } }]) {
+        assert.equal((await saveCalendarChange(session(), DEPARTMENT, input, db, midnight)).status, "invalid");
+      }
+    });
+    assert.equal(transactions.length, 0);
+  });
+
+  it("does not insert a partial series across an operator boundary, impersonate, or write while paused", () =>
+    withFlag("true", async () => {
+      const changed = calendarStore({
+        operators: [{ id: "next", organizationId: "successor", effectiveFrom: civil("2027-01-25"), effectiveTo: null }],
+      });
+      const denied = await saveCalendarChange(session(), DEPARTMENT, create, changed.db, midnight);
+      assert.equal(denied.status, "denied");
+      assert.deepEqual(changed.transactions, ["Serializable"]);
+      const spoofed = { ...create, values: { ...meeting, organizer: "Another department" } };
+      assert.equal((await saveCalendarChange(session(), DEPARTMENT, spoofed, calendarStore().db, midnight)).status, "invalid");
+      const paused = calendarStore({}, true);
+      assert.equal((await saveCalendarChange(session(), DEPARTMENT, create, paused.db, midnight)).status, "denied");
+    }));
+
+  it("stamps four authorized dates in one write and refuses a changed retry", () => withFlag("true", async () => {
+    const { db, transactions, tx } = calendarStore();
+    const inserts: Array<{ values: typeof meeting; serviceDate: Date; ownerId: string; seriesId: string }> = [];
+    Object.assign(tx, { runCalendarEntry: {
+      count: async () => inserts.length,
+      findMany: async () => inserts,
+      createMany: async ({ data }: { data: typeof inserts }) => { inserts.push(...data); return { count: data.length }; },
+    } });
+    assert.equal((await saveCalendarChange(session(), DEPARTMENT, create, db, midnight)).status, "saved");
+    assert.equal((await saveCalendarChange(session(), DEPARTMENT, create, db, midnight)).status, "saved");
+    const changed = { ...create, values: { ...meeting, title: "Changed" } };
+    assert.equal((await saveCalendarChange(session(), DEPARTMENT, changed, db, midnight)).status, "conflict");
+    assert.deepEqual(transactions, ["Serializable", "Serializable", "Serializable"]);
+    assert.deepEqual(inserts.map(r => r.values.date), [KEY, "2027-01-14", "2027-01-21", "2027-01-28"]);
+    for (const row of inserts) {
+      assert.equal(row.ownerId, session().uid);
+      assert.equal(row.seriesId, requestId);
+      assert.deepEqual(row.serviceDate, civil(row.values.date));
+    }
+  }));
+
+  it("keeps missing tables unavailable and excludes free-text entries from location results", () =>
+    withFlag("true", async () => {
+      const { tx, db, transactions } = calendarStore();
+      assert.deepEqual(await readCalendarEntries(session(), DEPARTMENT, selection, db, midnight), { status: "unavailable" });
+      Object.assign(tx, { runCalendarTemplate: { findMany: async () => [] } });
+      const place = { ...selection, placeId: "SPACE:counter" };
+      assert.deepEqual(await readCalendarEntries(session(), DEPARTMENT, place, db, midnight),
+        { status: "ready", entries: [], templates: [] });
+      assert.deepEqual(transactions, ["RepeatableRead", "RepeatableRead"]);
+    }));
 });

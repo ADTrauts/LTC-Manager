@@ -13,6 +13,19 @@ import {
 const dietaryId = "cldietary000000000000001";
 const evsId = "clevs00000000000000000001";
 
+test("leaving a Calendar department discards its place and returns to Run home", () => {
+  for (const nextDepartmentId of [evsId, null]) {
+    assert.equal(hrefAfterActiveDepartmentChange({
+      nextDepartmentId,
+      currentPathname: "/calendar",
+      currentSearch: "?date=2027-01-07&view=Day&place=SPACE%3Aservery",
+    }), "/dashboard");
+  }
+  assert.equal(hrefAfterActiveDepartmentChange({
+    nextDepartmentId: evsId, currentPathname: "/partner/calendar",
+  }), null);
+});
+
 test("Department Builder area includes list and workspace, not other builders", () => {
   assert.equal(isDepartmentBuilderAreaPath("/build/departments"), true);
   assert.equal(isDepartmentBuilderAreaPath(`/build/departments/${evsId}`), true);

@@ -1,5 +1,21 @@
 ---
 status: verified
+## How do I see Calendar in Run?
+
+Select Food and Nutrition in the active facility and open **Run → Calendar**. The [page](../../src/app/(protected)/calendar/page.tsx) and Run navigation require the existing manager flag, password sign-in and current manager authority. [Run](../../src/lib/calendar-preview/manager-calendar.ts) starts on the facility’s current date and reads forward. Build and partner Calendar keep their tomorrow minimum. Calendar Preview remains separate.
+
+The grid combines the selected day with verified neighboring summaries. Regular service stays in the timeline by default. A saved decision can show the exact usual and approved windows only for an authorized place. Missing Coverage withholds staffing. This screen never creates a service decision, publishes draft service or changes assignments.
+
+### What does Add event save?
+
+[The server action](../../src/app/(protected)/calendar/actions.ts) rechecks the active department. [The store](../../src/lib/run-calendar/store.ts) checks the current operator, manager, authority on every occurrence, time and facility pause inside the transaction. It saves meetings, events, reminders and service request records in RunCalendarEntry. The owner can remove an upcoming occurrence. A retry cannot resurrect a removed occurrence. [Validation](../../src/lib/run-calendar/validation.ts) allows bounded meeting repeats. Templates belong to one user and operator scope in RunCalendarTemplate.
+
+Entries are visible in All locations. Free text never assigns a room or grants access. Department entries are shared with authorized managers. Personal reminders and templates remain private. A request records a coordination need in the current department. No invitations, email, notifications, requests to other departments or staffing changes are dispatched. An unavailable entry store is reported separately from service data. Existing sessions need the forward migration for saving. Do not populate a facility with sample records.
+
+[Database checks](../../src/lib/run-calendar/store.db.test.ts) exercise reload, idempotent retry, cancellation, changing authority and privacy. [Presentation checks](../../src/components/operational-calendar/run-entries.hermetic.test.tsx) cover scope, partial dates and independent entries. Run only with a disposable local database.
+
+## Build and partner Calendar
+
 verified_on: 2027-01-01
 revision: 37e5bf4ff4d0718403d00faf949bc442db51be76
 ---

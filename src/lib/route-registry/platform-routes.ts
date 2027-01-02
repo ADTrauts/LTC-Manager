@@ -820,6 +820,16 @@ export const PLATFORM_ROUTES: readonly PlatformRoute[] = [
     nav: { label: "Dashboard", order: 10 },
   },
   {
+    pattern: "/calendar",
+    match: "EXACT",
+    surface: "PAGE",
+    access: { kind: "ROLE_RESTRICTED", allowedRoles: rolesAtLeast("MANAGER") },
+    module: "workspace",
+    nav: { label: "Calendar", order: 15 },
+    requiresDownstreamAuthorization: true,
+    notes: "Run Calendar. The page checks the rollout, password session and active Department. The reader checks management and operator authority.",
+  },
+  {
     pattern: "/dashboard",
     match: "EXACT",
     surface: "PAGE",
